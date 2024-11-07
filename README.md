@@ -7,7 +7,8 @@ Initial push of ProPol: A software to determine organism(s) of an assembly and t
 ```
 mamba create -n propol diamond biopython
 
-git clone <repo>
+# Clone the repo (or download the ZIP and unpack it manually)
+git clone https://github.com/FOI-Bioinformatics/propol
 pip install propol/
 ```
 
