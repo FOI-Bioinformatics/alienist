@@ -157,28 +157,65 @@ if database_is_sql == True:
     #/
     
     # SQL query+execute for all input
-    query = f'''
-             SELECT
-                 entry_name, taxonomy_id, organism, organism_classification, sequence_length
-             FROM
-                 uniprot
-             WHERE
-                 entry_name IN ({",".join(["?"]*len(swissprot_ids_to_import))})
-            '''
-    
-    cursor.execute(query, list(swissprot_ids_to_import))
+    if 0 and 'OLD':
+        query = f'''
+                 SELECT
+                     entry_name, taxonomy_id, organism, organism_classification, sequence_length
+                 FROM
+                     uniprot
+                 WHERE
+                     entry_name IN ({",".join(["?"]*len(swissprot_ids_to_import))})
+                '''
+        
+        cursor.execute(query, list(swissprot_ids_to_import))
+        #/
+        # parse results
+        results = cursor.fetchall()
+        for result in results:
+            entry_name, taxonomy_id, organism, organism_classification, sequence_length = result
+            swissprot_data[entry_name] = {}
+            swissprot_data[entry_name]['entry_name'] = entry_name
+            swissprot_data[entry_name]['taxonomy_id'] = int(taxonomy_id)
+            swissprot_data[entry_name]['organism'] = organism
+            swissprot_data[entry_name]['organism_classification'] = json.loads(organism_classification) # parse string as array
+            swissprot_data[entry_name]['sequence_length'] = sequence_length
+        #/
     #/
-    # parse results
-    results = cursor.fetchall()
-    for result in results:
-        entry_name, taxonomy_id, organism, organism_classification, sequence_length = result
-        swissprot_data[entry_name] = {}
-        swissprot_data[entry_name]['entry_name'] = entry_name
-        swissprot_data[entry_name]['taxonomy_id'] = int(taxonomy_id)
-        swissprot_data[entry_name]['organism'] = organism
-        swissprot_data[entry_name]['organism_classification'] = json.loads(organism_classification) # parse string as array
-        swissprot_data[entry_name]['sequence_length'] = sequence_length
-    ##/
+    
+    # SQL query+execute for all input (in batches to prevent sql overflow)
+    batch_size = 10000 # do this many queries per batch
+    for i in range(0,len(swissprot_ids_to_import)+batch_size,batch_size):
+        # get query subset
+        ids_to_query = list(swissprot_ids_to_import)[i:i+batch_size]
+        if not ids_to_query: continue # skip if empty; subset is out of range
+        #/
+        
+        # execute sqlite query
+        query = f'''
+                 SELECT
+                     entry_name, taxonomy_id, organism, organism_classification, sequence_length
+                 FROM
+                     uniprot
+                 WHERE
+                     entry_name IN ({",".join(["?"]*len(ids_to_query))})
+                '''
+        
+        cursor.execute(query, list(ids_to_query))
+        #/
+        # parse results
+        results = cursor.fetchall()
+        for result in results:
+            entry_name, taxonomy_id, organism, organism_classification, sequence_length = result
+            swissprot_data[entry_name] = {}
+            swissprot_data[entry_name]['entry_name'] = entry_name
+            swissprot_data[entry_name]['taxonomy_id'] = int(taxonomy_id)
+            swissprot_data[entry_name]['organism'] = organism
+            swissprot_data[entry_name]['organism_classification'] = json.loads(organism_classification) # parse string as array
+            swissprot_data[entry_name]['sequence_length'] = sequence_length
+        #/
+        
+    #/
+    
     # close
     conn.close()
     #/
