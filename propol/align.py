@@ -55,7 +55,7 @@ cmd_diamond_blastx = ['diamond',
 if threads_to_use != None:      cmd_diamond_blastx += ['--threads',threads_to_use]
 #/
 
-subprocess.call(' '.join(cmd_diamond_blastx),shell=True)
+subprocess.call(' '.join(map(str,cmd_diamond_blastx)),shell=True)
 ###/
 
 ### Validate
