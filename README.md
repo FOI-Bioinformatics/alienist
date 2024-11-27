@@ -13,8 +13,8 @@ pip install propol/
 ```
 
 # Example data
-Find the example dataset in `example_data/` named `query.fasta`. It is a Francisella genome with two insertions:
-1. An AMPC antibiotic resistance gene, size ~1 kbp inserted at contig and posistion `NZ_JACVMB010000018.1 @ 16128`
+Find the example dataset in `example_data/` named `query.fasta`. It is a Francisella genome (Novicida subspecies, strain FSC595) with two insertions:
+1. An AMPC antibiotic resistance gene ("AMPC_ECOLI"; Escherichia coli K12 Beta-lactamase), size ~1 kbp inserted into a gene ("SECA_FRATN"; Francisella subsp. Novicida Protein translocase subunit SecA) at contig and posistion `NZ_JACVMB010000018.1 @ 16128`
 2. Two B. Thuringiensis genes, CryA and CryB, size ~7.2 kbp, "recombined" (INDEL) at contig and position `NZ_JACVMB010000019.1 @ 46369-53631`
 
 # Usage
