@@ -59,7 +59,7 @@ Description of output files:
 
 
 ## Example dataset conclusion:
-* The AMPC antibiotic resistance gene, size ~1 kbp inserted at contig and posistion `NZ_JACVMB010000018.1 @ 16128` is found in file `propol_out/query.ins.tsv` (shown in image below)
+* The AMPC "AMPC_ECOLI" antibiotic resistance gene, size ~1 kbp inserted into gene "SECA_FRATN" at contig and posistion `NZ_JACVMB010000018.1 @ 16128` is found in file `propol_out/query.ins.tsv` (shown in image below)
   ![image](example_data/query.ins.png)
 
 * The two B. Thuringiensis genes, CryA and CryB, size ~7.2 kbp, at contig and position `NZ_JACVMB010000019.1 @ 46369-53631` is found in files `propol_out/query.query.tsv` (shown in image below) and `propol_out/query.query_conflicts.tsv`
