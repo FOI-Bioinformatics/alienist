@@ -723,8 +723,13 @@ INFO_large_ins_called = [] # str(ctg||ins_enum)
 INFO_large_ins_called_identified = [] # str(ctg||ins_enum) # save large inses where the inserted sequence "identified", i.e. mapped to a protein
 for ctg,assignment_data in ctgs_organisms_assignments_data.items():
     ##
-    ## This loop will append data into the "assignment_data" dict: DEL_short, DEL_large, INS_short, INS_large, INS_large_identified
-    ##
+    ## Init placeholders for INS/DEL calls
+    assignment_data['INS_short'] = []
+    assignment_data['DEL_short'] = []
+    assignment_data['DEL_large'] = []
+    assignment_data['INS_large'] = []
+    assignment_data['INS_large_identified'] = []
+    ##/
     
     ## Function to call INS/DEL given alignmennt between two sequences
     def get_seq2_content_ranges_in_seq1_gaps(seq1,seq2,msa_base_coord=0,seq1_base_coord=0,seq2_base_coord=0):
@@ -909,11 +914,11 @@ for ctg,assignment_data in ctgs_organisms_assignments_data.items():
             ##/
         ##/
         ## Save to outer
-        assignment_data['INS_short'] = INS_short
-        assignment_data['DEL_short'] = DEL_short
-        assignment_data['DEL_large'] = DEL_large
-        assignment_data['INS_large'] = INS_large
-        assignment_data['INS_large_identified'] = INS_large_identified
+        assignment_data['INS_short'] += INS_short
+        assignment_data['DEL_short'] += DEL_short
+        assignment_data['DEL_large'] += DEL_large
+        assignment_data['INS_large'] += INS_large
+        assignment_data['INS_large_identified'] += INS_large_identified
         ##/
         ## Save some INFO
         for enum,INS in enumerate(DEL_short):
