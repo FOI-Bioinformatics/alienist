@@ -7,6 +7,7 @@ import re
 import gzip
 import sqlite3
 import json
+import ast
 from Bio import SwissProt
 from Bio import SeqIO
 from statistics import mean,median,stdev
@@ -38,6 +39,8 @@ argparser.add_argument('-s','-db','--db','--database','--swissprot',required=Tru
 argparser.add_argument('-o','--output',required=True,help='Path to output folder')
 argparser.add_argument('-b','--basename',required=False,default='out',help='Basename for output files (default: "out")')
 
+argparser.add_argument('--do_not_split_id',required=False,default=False,action='store_true',help='If specified, will not split entry name by "|" in metadata. In UniProt, the sequence identifier (.faa) is a subset of the entry_name field. When using custom metadata, use this flag if your sequence collection have "|" signs in sequence headers (default: off)')
+
 argparser.add_argument('--identity_key',required=False,default='ident_protein',choices=('ident_query','ident_protein'),help='[DO NOT USE: Experimental for read-input] Identity strategy to use (default: "ident_protein")')
 
 ##/
@@ -48,6 +51,8 @@ diamond_file_path = args.input
 swissprot_db_file = args.db
 output_basename = args.basename
 output_path = args.output
+
+do_not_split_id = args.do_not_split_id
 
 identity_key_to_use = args.identity_key
 
@@ -136,6 +141,9 @@ for ln,line in enumerate(fo):
     
     # get the sID from rname
     sID = rname.split('|')[-1] # the sID is the last entry in e.g. "sp|Q9HI70|NDRZ_THEAC"
+    
+    if do_not_split_id: # check if the user has custom dataset with "|" signs in the .faa sequence header
+        sID = rname
     #/
     
     swissprot_ids_to_import.add(sID)
@@ -184,7 +192,10 @@ if database_is_sql == True:
             swissprot_data[entry_name]['entry_name'] = entry_name
             swissprot_data[entry_name]['taxonomy_id'] = int(taxonomy_id)
             swissprot_data[entry_name]['organism'] = organism
-            swissprot_data[entry_name]['organism_classification'] = json.loads(organism_classification) # parse string as array
+            try:
+                swissprot_data[entry_name]['organism_classification'] = json.loads(organism_classification) # parse string as array
+            except:
+                swissprot_data[entry_name]['organism_classification'] = ast.literal_eval(organism_classification) # parse string as array
             swissprot_data[entry_name]['sequence_length'] = sequence_length
         #/
         
@@ -245,7 +256,7 @@ if database_is_sql == False:
 
 # Check that number of ids to import equals to the number returned (i.e. does the SQL query truncate on very long "swissprot_ids_to_import" lists?)
 if not len(swissprot_ids_to_import) == len(swissprot_data):
-    print(f'WARNING: The number of IDs queried does not match the number returned (N={len(swissprot_ids_to_import)} vs. N={len(swissprot_data)}). IF SQL database was used, this may indicate that the number of proteins to import is very large and was truncated in the SQL query. Implement iterative SQL query')
+    print(f'WARNING: The number of IDs queried does not match the number returned (N={len(swissprot_ids_to_import)} vs. N={len(swissprot_data)}). If you use custom metadata and your .faa sequences have "|" signs in the header, try again using --do_not_split_id flag')
     sys.exit()
 #/
 
@@ -312,6 +323,8 @@ for ln,line in enumerate(fo):
     #/
     # get the sID from rname
     sID = rname.split('|')[-1] # the sID is the last entry in e.g. "sp|Q9HI70|NDRZ_THEAC"
+    if do_not_split_id: # check if the user has custom dataset with "|" signs in the .faa sequence header
+        sID = rname
     #/
     # verify that sID exists in database
     if not sID in swissprot_data:
