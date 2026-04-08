@@ -10,6 +10,7 @@ import json
 import ast
 from Bio import SwissProt
 from Bio import SeqIO
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from statistics import mean,median,stdev
 
@@ -140,9 +141,10 @@ print(f'Using metadata format: {database_format}')
 ###/
 
 ### Parse uniprot database
-## Pre-parse diamond-file to know which swissprot IDs to import
-print('Pre-checking which Uniprot IDs to import...',flush=True)
+## Single-pass DIAMOND file read: collect IDs and buffer raw lines to avoid re-reading the file
+print('Reading DIAMOND output (single pass: collecting IDs and buffering lines)...',flush=True)
 swissprot_ids_to_import = set()
+diamond_raw_lines = [] # buffer raw tab-split lines for reuse in full parse
 
 # open file handle
 fo = None
@@ -152,24 +154,16 @@ else:
     fo = open(diamond_file_path,'r')
 #/
 # read file
-for ln,line in enumerate(fo):
-    # parse line (rname and qname here refers to swissprot reference name and contig queries)
-    line = line.strip('\n')
-    line = line.split('\t')
-    qname,rname,perc_ident,alen,num_MM,num_GO,qstart,qend,rstart,rend,evalue,bitscore,reported_strand,qseq,rseq = line
-    
-    # get the sID from rname
-    sID = rname.split('|')[-1] # the sID is the last entry in e.g. "sp|Q9HI70|NDRZ_THEAC"
-    
-    if do_not_split_id: # check if the user has custom dataset with "|" signs in the .faa sequence header
+for line in fo:
+    fields = line.strip('\n').split('\t')
+    rname = fields[1]
+    sID = rname.split('|')[-1]
+    if do_not_split_id:
         sID = rname
-    #/
-    
     swissprot_ids_to_import.add(sID)
+    diamond_raw_lines.append(fields)
 #/
-# close file
 fo.close()
-#/
 
 print('Number of swissprot IDs to import determined at '+str(len(swissprot_ids_to_import)))
 ##/
@@ -342,24 +336,13 @@ if fasta_query_file:
 qlens = {}
 ###/
 
-### Parse DIAMOND output
+### Parse DIAMOND output (from buffered lines — single-pass read)
 print('Parsing DIAMOND output')
-# open file handle
-fo = None
-if diamond_file_path.endswith('.gz'):
-    fo = gzip.open(diamond_file_path,'rt')
-else:
-    fo = open(diamond_file_path,'r')
-#/
-# parse file
 diamond_idx_hits = {} # idx -> diamond entry
 num_in_DB = 0
 num_not_in_DB = 0
 return_counts = {}
-for ln,line in enumerate(fo):
-    # parse line (rname and qname here referens to swissprot reference name and contig queries)
-    line = line.strip('\n')
-    line = line.split('\t')
+for ln,line in enumerate(diamond_raw_lines):
     qname,rname,perc_ident,alen,num_MM,num_GO,qstart,qend,rstart,rend,evalue,bitscore,reported_strand,qseq,rseq = line
     
     perc_ident = float(perc_ident)
@@ -442,8 +425,8 @@ for ln,line in enumerate(fo):
     diamond_idx_hits[tmp_save['idx']] = tmp_save
     #/
 #/
-# close file
-fo.close()
+# free the raw line buffer
+del diamond_raw_lines
 #/
 print('... done! Parsed '+str(num_in_DB)+' entries')
 ###/
@@ -486,6 +469,20 @@ for entry_idx,entry in diamond_idx_hits.items():
 
     ctg_diamond_idxs[ctg].add(entry_idx)
     organism_diamond_idxs[organism].add(entry_idx)
+
+## Build sorted coordinate index per contig for fast overlap queries during insertion identification
+# Each entry: (qstart, qend, diamond_idx). Sorted by qstart for bisect.
+ctg_coord_index = {}
+for ctg_name, idx_set in ctg_diamond_idxs.items():
+    entries = []
+    for idx in idx_set:
+        e = diamond_idx_hits[idx]
+        entries.append((e['qcoords'][0], e['qcoords'][1], idx))
+    entries.sort()
+    ctg_coord_index[ctg_name] = entries
+# Pre-extract just the qstart values per contig for bisect_left/bisect_right
+ctg_coord_starts = {ctg_name: [e[0] for e in entries] for ctg_name, entries in ctg_coord_index.items()}
+##/
 ###/
 
 ### Per contig, find best assigned organism (one winner) or if there are multiple organisms (secondary candidates exist).
@@ -842,43 +839,53 @@ for ctg,assignment_data in ctgs_organisms_assignments_data.items():
             # check large inses for inserted sequence match to protein
             ins_protein_completeness_threshold_frac = 0.7 # ignore proteins that are too large to be inserted fully (i.e. if set to 0.7, it will consider all proteins that can fit with >70% of their sequence)
             ins_ranges_insertions = {} # ins_range enum -> best candidate insertion
+            # get coordinate index for this contig (for fast overlap lookup)
+            ctg_qname = diamond_entry['qname']
+            coord_index = ctg_coord_index.get(ctg_qname, [])
+            coord_starts = ctg_coord_starts.get(ctg_qname, [])
             for ins_range_enum,ins_range in enumerate(large_inses):
+                ins_start = ins_range[1]['seq1_start']
+                ins_end = ins_range[1]['seq1_end']
+                ins_len = ins_range[-1] - ins_range[0]
+                if ins_len == 0: continue
+                # find candidates using bisect: any hit whose qstart <= ins_end could overlap
+                right_bound = bisect_right(coord_starts, ins_end)
                 # find candidates for insertion
-                best_insertion_candidate = None # try to find the best candidate, scored as the candidate which spans most numBP of the INS
+                best_insertion_candidate = None
                 best_insertion_candidate_ident = None
-                for diamond_idx2 in ctg_diamond_idxs.get(diamond_entry['qname'],set()):
+                for ci in range(right_bound):
+                    cand_qstart, cand_qend, diamond_idx2 = coord_index[ci]
+                    # skip if candidate ends before insertion starts (no overlap)
+                    if cand_qend < ins_start: continue
+                    #/
                     diamond_entry2 = diamond_idx_hits[diamond_idx2]
                     # skip the diamond_entry2 if the inserted size deviates too much from the protein size
                     diamond_entry2_swissprot = swissprot_data[diamond_entry2['sID']]
-                    diamond_entry2_rlen = diamond_entry2_swissprot['sequence_length']*3 # convert amino acid length to nucleotide length
-                    if diamond_entry2_rlen < (ins_range[-1]-ins_range[0])*ins_protein_completeness_threshold_frac: continue
+                    diamond_entry2_rlen = diamond_entry2_swissprot['sequence_length']*3
+                    if diamond_entry2_rlen < ins_len*ins_protein_completeness_threshold_frac: continue
                     #/
-                    # get numBP ovlp of the tested diamond_entry2 to the insertion. Negative numbers indicate that these entries do not overlap
-                    ins_candidate_numBP_ovlp = global_functions.getRangeOvlp([ins_range[1]['seq1_start'],ins_range[1]['seq1_end']],diamond_entry2['qcoords'])
-                    #/
-                    # skip the diamond_entry2 if it did not overlap the inserted region on the query
+                    # compute overlap
+                    ins_candidate_numBP_ovlp = global_functions.getRangeOvlp([ins_start,ins_end],diamond_entry2['qcoords'])
                     if ins_candidate_numBP_ovlp < 0: continue
                     #/
-                    # get the perc_ident of diamond_entry2 within the ins range
+                    # compute identity within insertion range using coordinate arithmetic
+                    # determine MSA position range that maps to the insertion coordinates
+                    qseq2 = diamond_entry2['qseq']
+                    rseq2 = diamond_entry2['rseq']
+                    qstart2 = diamond_entry2['qcoords'][0]
                     diamond_entry2_ins_numBP_match = 0
-                    for MSA_pos,(rnucl,qnucl) in enumerate(zip(diamond_entry2['rseq'],diamond_entry2['qseq'])):
-                        # get coordinate of MSA to check
-                        qpos = diamond_entry2['qcoords'][0] + MSA_pos*3 # multiply by 3 to account pos for amino acids in the qseq/rseq
-                        #/
-                        # skip if qcoord does not overlap the inserted sequence
-                        if not (qpos >= ins_range[0] and qpos <= ins_range[-1]): continue
-                        #/
-                        # only count matches (skip gaps, skip mismatches)
+                    for MSA_pos,(rnucl,qnucl) in enumerate(zip(rseq2,qseq2)):
+                        qpos = qstart2 + MSA_pos*3
+                        if qpos > ins_range[-1]: break # early exit: past insertion end
+                        if qpos < ins_range[0]: continue # before insertion start
                         if rnucl != '-' and rnucl == qnucl:
-                            diamond_entry2_ins_numBP_match += 3 # add 3 for each match since we compare amino acids but do other stuff with nucleotides
-                        #/
-                    
-                    diamond_entry2_ins_ident = diamond_entry2_ins_numBP_match / (ins_range[-1]-ins_range[0]) # compute identity as the whole INS-range should match
+                            diamond_entry2_ins_numBP_match += 3
                     #/
+                    diamond_entry2_ins_ident = diamond_entry2_ins_numBP_match / ins_len
                     # check if this diamond_entry2 was better than a previous candidate
                     if best_insertion_candidate_ident == None or diamond_entry2_ins_ident > best_insertion_candidate_ident:
                         best_insertion_candidate = diamond_entry2
-                        best_insertion_candidate_ident = diamond_entry2_ins_ident*100 # save ident as percentage
+                        best_insertion_candidate_ident = diamond_entry2_ins_ident*100
                     #/
                 #/
                 # save to outer
