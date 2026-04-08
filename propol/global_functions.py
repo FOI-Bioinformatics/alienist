@@ -92,3 +92,14 @@ def init(inp_dict,key,value):
     if not key in inp_dict:     inp_dict[key] = value
 ###/
 
+### GC content
+def gc_content(sequence):
+    """Compute GC fraction of a nucleotide sequence. Ambiguous bases (N) are excluded."""
+    seq = str(sequence).upper()
+    gc = seq.count('G') + seq.count('C')
+    total = len(seq) - seq.count('N')
+    if total == 0:
+        return 0.0
+    return round(gc / total, 4)
+###/
+
