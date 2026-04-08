@@ -41,6 +41,8 @@ argparser.add_argument('-b','--basename',required=False,default='out',help='Base
 
 argparser.add_argument('--do_not_split_id',required=False,default=False,action='store_true',help='If specified, will not split entry name by "|" in metadata. In UniProt, the sequence identifier (.faa) is a subset of the entry_name field. When using custom metadata, use this flag if your sequence collection have "|" signs in sequence headers (default: off)')
 
+argparser.add_argument('--metadata_format',required=False,default='auto',choices=('auto','uniprot_dat','uniprot_sql','tsv'),help='Format of the metadata database file. "auto" detects by file extension: .sql=uniprot_sql, .dat/.dat.gz=uniprot_dat, .tsv/.txt=tsv (default: "auto")')
+
 argparser.add_argument('--identity_key',required=False,default='ident_protein',choices=('ident_query','ident_protein'),help='[DO NOT USE: Experimental for read-input] Identity strategy to use (default: "ident_protein")')
 
 argparser.add_argument('--expected_ident',required=False,default=90,type=float,help='Minimum identity threshold for organism assignment (default: 90)')
@@ -57,6 +59,8 @@ output_basename = args.basename
 output_path = args.output
 
 do_not_split_id = args.do_not_split_id
+
+metadata_format = args.metadata_format
 
 identity_key_to_use = args.identity_key
 expected_ident = args.expected_ident
@@ -111,19 +115,27 @@ SQ	Sequence header	Once
 //	Termination line	Once; ends the entry
 """
 
-### Check if user supplied uniprot database as plain file (.dat) or SQL
-database_is_sql = None
-try:
-    print('Checking if database is SQL formatted')
-    conn = sqlite3.connect(swissprot_db_file)
-    cursor = conn.cursor()
-    cursor.execute("SELECT name FROM sqlite_master WHERE type='table';") # get names of all tables as a test on sqlite format
-    conn.close()
-    database_is_sql = True
-    print('SQL format detected')
-except:
-    print('Database does not seem to be SQL formatted, will proceed assuming it is the native uniprot .dat file format')
-    database_is_sql = False
+### Determine database format
+database_format = metadata_format # 'auto', 'uniprot_dat', 'uniprot_sql', 'tsv'
+if database_format == 'auto':
+    if swissprot_db_file.endswith('.sql'):
+        database_format = 'uniprot_sql'
+    elif swissprot_db_file.endswith('.tsv') or swissprot_db_file.endswith('.txt'):
+        database_format = 'tsv'
+    else:
+        # try SQL detection for .dat/.dat.gz or unknown extensions
+        try:
+            print('Checking if database is SQL formatted')
+            conn = sqlite3.connect(swissprot_db_file)
+            cursor = conn.cursor()
+            cursor.execute("SELECT name FROM sqlite_master WHERE type='table';")
+            conn.close()
+            database_format = 'uniprot_sql'
+            print('SQL format detected')
+        except:
+            print('Database does not seem to be SQL formatted, will proceed assuming it is the native uniprot .dat file format')
+            database_format = 'uniprot_dat'
+print(f'Using metadata format: {database_format}')
 ###/
 
 ### Parse uniprot database
@@ -164,7 +176,7 @@ print('Number of swissprot IDs to import determined at '+str(len(swissprot_ids_t
 swissprot_data = {}
 
 ## If database IS sql, parse .sql file
-if database_is_sql == True:
+if database_format == 'uniprot_sql':
     # open db handle
     conn = sqlite3.connect(swissprot_db_file)
     cursor = conn.cursor()
@@ -213,7 +225,7 @@ if database_is_sql == True:
 ##/
 
 ## If database was NOT sql, parse .dat file
-if database_is_sql == False:
+elif database_format == 'uniprot_dat':
     ## Import Swissprot db (should be compiled to SQLite database later)
     print('Parsing Uniprot DB-file')
     
@@ -258,6 +270,66 @@ if database_is_sql == False:
     print('... done!')
     print('Imported '+str(len(swissprot_data))+' swissprot entries and skipped '+str(len(swissprot_ids_not_imported))+' that did not have an alignment')
     ##/
+
+## If database is TSV format
+elif database_format == 'tsv':
+    print('Parsing TSV metadata file')
+    # open file handle
+    tsv_fo = None
+    if swissprot_db_file.endswith('.gz'):
+        tsv_fo = gzip.open(swissprot_db_file,'rt')
+    else:
+        tsv_fo = open(swissprot_db_file,'r')
+    #/
+    # parse file
+    header_line = tsv_fo.readline().strip('\n').split('\t')
+    # validate required columns
+    required_columns = {'id','taxonomy_id','organism','organism_classification','sequence_length'}
+    missing_columns = required_columns - set(header_line)
+    if missing_columns:
+        print(f'ERROR: TSV metadata file is missing required columns: {missing_columns}')
+        print(f'Required columns: {required_columns}')
+        print(f'Found columns: {set(header_line)}')
+        print('Terminating!')
+        sys.exit()
+    #/
+    # get column indices
+    col_idx = {col: idx for idx, col in enumerate(header_line)}
+    #/
+    # read data
+    swissprot_ids_not_imported = set()
+    for line in tsv_fo:
+        fields = line.strip('\n').split('\t')
+        sID = fields[col_idx['id']]
+        # check if this ID had an alignment to it
+        if sID not in swissprot_ids_to_import:
+            swissprot_ids_not_imported.add(sID)
+            continue
+        #/
+        # check for duplicates
+        if sID in swissprot_data:
+            print(f'WARNING: duplicate entry for ID {sID} in TSV metadata. Skipping.')
+            continue
+        #/
+        # parse organism_classification from semicolon-separated to list
+        org_class_raw = fields[col_idx['organism_classification']]
+        org_class = [x.strip() for x in org_class_raw.split(';') if x.strip()]
+        #/
+        # save
+        swissprot_data[sID] = {
+            'entry_name': sID,
+            'taxonomy_id': int(fields[col_idx['taxonomy_id']]),
+            'organism': fields[col_idx['organism']],
+            'organism_classification': org_class,
+            'sequence_length': int(fields[col_idx['sequence_length']])
+        }
+        #/
+    #/
+    # close
+    tsv_fo.close()
+    #/
+    print(f'Imported {len(swissprot_data)} entries from TSV metadata, skipped {len(swissprot_ids_not_imported)} without alignments')
+##/
 ###/
 
 # Check that number of ids to import equals to the number returned (i.e. does the SQL query truncate on very long "swissprot_ids_to_import" lists?)
