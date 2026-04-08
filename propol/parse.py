@@ -10,6 +10,7 @@ import json
 import ast
 from Bio import SwissProt
 from Bio import SeqIO
+from collections import defaultdict
 from statistics import mean,median,stdev
 
 import global_functions
@@ -182,41 +183,25 @@ if database_format == 'uniprot_sql':
     cursor = conn.cursor()
     #/
     
-    # SQL query+execute for all input (in batches to prevent sql overflow)
-    batch_size = 10000 # do this many queries per batch
-    for i in range(0,len(swissprot_ids_to_import)+batch_size,batch_size):
-        # get query subset
-        ids_to_query = list(swissprot_ids_to_import)[i:i+batch_size]
-        if not ids_to_query: continue # skip if empty; subset is out of range
-        #/
-        
-        # execute sqlite query
-        query = f'''
-                 SELECT
-                     entry_name, taxonomy_id, organism, organism_classification, sequence_length
-                 FROM
-                     uniprot
-                 WHERE
-                     entry_name IN ({",".join(["?"]*len(ids_to_query))})
-                '''
-        
-        cursor.execute(query, list(ids_to_query))
-        #/
-        # parse results
-        results = cursor.fetchall()
-        for result in results:
-            entry_name, taxonomy_id, organism, organism_classification, sequence_length = result
-            swissprot_data[entry_name] = {}
-            swissprot_data[entry_name]['entry_name'] = entry_name
-            swissprot_data[entry_name]['taxonomy_id'] = int(taxonomy_id)
-            swissprot_data[entry_name]['organism'] = organism
-            try:
-                swissprot_data[entry_name]['organism_classification'] = json.loads(organism_classification) # parse string as array
-            except:
-                swissprot_data[entry_name]['organism_classification'] = ast.literal_eval(organism_classification) # parse string as array
-            swissprot_data[entry_name]['sequence_length'] = sequence_length
-        #/
-        
+    # SQL query using temp table + JOIN (avoids parameter count limits and batching overhead)
+    cursor.execute('CREATE TEMP TABLE tmp_ids (entry_name TEXT PRIMARY KEY)')
+    cursor.executemany('INSERT INTO tmp_ids VALUES (?)', [(sid,) for sid in swissprot_ids_to_import])
+    cursor.execute('''
+        SELECT u.entry_name, u.taxonomy_id, u.organism, u.organism_classification, u.sequence_length
+        FROM uniprot u
+        INNER JOIN tmp_ids t ON u.entry_name = t.entry_name
+    ''')
+    results = cursor.fetchall()
+    for result in results:
+        entry_name, taxonomy_id, organism, organism_classification, sequence_length = result
+        swissprot_data[entry_name] = {
+            'entry_name': entry_name,
+            'taxonomy_id': int(taxonomy_id),
+            'organism': organism,
+            'organism_classification': json.loads(organism_classification) if organism_classification.startswith('[') else ast.literal_eval(organism_classification),
+            'sequence_length': sequence_length
+        }
+    cursor.execute('DROP TABLE tmp_ids')
     #/
     
     # close
@@ -256,13 +241,15 @@ elif database_format == 'uniprot_dat':
             sys.exit()
         #/
         
-        # save everything
-        swissprot_data[sID] = entry.__dict__
+        # save only the fields used downstream
+        swissprot_data[sID] = {
+            'entry_name': entry.entry_name,
+            'taxonomy_id': int(entry.taxonomy_id[0]),
+            'organism': entry.organism,
+            'organism_classification': entry.organism_classification,
+            'sequence_length': entry.sequence_length,
+        }
         #/
-        
-        ## correct TAXID (from list to int)
-        swissprot_data[sID]['taxonomy_id'] = int(swissprot_data[sID]['taxonomy_id'][0])
-        ##/
     #/
     # close file handle
     swissdb_fo_raw.close()
@@ -297,13 +284,13 @@ elif database_format == 'tsv':
     col_idx = {col: idx for idx, col in enumerate(header_line)}
     #/
     # read data
-    swissprot_ids_not_imported = set()
+    num_ids_not_imported = 0
     for line in tsv_fo:
         fields = line.strip('\n').split('\t')
         sID = fields[col_idx['id']]
         # check if this ID had an alignment to it
         if sID not in swissprot_ids_to_import:
-            swissprot_ids_not_imported.add(sID)
+            num_ids_not_imported += 1
             continue
         #/
         # check for duplicates
@@ -328,7 +315,7 @@ elif database_format == 'tsv':
     # close
     tsv_fo.close()
     #/
-    print(f'Imported {len(swissprot_data)} entries from TSV metadata, skipped {len(swissprot_ids_not_imported)} without alignments')
+    print(f'Imported {len(swissprot_data)} entries from TSV metadata, skipped {num_ids_not_imported} without alignments')
 ##/
 ###/
 
@@ -351,24 +338,8 @@ if fasta_query_file:
         print(f'Loaded {len(query_sequences)} sequences from query FASTA')
 ###/
 
-### restructure swissprot_data by target organism
-if 0 and 'IDE':
-    organism_swissprots = {} # organism -> swissprot data
-    for sID,sEntry in swissprot_data.items():
-        taxid = sEntry['taxonomy_id'][0]
-        if taxid == '401614':
-            global_functions.init(organism_swissprots,taxid,[])
-            organism_swissprots[taxid].append(sEntry)
-###/
-
-### Import ctgs for lengths
+### qlens placeholder (not currently used; reserved for read-input strategy)
 qlens = {}
-if fasta_query_file:
-    print('IDE OPTIONAL IMPORT OF QUERY FASTA. NOT USED AS OF NOW')
-    ctg_lens = {}
-    with open(fasta_query_file, 'r') as ctg_fasta_fo:
-        for record in SeqIO.parse(ctg_fasta_fo, 'fasta'):
-            ctg_lens[record.id] = len(record.seq)
 ###/
 
 ### Parse DIAMOND output
@@ -450,22 +421,10 @@ for ln,line in enumerate(fo):
     ident_query = min(q_aln_frac,1) * ident_MM
     #/
     # compute number of base pairs excluding gaps (insertion/deletion)
-    numBP_aligned_noGaps = 0
-    numBP_gaps = 0
-    q_numBP_gaps = 0
-    r_numBP_gaps = 0
-    for enum,qletter in enumerate(qseq):
-        rletter = rseq[enum]
-        # add numBP if there is not a gap on reference (insertion call) and not a gap on query (deletion call)
-        if qletter != '-' and rletter != '-':
-            numBP_aligned_noGaps += 1
-        else:
-            numBP_gaps += 1
-            if qletter == '-':
-                q_numBP_gaps += 1
-            if rletter == '-':
-                r_numBP_gaps += 1
-        #/
+    q_numBP_gaps = qseq.count('-')
+    r_numBP_gaps = rseq.count('-')
+    numBP_gaps = q_numBP_gaps + r_numBP_gaps
+    numBP_aligned_noGaps = len(qseq) - numBP_gaps
     #/
     # save
     tmp_save = {'qname':qname,'qcoords':[qstart,qend],
@@ -519,49 +478,32 @@ for sID in swissprot_data.values():
 ###/
 
 ### Group diamond-entry-idx per organism and per contig
-ctg_diamond_idxs = {}
-organism_diamond_idxs = {}
+ctg_diamond_idxs = defaultdict(set)
+organism_diamond_idxs = defaultdict(set)
 for entry_idx,entry in diamond_idx_hits.items():
     ctg = entry['qname']
     organism = entry['organism']
-    
-    global_functions.init(ctg_diamond_idxs,ctg,set())
+
     ctg_diamond_idxs[ctg].add(entry_idx)
-    
-    global_functions.init(organism_diamond_idxs,organism,set())
     organism_diamond_idxs[organism].add(entry_idx)
 ###/
 
 ### Per contig, find best assigned organism (one winner) or if there are multiple organisms (secondary candidates exist).
 ## pre: compute overall (1) identity and (2) numBP across all contigs (will be used e.g. sorting variable below to discriminate between highly similar sequences at each contig)
-taxids_ident_tot = {}
-taxids_numBP_mapped_tot = {}
-taxids_numBP_mapped_per_ctg = {}
-taxids_ident_tot_per_ctg = {}
+taxids_ident_tot = defaultdict(list)
+taxids_numBP_mapped_tot = defaultdict(int)
+taxids_numBP_mapped_per_ctg = defaultdict(lambda: defaultdict(int))
+taxids_ident_tot_per_ctg = defaultdict(lambda: defaultdict(list))
 for diamond_idx,diamond_entry in diamond_idx_hits.items():
     taxid = diamond_entry['taxid']
     ident = diamond_entry[identity_key_to_use]
     numBP_mapped = diamond_entry['numBP_aligned_noGaps']
     ctg = diamond_entry['qname']
-    
-    # save1
-    global_functions.init(taxids_ident_tot,taxid,[])
+
     taxids_ident_tot[taxid].append(ident)
-    #/
-    # save2
-    global_functions.init(taxids_numBP_mapped_tot,taxid,0)
     taxids_numBP_mapped_tot[taxid] += numBP_mapped
-    #/
-    # save3
-    global_functions.init(taxids_numBP_mapped_per_ctg,taxid,{})
-    global_functions.init(taxids_numBP_mapped_per_ctg[taxid],ctg,0)
     taxids_numBP_mapped_per_ctg[taxid][ctg] += numBP_mapped
-    #/
-    # save4
-    global_functions.init(taxids_ident_tot_per_ctg,taxid,{})
-    global_functions.init(taxids_ident_tot_per_ctg[taxid],ctg,[])
     taxids_ident_tot_per_ctg[taxid][ctg].append(ident)
-    #/
 ##/
 
 ## Function to execute strategy
@@ -576,15 +518,13 @@ def get_winner(input_diamond_idxs,expected_ident=90,ident_ignore_thresh=0,exclud
     """
     
     ## Determine sorting method to use
-    if sort_method == 'number':
-        def sort_method_function(entry):
-            # number of proteins, mean protein identity, numBP mapped in total
-            return (len(entry[1]),mean(entry[1]),taxids_numBP_mapped_tot[entry[0]])
-        
-    elif sort_method == 'identity':
-        def sort_method_function(entry):
-            # mean protein identity, number of proteins, numBP mapped in total
-            return (mean(entry[1]),len(entry[1]),taxids_numBP_mapped_tot[entry[0]])
+    # pre-compute means to avoid redundant computation during sort
+    def _precompute_sort_key(items, sort_method):
+        precomputed = {taxid: mean(idents) for taxid, idents in items.items()}
+        if sort_method == 'number':
+            return lambda entry: (len(entry[1]), precomputed[entry[0]], taxids_numBP_mapped_tot[entry[0]])
+        else: # 'identity'
+            return lambda entry: (precomputed[entry[0]], len(entry[1]), taxids_numBP_mapped_tot[entry[0]])
     ##/
     
     ## Get secondary candidates (overlapranges, look outside top candidate)
@@ -682,7 +622,8 @@ def get_winner(input_diamond_idxs,expected_ident=90,ident_ignore_thresh=0,exclud
             taxids_hits_numBPs_filt[taxid] += rangee[-1]-rangee[0]
     #/
     # sort candidates, based on 1/ most proteins assigned, 2/ highest mean identity, 3/ highest overall metric (identity/numBP/whatever)
-    candidates_sorted = sorted(taxids_hits_idents_filt.items(),key=sort_method_function,reverse=True)
+    sort_key_fn = _precompute_sort_key(taxids_hits_idents_filt, sort_method)
+    candidates_sorted = sorted(taxids_hits_idents_filt.items(),key=sort_key_fn,reverse=True)
     #/
     # return empty if there are no candidates
     if not candidates_sorted:
@@ -752,13 +693,6 @@ def get_winner(input_diamond_idxs,expected_ident=90,ident_ignore_thresh=0,exclud
             qRanges_winner_numBP += rangee[-1]-rangee[0]
     #/
     ##/
-    if 1 and 'IDE':
-        print(f'########## [get_winner] IDE PRINT. NUM RNAMES={len(qname_qRanges)},FIRST RNAME={list(qname_qRanges)[0]} #########')
-        for enum,(k,v) in enumerate(candidates_sorted):
-            print(len(v),taxid2organism[k],mean(v))
-            if enum > 3: break
-        print('###########################################')
-    #/
     # compile return
     tmp_return = {'winner':candidate_winner,'ranges':qRanges_winner,'numBP':qRanges_winner_numBP,'diamond_idxs':diamond_idxs_winner}
     return tmp_return
@@ -769,15 +703,6 @@ def get_winner(input_diamond_idxs,expected_ident=90,ident_ignore_thresh=0,exclud
 ## Assign contigs with winner organisms (find best organism, mark regions as "taken", repeat until no new organisms are assigned)
 ctgs_organisms_assignments_data = {} # ctg -> {'winners':organism->iteration,'data':organism->data,'iteration_organism':iteration->organism}
 for ctg,diamond_idxs in ctg_diamond_idxs.items():
-    ## IDE
-    if 0:
-        step1_multi = get_winner(ctg_diamond_idxs['NZ_JACVMB010000011.1'],expected_ident=90,ident_ignore_thresh=50,sort_method='number')
-        step2_multi = get_winner(ctg_diamond_idxs['NZ_JACVMB010000011.1'],expected_ident=90,ident_ignore_thresh=50,exclude_ranges_with_taxids=set([step1_multi['winner']]))
-        
-        step1_multi_full = get_winner(set(diamond_idx_hits),expected_ident=90,ident_ignore_thresh=70,sort_method='identity')
-        step2_multi_full = get_winner(set(diamond_idx_hits),expected_ident=90,ident_ignore_thresh=70,sort_method='identity',exclude_ranges_with_taxids=set([step1_multi_full['winner']]))
-    ##/
-    
     ## While new organisms are assigned, keep looping
     organisms_winners = {} # organism -> iteration, store which organisms were determined "winners" in any iteration
     organisms_winner_data = {} # organism -> winner_data [diamonx_idxs used, ranges used, numBP, etc]
@@ -824,6 +749,42 @@ INFO_large_dels_called = [] # str(ctg||del_enum)
 INFO_small_ins_called = [] # str(ctg||ins_enum)
 INFO_large_ins_called = [] # str(ctg||ins_enum)
 INFO_large_ins_called_identified = [] # str(ctg||ins_enum) # save large inses where the inserted sequence "identified", i.e. mapped to a protein
+
+## Function to call INS/DEL given alignment between two sequences (module-level for performance)
+def get_seq2_content_ranges_in_seq1_gaps(seq1,seq2,msa_base_coord=0,seq1_base_coord=0,seq2_base_coord=0):
+    """Report ranges where gaps exist in seq1 and sequence exists in seq2.
+    Call insertions into reference (seq1) of query (seq2).
+    Call deletions by swapping: input query as seq1 and reference as seq2.
+    Returns coordinates as (1) MSA-positions, (2) seq1/seq2 coordinates adjusted to base_coord."""
+    seq2_gap_content_ranges = []
+    seq1_realpos = 0
+    seq2_realpos = 0
+    for enum,(nucl1,nucl2) in enumerate(zip(seq1,seq2)):
+        pos = enum*3
+        if nucl1 != '-': seq1_realpos += 3
+        if nucl2 != '-': seq2_realpos += 3
+        if nucl1 == '-':
+            if seq2_gap_content_ranges and (seq2_gap_content_ranges[-1][-1]+3) == pos:
+                seq2_gap_content_ranges[-1][-1] = pos
+                seq2_gap_content_ranges[-1][1]['seq1_end'] = seq1_realpos
+                seq2_gap_content_ranges[-1][1]['seq2_end'] = seq2_realpos
+            else:
+                seq2_gap_content_ranges.append([pos, {'seq1_start':seq1_realpos,'seq1_end':seq1_realpos,
+                                                      'seq2_start':seq2_realpos,'seq2_end':seq2_realpos}, pos])
+    seq2_gap_content_ranges_coord_adjusted = []
+    for rangee in seq2_gap_content_ranges:
+        rangee_adjusted = [rangee[0]+msa_base_coord, rangee[1], rangee[-1]+msa_base_coord+2]
+        if seq1_base_coord:
+            rangee_adjusted[1]['seq1_start'] = rangee[1]['seq1_start']+seq1_base_coord
+            rangee_adjusted[1]['seq1_end'] = rangee[1]['seq1_end']+seq1_base_coord
+            if rangee_adjusted[1]['seq1_end'] != rangee_adjusted[1]['seq1_start']:      rangee_adjusted[1]['seq1_end'] += 2
+        if seq2_base_coord:
+            rangee_adjusted[1]['seq2_start'] = rangee[1]['seq2_start']+seq2_base_coord
+            rangee_adjusted[1]['seq2_end'] = rangee[1]['seq2_end']+seq2_base_coord+2
+        seq2_gap_content_ranges_coord_adjusted.append(rangee_adjusted)
+    return seq2_gap_content_ranges_coord_adjusted
+##/
+
 for ctg,assignment_data in ctgs_organisms_assignments_data.items():
     ##
     ## Init placeholders for INS/DEL calls
@@ -833,60 +794,7 @@ for ctg,assignment_data in ctgs_organisms_assignments_data.items():
     assignment_data['INS_large'] = []
     assignment_data['INS_large_identified'] = []
     ##/
-    
-    ## Function to call INS/DEL given alignmennt between two sequences
-    def get_seq2_content_ranges_in_seq1_gaps(seq1,seq2,msa_base_coord=0,seq1_base_coord=0,seq2_base_coord=0):
-        # This function will report the ranges where gaps exist in seq1 and sequence exists in seq2
-        # Example: Call insertions into reference (seq1) of query (seq2). The return will be all query (seq2) coordinates with inserted sequence
-        # If a base coordinate is not specified, the returned coordinates are relative to the alignment. Specify the base coordinate (e.g. query start) to get coordinates relative to the query
-        # Example2: to call deletions, input query as seq1 and reference as seq2 "the reference inserts sequence into the query" == "the query deletes sequence from the reference"
-        # The returned coordinates are (1) MSA-positions, (2) seq1/seq2 coordinates [optionally adjusted to an input base_coord]
-        
-        # run (example below with insertions called of seq2 into seq1)
-        seq2_gap_content_ranges = [] # save start/stop of called insertions
-        seq1_realpos = 0 # keep track of positions for seq1/seq2 without counting their gaps
-        seq2_realpos = 0
-        for enum,(nucl1,nucl2) in enumerate(zip(seq1,seq2)):
-            # determine pos (note: we traverse amino acids so each AA compared means x3 nucleotides)
-            pos = enum*3
-            #/
-            # add pos-count for seq1/seq2
-            if nucl1 != '-': seq1_realpos += 3
-            if nucl2 != '-': seq2_realpos += 3
-            #/
-            if nucl1 == '-':
-                # check if extend a previous initiated INS pos
-                if seq2_gap_content_ranges and (seq2_gap_content_ranges[-1][-1]+3) == pos:
-                    seq2_gap_content_ranges[-1][-1] = pos
-                    seq2_gap_content_ranges[-1][1]['seq1_end'] = seq1_realpos
-                    seq2_gap_content_ranges[-1][1]['seq2_end'] = seq2_realpos
-                #/
-                # else, init new INS range (initiate it with qend in case the mismatch exist at alignment end)
-                else:
-                    seq2_gap_content_ranges.append([pos, {'seq1_start':seq1_realpos,'seq1_end':seq1_realpos,
-                                                          'seq2_start':seq2_realpos,'seq2_end':seq2_realpos}, pos])
-                #/
-        #/
-        # correct coordinates
-        seq2_gap_content_ranges_coord_adjusted = []
-        for rangee in seq2_gap_content_ranges:
-            # update MSA rangee (fix end pos in MSA-pos)
-            rangee_adjusted = [rangee[0]+msa_base_coord, rangee[1], rangee[-1]+msa_base_coord+2] # add +2 on the end since that amino acid coordinate spans x3 nucleotides and not x1 (need to add x2 more)
-            #/
-            # update "realposes"
-            if seq1_base_coord:
-                rangee_adjusted[1]['seq1_start'] = rangee[1]['seq1_start']+seq1_base_coord
-                rangee_adjusted[1]['seq1_end'] = rangee[1]['seq1_end']+seq1_base_coord
-                if rangee_adjusted[1]['seq1_end'] != rangee_adjusted[1]['seq1_start']:      rangee_adjusted[1]['seq1_end'] += 2 # only add +2 if the content-range of seq2 into seq1 also deleted something in seq1
-            if seq2_base_coord:
-                rangee_adjusted[1]['seq2_start'] = rangee[1]['seq2_start']+seq2_base_coord
-                rangee_adjusted[1]['seq2_end'] = rangee[1]['seq2_end']+seq2_base_coord+2
-            #/
-            
-            seq2_gap_content_ranges_coord_adjusted.append(rangee_adjusted)
-        #/
-        return seq2_gap_content_ranges_coord_adjusted
-    ##/
+
     ## Run (1)
     for iteration,organism in assignment_data['iterations_organisms'].items():
         # get data for organism at this iteration
@@ -1044,6 +952,12 @@ for ctg,assignment_data in ctgs_organisms_assignments_data.items():
             INFO_large_ins_called_identified.append(ctg+'||'+str(enum))
         ##/
     ##/
+
+## Free gapped sequences from memory (no longer needed after insertion detection)
+for _entry in diamond_idx_hits.values():
+    _entry.pop('rseq', None)
+    _entry.pop('qseq', None)
+##/
 
 ## Print large identified insertions
 print('########## LARGE INSES FOUND AND IDENTIFIED:')
