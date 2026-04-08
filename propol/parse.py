@@ -43,6 +43,10 @@ argparser.add_argument('--do_not_split_id',required=False,default=False,action='
 
 argparser.add_argument('--identity_key',required=False,default='ident_protein',choices=('ident_query','ident_protein'),help='[DO NOT USE: Experimental for read-input] Identity strategy to use (default: "ident_protein")')
 
+argparser.add_argument('--expected_ident',required=False,default=90,type=float,help='Minimum identity threshold for organism assignment (default: 90)')
+argparser.add_argument('--min_ins_del_size',required=False,default=100,type=int,help='Minimum size in base pairs to classify an insertion/deletion as "large" (default: 100)')
+argparser.add_argument('--query',required=False,default=None,help='Path to query FASTA file. When provided, enables GC content analysis of detected insertions')
+
 ##/
 ## parse input
 args = argparser.parse_args()
@@ -55,8 +59,10 @@ output_path = args.output
 do_not_split_id = args.do_not_split_id
 
 identity_key_to_use = args.identity_key
+expected_ident = args.expected_ident
+min_ins_del_size = args.min_ins_del_size
 
-fasta_query_file = None
+fasta_query_file = args.query
 ##/
 ## Validate
 # database file
@@ -260,6 +266,19 @@ if not len(swissprot_ids_to_import) == len(swissprot_data):
     sys.exit()
 #/
 
+### Load query FASTA for GC content analysis (optional)
+query_sequences = {}
+if fasta_query_file:
+    if not os.path.exists(fasta_query_file):
+        print(f'WARNING: Could not locate query FASTA file at path: {fasta_query_file}')
+        print('GC content analysis will be skipped')
+    else:
+        print('Loading query FASTA for GC content analysis...',flush=True)
+        for record in SeqIO.parse(fasta_query_file, 'fasta'):
+            query_sequences[record.id] = record.seq
+        print(f'Loaded {len(query_sequences)} sequences from query FASTA')
+###/
+
 ### restructure swissprot_data by target organism
 if 0 and 'IDE':
     organism_swissprots = {} # organism -> swissprot data
@@ -448,7 +467,6 @@ taxids_numBP_mapped_tot = {}
 taxids_numBP_mapped_per_ctg = {}
 taxids_ident_tot_per_ctg = {}
 for diamond_idx,diamond_entry in diamond_idx_hits.items():
-    if diamond_entry['rname'].find('SECA_FRATN') != -1: asd = diamond_entry
     taxid = diamond_entry['taxid']
     ident = diamond_entry[identity_key_to_use]
     numBP_mapped = diamond_entry['numBP_aligned_noGaps']
@@ -695,7 +713,7 @@ for ctg,diamond_idxs in ctg_diamond_idxs.items():
     iteration = 0
     while True:
         # run assignments
-        winner_data = get_winner(diamond_idxs,expected_ident=90,exclude_ranges_with_taxids=organisms_winners)
+        winner_data = get_winner(diamond_idxs,expected_ident=expected_ident,exclude_ranges_with_taxids=organisms_winners)
         #/
         # if empty, means we're done and break
         if not winner_data:
@@ -727,7 +745,7 @@ for ctg,diamond_idxs in ctg_diamond_idxs.items():
 ###/
 
 ### (1) "Scan" winner diamond-idxs for deletions/insertions. For insertions, mark "small" ones and for "large" ones, get the coordinates fo the insertion and check if there is blast hits within those coordinates
-large_INS_DEL_threshold = 100 # numBP to classify "large" INS/DEL
+large_INS_DEL_threshold = min_ins_del_size # numBP to classify "large" INS/DEL
 
 INFO_small_dels_called = [] # str(ctg||del_enum)
 INFO_large_dels_called = [] # str(ctg||del_enum)
@@ -848,10 +866,8 @@ for ctg,assignment_data in ctgs_organisms_assignments_data.items():
                 # find candidates for insertion
                 best_insertion_candidate = None # try to find the best candidate, scored as the candidate which spans most numBP of the INS
                 best_insertion_candidate_ident = None
-                for diamond_idx2,diamond_entry2 in diamond_idx_hits.items():
-                    # skip the diamond_entry2 if it did not align to the current ctg
-                    if diamond_entry2['qname'] != diamond_entry['qname']: continue
-                    #/
+                for diamond_idx2 in ctg_diamond_idxs.get(diamond_entry['qname'],set()):
+                    diamond_entry2 = diamond_idx_hits[diamond_idx2]
                     # skip the diamond_entry2 if the inserted size deviates too much from the protein size
                     diamond_entry2_swissprot = swissprot_data[diamond_entry2['sID']]
                     diamond_entry2_rlen = diamond_entry2_swissprot['sequence_length']*3 # convert amino acid length to nucleotide length
@@ -865,10 +881,9 @@ for ctg,assignment_data in ctgs_organisms_assignments_data.items():
                     #/
                     # get the perc_ident of diamond_entry2 within the ins range
                     diamond_entry2_ins_numBP_match = 0
-                    MSA_pos = 0
-                    for (rnucl,qnucl) in zip(diamond_entry2['rseq'],diamond_entry2['qseq']):
+                    for MSA_pos,(rnucl,qnucl) in enumerate(zip(diamond_entry2['rseq'],diamond_entry2['qseq'])):
                         # get coordinate of MSA to check
-                        qpos = diamond_entry2['qcoords'][0] + enum*3 # multiply by 3 to account pos for amino acids in the qseq/rseq
+                        qpos = diamond_entry2['qcoords'][0] + MSA_pos*3 # multiply by 3 to account pos for amino acids in the qseq/rseq
                         #/
                         # skip if qcoord does not overlap the inserted sequence
                         if not (qpos >= ins_range[0] and qpos <= ins_range[-1]): continue
@@ -911,6 +926,17 @@ for ctg,assignment_data in ctgs_organisms_assignments_data.items():
             # save large insertions
             for ins_range_enum,ins_range in enumerate(large_inses):
                 tmp_save = {'qcoords':ins_range,'len':ins_range[1]['seq1_end']-ins_range[1]['seq1_start']+1,'called_within':diamond_idx}
+                # compute GC content if query FASTA available
+                if query_sequences:
+                    qname = diamond_entry['qname']
+                    ins_start = ins_range[1]['seq1_start']
+                    ins_end = ins_range[1]['seq1_end']
+                    if qname in query_sequences and ins_start < len(query_sequences[qname]) and ins_end <= len(query_sequences[qname]):
+                        ins_seq = query_sequences[qname][ins_start:ins_end]
+                        tmp_save['insertion_gc'] = global_functions.gc_content(ins_seq)
+                        tmp_save['host_gc'] = global_functions.gc_content(query_sequences[qname])
+                        tmp_save['gc_deviation'] = round(tmp_save['insertion_gc'] - tmp_save['host_gc'], 4)
+                #/
                 # if there was no info about what was inserted, then save it and move on
                 if not ins_range_enum in ins_ranges_insertions:
                     INS_large.append(tmp_save)
@@ -1170,7 +1196,8 @@ with (open(output_path+'/'+output_basename+'.query.tsv','w') as nf_ctg,
     header = ['ins_name','ins_site','ins_loci_name','ins_loci_coordinates',
               'ins_family','ins_genus','ins_lineage','ins_name','ins_taxid',
               'target_family','target_genus','target_lineage','target_name','target_taxid','foreign_insertion',
-              'identity_global','alen_AA','alen_nucl']
+              'identity_global','alen_AA','alen_nucl',
+              'insertion_gc','host_gc','gc_deviation']
     
     nf_ins.write('\t'.join(map(str,header))+'\n')
     
@@ -1294,10 +1321,14 @@ with (open(output_path+'/'+output_basename+'.query.tsv','w') as nf_ctg,
                 alen_nucl = alen_AA*3
                 #/
                 # compile writeArr and write
+                ins_gc = INS.get('insertion_gc','')
+                host_gc = INS.get('host_gc','')
+                gc_dev = INS.get('gc_deviation','')
                 writeArr = [ insertion_name,insertion_site_name,qname,qcoords_format,
                             ins_family,ins_genus,ins_lineage,ins_taxid_name,ins_taxid,
                             target_family,target_genus,target_lineage,target_taxid_name,target_taxid,
-                            ins_and_target_different_family,ident,alen_AA,alen_nucl ]
+                            ins_and_target_different_family,ident,alen_AA,alen_nucl,
+                            ins_gc,host_gc,gc_dev ]
                 
                 nf_ins.write('\t'.join(map(str,writeArr))+'\n')
                 #/
