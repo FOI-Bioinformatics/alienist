@@ -12,6 +12,7 @@ from Bio import SwissProt
 from Bio import SeqIO
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
+import multiprocessing
 from statistics import mean,median,stdev
 
 import global_functions
@@ -50,6 +51,7 @@ argparser.add_argument('--identity_key',required=False,default='ident_protein',c
 argparser.add_argument('--expected_ident',required=False,default=90,type=float,help='Minimum identity threshold for organism assignment (default: 90)')
 argparser.add_argument('--min_ins_del_size',required=False,default=100,type=int,help='Minimum size in base pairs to classify an insertion/deletion as "large" (default: 100)')
 argparser.add_argument('--query',required=False,default=None,help='Path to query FASTA file. When provided, enables GC content analysis of detected insertions')
+argparser.add_argument('--threads',required=False,default=1,type=int,help='Number of parallel processes for per-contig analysis (default: 1)')
 
 ##/
 ## parse input
@@ -69,6 +71,7 @@ expected_ident = args.expected_ident
 min_ins_del_size = args.min_ins_del_size
 
 fasta_query_file = args.query
+num_threads = args.threads
 ##/
 ## Validate
 # database file
@@ -698,35 +701,37 @@ def get_winner(input_diamond_idxs,expected_ident=90,ident_ignore_thresh=0,exclud
 
 
 ## Assign contigs with winner organisms (find best organism, mark regions as "taken", repeat until no new organisms are assigned)
-ctgs_organisms_assignments_data = {} # ctg -> {'winners':organism->iteration,'data':organism->data,'iteration_organism':iteration->organism}
-for ctg,diamond_idxs in ctg_diamond_idxs.items():
-    ## While new organisms are assigned, keep looping
-    organisms_winners = {} # organism -> iteration, store which organisms were determined "winners" in any iteration
-    organisms_winner_data = {} # organism -> winner_data [diamonx_idxs used, ranges used, numBP, etc]
-    iterations_organisms = {} # iteration -> organism
+def _assign_winners_for_contig(args_tuple):
+    """Worker function for per-contig winner assignment. Compatible with multiprocessing.Pool."""
+    ctg, diamond_idxs = args_tuple
+    organisms_winners = {}
+    organisms_winner_data = {}
+    iterations_organisms = {}
     iteration = 0
     while True:
-        # run assignments
         winner_data = get_winner(diamond_idxs,expected_ident=expected_ident,exclude_ranges_with_taxids=organisms_winners)
-        #/
-        # if empty, means we're done and break
         if not winner_data:
             break
-        #/
-        # Save
         organism_winner = winner_data['winner']
         organisms_winners[organism_winner] = iteration
         organisms_winner_data[organism_winner] = winner_data
         iterations_organisms[iteration] = organism_winner
-        #/
-        # iterate iteration
         iteration += 1
-        #/
-    ##/
-    
-    ## Save to outer
-    ctgs_organisms_assignments_data[ctg] = {'winners':organisms_winners,'winners_data':organisms_winner_data,'iterations_organisms':iterations_organisms}
-    ##/
+    return ctg, {'winners':organisms_winners,'winners_data':organisms_winner_data,'iterations_organisms':iterations_organisms}
+
+ctgs_organisms_assignments_data = {}
+if num_threads > 1:
+    # Parallel per-contig winner assignment (fork-based for copy-on-write shared data)
+    mp_context = multiprocessing.get_context('fork')
+    with mp_context.Pool(processes=num_threads) as pool:
+        results = pool.imap_unordered(_assign_winners_for_contig, ctg_diamond_idxs.items(), chunksize=1)
+        for ctg, data in results:
+            ctgs_organisms_assignments_data[ctg] = data
+else:
+    # Sequential (default, no overhead)
+    for ctg,diamond_idxs in ctg_diamond_idxs.items():
+        _, data = _assign_winners_for_contig((ctg, diamond_idxs))
+        ctgs_organisms_assignments_data[ctg] = data
 ##/
 ###/
 
