@@ -160,6 +160,23 @@ def test_run_summary_and_provenance(tmp_path):
     assert info['counts']['large_insertions_identified'] == 1
 
 
+def test_parse_threads_path_matches(tmp_path):
+    # exercise the fork-based multiprocessing path (--threads 2) and confirm the
+    # foreign insertion is still detected (parity with the sequential path)
+    blast, meta = _write_fixture(tmp_path)
+    outdir = tmp_path / 'out'
+    r = subprocess.run(
+        [sys.executable, '-m', 'propol.parse',
+         '-i', str(blast), '-s', str(meta), '-o', str(outdir),
+         '-b', 'synthetic', '--metadata_format', 'tsv', '--threads', '2'],
+        capture_output=True, text=True)
+    assert r.returncode == 0, f'parse --threads 2 failed:\n{r.stderr}'
+    lines = (outdir / 'synthetic.ins.tsv').read_text().strip().splitlines()
+    header = lines[0].split('\t')
+    rows = [dict(zip(header, ln.split('\t'))) for ln in lines[1:]]
+    assert any(row['ins_name'] == 'FOREIGNP' and row['foreign_insertion'] == 'True' for row in rows)
+
+
 def _write_host_only_fixture(tmp_path):
     """A contig with a host gene carrying a large gap, but no protein hit covering
     the inserted region -> an *unidentified* large insertion (lands in .calls.tsv)."""

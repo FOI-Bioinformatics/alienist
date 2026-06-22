@@ -158,28 +158,22 @@ print(f'Using metadata format: {database_format}')
 ###/
 
 ### Parse uniprot database
-## Single-pass DIAMOND file read: collect IDs and buffer raw lines to avoid re-reading the file
-print('Reading DIAMOND output (single pass: collecting IDs and buffering lines)...',flush=True)
+## Helper to open the DIAMOND alignment file (plain or gzipped)
+def open_diamond_file(path):
+    if path.endswith('.gz'):
+        return gzip.open(path,'rt')
+    return open(path,'r')
+##/
+## First streaming pass: collect the subject IDs only (no buffering of full lines).
+# The file is streamed twice (here and during the parse below) rather than buffered
+# in memory, so the large gapped sequences are never held in two copies at once.
+print('Reading DIAMOND output (pass 1: collecting subject IDs)...',flush=True)
 swissprot_ids_to_import = set()
-diamond_raw_lines = [] # buffer raw tab-split lines for reuse in full parse
-
-# open file handle
-fo = None
-if diamond_file_path.endswith('.gz'):
-    fo = gzip.open(diamond_file_path,'rt')
-else:
-    fo = open(diamond_file_path,'r')
-#/
-# read file
+fo = open_diamond_file(diamond_file_path)
 for line in fo:
-    fields = line.strip('\n').split('\t')
-    rname = fields[1]
-    sID = rname.split('|')[-1]
-    if do_not_split_id:
-        sID = rname
+    rname = line.strip('\n').split('\t')[1]
+    sID = rname if do_not_split_id else rname.split('|')[-1]
     swissprot_ids_to_import.add(sID)
-    diamond_raw_lines.append(fields)
-#/
 fo.close()
 
 print('Number of swissprot IDs to import determined at '+str(len(swissprot_ids_to_import)))
@@ -353,15 +347,16 @@ if fasta_query_file:
 qlens = {}
 ###/
 
-### Parse DIAMOND output (from buffered lines — single-pass read)
-print('Parsing DIAMOND output')
+### Parse DIAMOND output (second streaming pass over the file)
+print('Parsing DIAMOND output (pass 2)')
 diamond_idx_hits = {} # idx -> diamond entry
 num_in_DB = 0
 num_not_in_DB = 0
 return_counts = {}
-for ln,line in enumerate(diamond_raw_lines):
-    qname,rname,perc_ident,alen,num_MM,num_GO,qstart,qend,rstart,rend,evalue,bitscore,reported_strand,qseq,rseq = line
-    
+diamond_fo = open_diamond_file(diamond_file_path)
+for ln,raw_line in enumerate(diamond_fo):
+    qname,rname,perc_ident,alen,num_MM,num_GO,qstart,qend,rstart,rend,evalue,bitscore,reported_strand,qseq,rseq = raw_line.strip('\n').split('\t')
+
     perc_ident = float(perc_ident)
     alen,num_MM,num_GO = map(int,[alen,num_MM,num_GO])
     qstart,qend,rstart,rend = map(int,[qstart,qend,rstart,rend])
@@ -442,9 +437,7 @@ for ln,line in enumerate(diamond_raw_lines):
     diamond_idx_hits[tmp_save['idx']] = tmp_save
     #/
 #/
-# free the raw line buffer
-del diamond_raw_lines
-#/
+diamond_fo.close()
 print('... done! Parsed '+str(num_in_DB)+' entries')
 ###/
 
@@ -744,9 +737,21 @@ def _assign_winners_for_contig(args_tuple):
     return ctg, {'winners':organisms_winners,'winners_data':organisms_winner_data,'iterations_organisms':iterations_organisms}
 
 ctgs_organisms_assignments_data = {}
+# Per-contig assignment is parallelised with fork-based multiprocessing so workers
+# inherit the large shared lookups (diamond_idx_hits etc.) via copy-on-write. fork is
+# the default start method on Linux; it is not available on Windows and is unreliable
+# on macOS. Where fork is unavailable we fall back to sequential processing rather than
+# fail, since the spawn start method would re-execute this module in each worker.
+mp_context = None
 if num_threads > 1:
-    # Parallel per-contig winner assignment (fork-based for copy-on-write shared data)
-    mp_context = multiprocessing.get_context('fork')
+    try:
+        mp_context = multiprocessing.get_context('fork')
+    except ValueError:
+        print('[WARNING] fork-based multiprocessing is unavailable on this platform; '
+              'running per-contig analysis sequentially (--threads ignored)')
+        mp_context = None
+
+if mp_context is not None:
     with mp_context.Pool(processes=num_threads) as pool:
         results = pool.imap_unordered(_assign_winners_for_contig, ctg_diamond_idxs.items(), chunksize=1)
         for ctg, data in results:

@@ -48,6 +48,11 @@ propol screen    # Two-pass workflow: fast align over the whole assembly (option
 - `uniprot_to_sqlite.py` - Converts UniProt .dat metadata to SQLite for faster lookups.
 - `global_functions.py` - Shared utilities (file reading, organism name parsing).
 
+**Performance notes**: `parse` streams the DIAMOND file twice (collect subject IDs,
+then parse) rather than buffering it, so the large gapped sequences are not held in
+two copies. `--threads > 1` uses fork-based multiprocessing (Linux-first); where fork
+is unavailable (Windows, unreliable on macOS) it falls back to sequential processing.
+
 **Data flow in parse.py**:
 1. Parse DIAMOND alignment output into `diamond_idx_hits` dict
 2. Load UniProt metadata (from .dat or .sql) into `swissprot_data`
