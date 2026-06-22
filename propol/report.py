@@ -27,7 +27,21 @@ software_description = '''
 
 log = logging.getLogger('propol.report')
 
-_CALL_COLORS = {'high': '#d62728', 'medium': '#ff7f0e', 'low': '#7f7f7f'}
+# Design tokens (indigo / professional)
+_ACCENT = '#4f46e5'
+_ACCENT_DARK = '#4338ca'
+_INK = '#0f172a'
+_MUTED = '#64748b'
+_GRID = '#eef2f7'
+_CALL_COLORS = {'high': '#dc2626', 'medium': '#d97706', 'low': '#64748b'}
+_CALL_RANK = {'high': 3, 'medium': 2, 'low': 1}
+
+# Deterministic qualitative palette (replaces non-reproducible hash()-based colors)
+_PALETTE = ['#4f46e5', '#0ea5e9', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6',
+            '#ec4899', '#14b8a6', '#f97316', '#64748b']
+
+_FONT = '-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif'
+_MONO = 'ui-monospace,"SFMono-Regular","SF Mono","JetBrains Mono",Menlo,Consolas,monospace'
 
 
 # ---- pure data loading / shaping (no plotting) ----------------------------
@@ -70,7 +84,54 @@ def insertion_start(coord_str):
         return 0
 
 
+def _palette(keys):
+    """Deterministic key -> colour mapping from a fixed qualitative palette.
+    Sorting the keys makes the assignment stable across runs (reproducible)."""
+    return {key: _PALETTE[i % len(_PALETTE)] for i, key in enumerate(sorted(set(keys)))}
+
+
+def _fmt_bp(value):
+    """Format a base-pair count with thousands separators."""
+    try:
+        return f'{int(value):,}'
+    except (ValueError, TypeError):
+        return str(value)
+
+
+def _fmt_pct(value):
+    """Format a 0-1 score as a whole-number percentage."""
+    try:
+        return f'{float(value) * 100:.0f}%'
+    except (ValueError, TypeError):
+        return str(value)
+
+
+def dominant_organism(query_rows):
+    """Return (name, bp, n_contigs) for the organism with the most assigned bp, or None."""
+    comp = organism_composition(query_rows)
+    if not comp:
+        return None
+    name, data = max(comp.items(), key=lambda kv: kv[1]['bp'])
+    return name, data['bp'], len(data['contigs'])
+
+
 # ---- figure builders (require plotly) -------------------------------------
+
+def _apply_theme(fig, title, height):
+    """Apply the shared visual theme to a plotly figure."""
+    fig.update_layout(
+        title=dict(text=title, font=dict(size=15, color=_INK, family=_FONT), x=0, xref='paper'),
+        font=dict(family=_FONT, size=12, color=_INK),
+        paper_bgcolor='white', plot_bgcolor='white',
+        height=height, margin=dict(l=12, r=18, t=46, b=42),
+        legend=dict(orientation='h', yanchor='bottom', y=1.02, xanchor='right', x=1,
+                    font=dict(size=11)),
+        hoverlabel=dict(bgcolor='white', bordercolor=_GRID, font=dict(family=_FONT, size=12)))
+    fig.update_xaxes(gridcolor=_GRID, zeroline=False, linecolor=_GRID, ticks='outside',
+                     tickcolor=_GRID, tickfont=dict(color=_MUTED))
+    fig.update_yaxes(gridcolor=_GRID, zeroline=False, linecolor=_GRID, ticks='outside',
+                     tickcolor=_GRID, tickfont=dict(color=_MUTED))
+    return fig
 
 def _composition_figure(go, query_rows):
     comp = organism_composition(query_rows)
@@ -78,19 +139,28 @@ def _composition_figure(go, query_rows):
     names = [name for name, _ in items]
     bps = [d['bp'] for _, d in items]
     families = [d['family'] for _, d in items]
+    fam_colors = _palette(families)
     fig = go.Figure(go.Bar(
         x=bps, y=names, orientation='h',
-        marker=dict(color=[hash(f) % 360 for f in families], colorscale='Rainbow'),
-        customdata=families,
-        hovertemplate='%{y}<br>family: %{customdata}<br>%{x} bp<extra></extra>'))
-    fig.update_layout(title='Organism composition (assigned bp)',
-                      xaxis_title='assigned base pairs', yaxis=dict(autorange='reversed'),
-                      height=max(300, 30 * len(names) + 120), margin=dict(l=10, r=10, t=50, b=40))
+        marker=dict(color=[fam_colors[f] for f in families],
+                    line=dict(width=0)),
+        customdata=[[fam, _fmt_bp(bp)] for fam, bp in zip(families, bps)],
+        hovertemplate='<b>%{y}</b><br>family: %{customdata[0]}<br>%{customdata[1]} bp<extra></extra>'))
+    _apply_theme(fig, 'Organism composition (assigned bp)', max(280, 32 * len(names) + 110))
+    fig.update_layout(yaxis=dict(autorange='reversed'), bargap=0.35, showlegend=False)
+    fig.update_xaxes(title_text='assigned base pairs')
     return fig
 
 
 def _confidence_figure(go, ins_rows):
     fig = go.Figure()
+    # threshold guide lines / bands for the call levels
+    fig.add_hrect(y0=0.66, y1=1.02, fillcolor=_CALL_COLORS['high'], opacity=0.05, line_width=0, layer='below')
+    fig.add_hrect(y0=0.40, y1=0.66, fillcolor=_CALL_COLORS['medium'], opacity=0.05, line_width=0, layer='below')
+    for thr, label, color in ((0.66, 'high', _CALL_COLORS['high']), (0.40, 'medium', _CALL_COLORS['medium'])):
+        fig.add_hline(y=thr, line=dict(color=color, width=1, dash='dot'),
+                      annotation_text=f'{label} ≥ {thr:.2f}', annotation_position='top left',
+                      annotation_font=dict(size=10, color=color))
     for call in ('high', 'medium', 'low'):
         rows = [r for r in ins_rows if r.get('call') == call]
         if not rows:
@@ -99,14 +169,13 @@ def _confidence_figure(go, ins_rows):
             x=[float(r.get('taxonomic_distance') or 0) for r in rows],
             y=[float(r.get('confidence') or 0) for r in rows],
             mode='markers', name=call,
-            marker=dict(size=12, color=_CALL_COLORS[call], line=dict(width=1, color='white')),
+            marker=dict(size=13, color=_CALL_COLORS[call], line=dict(width=1.5, color='white'), opacity=0.92),
             text=[f"{r.get('ins_name')} in {r.get('ins_site')} ({r.get('ins_loci_name')})" for r in rows],
             customdata=[[r.get('gc_deviation', ''), r.get('foreign_insertion', '')] for r in rows],
-            hovertemplate='%{text}<br>tax dist: %{x}<br>confidence: %{y}<br>GC dev: %{customdata[0]}<br>foreign: %{customdata[1]}<extra></extra>'))
-    fig.update_layout(title='Insertion confidence vs taxonomic distance',
-                      xaxis_title='taxonomic distance (host vs insertion)',
-                      yaxis_title='confidence', xaxis=dict(range=[-0.02, 1.02]),
-                      yaxis=dict(range=[-0.02, 1.02]), height=420, margin=dict(l=10, r=10, t=50, b=40))
+            hovertemplate='<b>%{text}</b><br>tax dist: %{x}<br>confidence: %{y}<br>GC dev: %{customdata[0]}<br>foreign: %{customdata[1]}<extra></extra>'))
+    _apply_theme(fig, 'Insertion confidence vs taxonomic distance', 430)
+    fig.update_xaxes(title_text='taxonomic distance (host vs insertion)', range=[-0.02, 1.02])
+    fig.update_yaxes(title_text='confidence', range=[-0.02, 1.02])
     return fig
 
 
@@ -120,13 +189,13 @@ def _location_figure(go, ins_rows):
             x=[insertion_start(r.get('ins_loci_coordinates', '')) for r in rows],
             y=[r.get('ins_loci_name', '') for r in rows],
             mode='markers', name=call,
-            marker=dict(size=13, symbol='diamond', color=_CALL_COLORS[call], line=dict(width=1, color='white')),
+            marker=dict(size=14, symbol='diamond', color=_CALL_COLORS[call], line=dict(width=1.5, color='white')),
             text=[r.get('ins_name', '') for r in rows],
-            hovertemplate='%{text}<br>contig: %{y}<br>position: %{x}<extra></extra>'))
-    fig.update_layout(title='Insertion locations along contigs',
-                      xaxis_title='contig position (bp)', yaxis_title='contig',
-                      height=max(300, 28 * len({r.get('ins_loci_name') for r in ins_rows}) + 120),
-                      margin=dict(l=10, r=10, t=50, b=40))
+            hovertemplate='<b>%{text}</b><br>contig: %{y}<br>position: %{x}<extra></extra>'))
+    _apply_theme(fig, 'Insertion locations along contigs',
+                 max(260, 30 * len({r.get('ins_loci_name') for r in ins_rows}) + 110))
+    fig.update_xaxes(title_text='contig position (bp)')
+    fig.update_yaxes(title_text='contig')
     return fig
 
 
@@ -136,9 +205,59 @@ def _esc(value):
     return html.escape(str(value))
 
 
-def _summary_header(run_info, num_foreign):
+def _badge(call):
+    call = (call or '').lower()
+    if call not in _CALL_COLORS:
+        return _esc(call)
+    return f'<span class="badge badge-{call}">{_esc(call.upper())}</span>'
+
+
+def _header_band(basename, run_info):
+    date = _esc(str(run_info.get('timestamp', '')).split('T')[0])
+    meta_db = _esc(run_info.get('parameters', {}).get('metadata_format', '?'))
+    version = _esc(run_info.get('propol_version', '?'))
+    bits = ' &middot; '.join(b for b in [_esc(basename), date, f'metadata: {meta_db}'] if b.strip())
+    return f"""<header class="band">
+  <div class="band-inner">
+    <div class="brand"><span class="logo">P</span><span class="word">ProPol</span>
+      <span class="tag">Foreign-sequence report</span></div>
+    <div class="band-sub">{bits} <span class="ver">v{version}</span></div>
+  </div>
+</header>"""
+
+
+def _hero(query_rows, ins_rows):
+    dom = dominant_organism(query_rows)
+    foreign = [r for r in ins_rows if r.get('foreign_insertion') == 'True']
+    top_call = max((r.get('call', '') for r in foreign), key=lambda c: _CALL_RANK.get(c, 0), default='')
+    if dom:
+        name, bp, ncontig = dom
+        org_html = (f'<div class="hero-org">{_esc(name)}</div>'
+                    f'<div class="hero-meta"><span class="mono">{_fmt_bp(bp)}</span> bp assigned'
+                    f' &middot; {ncontig} contig{"s" if ncontig != 1 else ""}</div>')
+    else:
+        org_html = '<div class="hero-org muted">No organism assigned</div>'
+    if foreign:
+        badge = _badge(top_call) if top_call else ''
+        call_line = f'<div class="hero-foreign-sub">highest confidence {badge}</div>'
+        foreign_html = (f'<div class="hero-fnum">{len(foreign)}</div>'
+                        f'<div class="hero-flabel">foreign insertion{"s" if len(foreign) != 1 else ""}</div>'
+                        f'{call_line}')
+        fcls = 'flag'
+    else:
+        foreign_html = '<div class="hero-fnum">0</div><div class="hero-flabel">foreign insertions</div>'
+        fcls = 'clear'
+    return f"""<section class="hero">
+  <div class="hero-primary">
+    <div class="hero-kicker">Primary organism</div>
+    {org_html}
+  </div>
+  <div class="hero-foreign {fcls}">{foreign_html}</div>
+</section>"""
+
+
+def _stat_cards(run_info, num_foreign):
     counts = run_info.get('counts', {})
-    params = run_info.get('parameters', {})
     cards = [
         ('Contigs', counts.get('contigs', '-')),
         ('Foreign insertions', num_foreign),
@@ -148,57 +267,139 @@ def _summary_header(run_info, num_foreign):
     card_html = ''.join(
         f'<div class="card"><div class="num">{_esc(v)}</div><div class="lbl">{_esc(k)}</div></div>'
         for k, v in cards)
-    meta = (f"version {_esc(run_info.get('propol_version', '?'))} &middot; "
-            f"{_esc(run_info.get('timestamp', ''))} &middot; "
-            f"metadata: {_esc(params.get('metadata_format', '?'))}")
-    return f'<div class="cards">{card_html}</div><p class="meta">{meta}</p>'
+    return f'<div class="cards">{card_html}</div>'
+
+
+def _legend():
+    chips = ''.join(f'<span class="badge badge-{c}">{c.upper()}</span>' for c in ('high', 'medium', 'low'))
+    return f'<div class="legend">confidence call: {chips}</div>'
 
 
 def _foreign_table(ins_rows):
     foreign = sorted([r for r in ins_rows if r.get('foreign_insertion') == 'True'],
                      key=lambda r: float(r.get('confidence') or 0), reverse=True)
     if not foreign:
-        return '<p>No foreign insertions detected.</p>'
-    cols = [('call', 'call'), ('ins_name', 'insertion'), ('ins_site', 'in protein'),
-            ('ins_loci_name', 'contig'), ('ins_loci_coordinates', 'position'),
-            ('ins_organism', 'donor organism'), ('confidence', 'confidence'),
-            ('gc_deviation', 'GC dev'), ('taxonomic_distance', 'tax dist')]
-    head = ''.join(f'<th>{_esc(label)}</th>' for _, label in cols)
+        return '<p class="empty">No foreign insertions detected.</p>'
+    cols = ['call', 'insertion', 'in protein', 'contig', 'position', 'donor organism',
+            'confidence', 'GC dev', 'tax dist']
+    head = ''.join(f'<th>{_esc(c)}</th>' for c in cols)
     body = ''
     for r in foreign:
-        call = r.get('call', '')
-        cells = ''.join(f'<td>{_esc(r.get(key, ""))}</td>' for key, _ in cols)
-        body += f'<tr class="call-{_esc(call)}">{cells}</tr>'
-    return f'<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>'
+        cells = [
+            _badge(r.get('call', '')),
+            f'<span class="mono">{_esc(r.get("ins_name", ""))}</span>',
+            f'<span class="mono">{_esc(r.get("ins_site", ""))}</span>',
+            f'<span class="mono">{_esc(r.get("ins_loci_name", ""))}</span>',
+            f'<span class="mono">{_esc(r.get("ins_loci_coordinates", ""))}</span>',
+            _esc(r.get('ins_organism', '')),
+            f'<b>{_fmt_pct(r.get("confidence"))}</b>',
+            _esc(r.get('gc_deviation', '')),
+            _esc(r.get('taxonomic_distance', '')),
+        ]
+        body += '<tr>' + ''.join(f'<td>{c}</td>' for c in cells) + '</tr>'
+    return (f'<div class="legend-wrap">{_legend()}</div>'
+            f'<div class="tablewrap"><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>')
 
 
 def _conflicts_table(conflict_rows):
     if not conflict_rows:
-        return '<p>No organism conflicts detected.</p>'
+        return '<p class="empty">No organism conflicts detected.</p>'
     body = ''
     for r in conflict_rows:
-        body += (f"<tr><td>{_esc(r.get('ctg', ''))}</td>"
-                 f"<td>{_esc(r.get('families_numBPs_uniq', ''))}</td>"
-                 f"<td>{_esc(r.get('genuses_numBPs_uniq', ''))}</td></tr>")
-    return ('<table><thead><tr><th>contig</th><th>families (bp)</th>'
-            f'<th>genera (bp)</th></tr></thead><tbody>{body}</tbody></table>')
+        body += (f'<tr><td><span class="mono">{_esc(r.get("ctg", ""))}</span></td>'
+                 f'<td>{_esc(r.get("families_numBPs_uniq", ""))}</td>'
+                 f'<td>{_esc(r.get("genuses_numBPs_uniq", ""))}</td></tr>')
+    return ('<div class="tablewrap"><table><thead><tr><th>contig</th><th>families (bp)</th>'
+            f'<th>genera (bp)</th></tr></thead><tbody>{body}</tbody></table></div>')
 
 
-_CSS = """
-body{font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;margin:0;background:#f6f7f9;color:#1c2530}
-.wrap{max-width:1100px;margin:0 auto;padding:24px}
-h1{font-size:22px;margin:0 0 2px} h2{font-size:16px;margin:28px 0 10px;color:#33414f}
-.meta{color:#69788a;font-size:13px;margin:6px 0 0}
-.cards{display:flex;gap:12px;flex-wrap:wrap;margin-top:14px}
-.card{background:#fff;border:1px solid #e3e8ee;border-radius:10px;padding:14px 18px;min-width:120px}
-.card .num{font-size:24px;font-weight:600} .card .lbl{color:#69788a;font-size:12px;margin-top:2px}
-.panel{background:#fff;border:1px solid #e3e8ee;border-radius:10px;padding:8px;margin-top:12px}
-table{border-collapse:collapse;width:100%;font-size:13px;background:#fff}
-th,td{text-align:left;padding:7px 10px;border-bottom:1px solid #eef1f4}
-th{background:#f0f3f6;color:#33414f}
-tr.call-high td:first-child{color:#d62728;font-weight:600}
-tr.call-medium td:first-child{color:#ff7f0e;font-weight:600}
-tr.call-low td:first-child{color:#7f7f7f}
+def _footer(run_info):
+    version = _esc(run_info.get('propol_version', '?'))
+    ts = _esc(run_info.get('timestamp', ''))
+    command = run_info.get('command')
+    details = ''
+    if command:
+        cmd = _esc(' '.join(['propol'] + [str(c) for c in command]))
+        details = (f'<details class="runinfo"><summary>Run details</summary>'
+                   f'<pre class="mono">{cmd}</pre></details>')
+    return f'<footer class="foot">{details}<div>Generated by ProPol v{version} &middot; {ts}</div></footer>'
+
+
+# Inline indigo "P" shield favicon (avoids a favicon 404, keeps the file self-contained)
+_FAVICON = ('data:image/svg+xml,'
+            "%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E"
+            "%3Crect width='64' height='64' rx='14' fill='%234f46e5'/%3E"
+            "%3Ctext x='32' y='44' font-size='38' font-family='Arial' font-weight='700'"
+            " fill='white' text-anchor='middle'%3EP%3C/text%3E%3C/svg%3E")
+
+
+_CSS = f"""
+:root{{--accent:{_ACCENT};--accent-dark:{_ACCENT_DARK};--ink:{_INK};--muted:{_MUTED};
+  --border:#e2e8f0;--bg:#f8fafc;--surface:#fff;--high:{_CALL_COLORS['high']};
+  --med:{_CALL_COLORS['medium']};--low:{_CALL_COLORS['low']}}}
+*{{box-sizing:border-box}}
+body{{font-family:{_FONT};margin:0;background:var(--bg);color:var(--ink);
+  -webkit-font-smoothing:antialiased;line-height:1.5}}
+.mono{{font-family:{_MONO};font-size:.92em}}
+.wrap{{max-width:1100px;margin:0 auto;padding:0 24px 56px}}
+.band{{background:linear-gradient(120deg,var(--accent-dark),var(--accent));color:#fff}}
+.band-inner{{max-width:1100px;margin:0 auto;padding:22px 24px}}
+.brand{{display:flex;align-items:center;gap:10px}}
+.logo{{display:inline-grid;place-items:center;width:30px;height:30px;border-radius:8px;
+  background:rgba(255,255,255,.16);font-weight:800;font-size:18px}}
+.word{{font-size:21px;font-weight:700;letter-spacing:.3px}}
+.tag{{margin-left:6px;padding-left:12px;border-left:1px solid rgba(255,255,255,.35);
+  font-size:14px;color:rgba(255,255,255,.92)}}
+.band-sub{{margin-top:7px;font-size:13px;color:rgba(255,255,255,.82)}}
+.band-sub .ver{{font-family:{_MONO};opacity:.85}}
+.hero{{display:grid;grid-template-columns:1fr auto;gap:16px;margin-top:-26px}}
+.hero-primary,.hero-foreign{{background:var(--surface);border:1px solid var(--border);
+  border-radius:14px;padding:20px 22px;box-shadow:0 6px 24px rgba(15,23,42,.06)}}
+.hero-primary{{position:relative}}
+.hero-primary::before{{content:"";position:absolute;left:0;top:14px;bottom:14px;width:4px;
+  border-radius:4px;background:var(--accent)}}
+.hero-kicker{{text-transform:uppercase;letter-spacing:.08em;font-size:11px;font-weight:700;
+  color:var(--muted);margin-left:12px}}
+.hero-org{{font-size:27px;font-weight:700;margin:4px 0 2px 12px}}
+.hero-org.muted{{color:var(--muted);font-weight:600}}
+.hero-meta{{color:var(--muted);font-size:13px;margin-left:12px}}
+.hero-foreign{{min-width:190px;text-align:center;display:flex;flex-direction:column;
+  align-items:center;justify-content:center}}
+.hero-foreign.flag{{border-color:#fecaca;background:#fff5f5}}
+.hero-fnum{{font-size:38px;font-weight:800;line-height:1;color:var(--ink)}}
+.hero-foreign.flag .hero-fnum{{color:var(--high)}}
+.hero-flabel{{color:var(--muted);font-size:12px;margin-top:4px}}
+.hero-foreign-sub{{margin-top:8px;font-size:12px;color:var(--muted)}}
+h2{{font-size:16px;margin:30px 0 10px;color:var(--ink);letter-spacing:.2px}}
+.cards{{display:flex;gap:12px;flex-wrap:wrap;margin-top:18px}}
+.card{{flex:1;min-width:130px;background:var(--surface);border:1px solid var(--border);
+  border-radius:12px;padding:15px 18px;box-shadow:0 1px 2px rgba(15,23,42,.04)}}
+.card .num{{font-size:25px;font-weight:700}}
+.card .lbl{{color:var(--muted);font-size:12px;margin-top:3px}}
+.panel{{background:var(--surface);border:1px solid var(--border);border-radius:12px;
+  padding:8px 10px;margin-top:12px;box-shadow:0 1px 2px rgba(15,23,42,.04)}}
+.legend-wrap{{display:flex;justify-content:flex-end;margin-bottom:8px}}
+.legend{{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px}}
+.tablewrap{{overflow-x:auto;border:1px solid var(--border);border-radius:12px;background:var(--surface)}}
+table{{border-collapse:collapse;width:100%;font-size:13px}}
+th,td{{text-align:left;padding:9px 12px;border-bottom:1px solid #f1f5f9;white-space:nowrap}}
+th{{background:#f8fafc;color:var(--muted);font-weight:600;text-transform:uppercase;
+  letter-spacing:.04em;font-size:11px;position:sticky;top:0}}
+tbody tr:nth-child(even){{background:#fbfcfe}}
+tbody tr:hover{{background:#f5f7ff}}
+td:last-child,th:last-child{{padding-right:14px}}
+.badge{{display:inline-block;padding:2px 9px;border-radius:999px;font-size:11px;font-weight:700;
+  letter-spacing:.03em;color:#fff}}
+.badge-high{{background:var(--high)}} .badge-medium{{background:var(--med)}}
+.badge-low{{background:var(--low)}}
+.empty{{color:var(--muted);background:var(--surface);border:1px dashed var(--border);
+  border-radius:12px;padding:18px;text-align:center;font-size:13px}}
+.foot{{margin-top:40px;padding-top:18px;border-top:1px solid var(--border);
+  color:var(--muted);font-size:12px}}
+.runinfo{{margin-bottom:10px}} .runinfo summary{{cursor:pointer;color:var(--accent)}}
+.runinfo pre{{background:#0f172a;color:#e2e8f0;padding:12px 14px;border-radius:10px;
+  overflow-x:auto;font-size:12px;margin:8px 0 0}}
+@media(max-width:640px){{.hero{{grid-template-columns:1fr}}}}
 """
 
 
@@ -216,42 +417,41 @@ def build_report(input_dir, basename, output_path, offline=False):
 
     num_foreign = sum(1 for r in ins_rows if r.get('foreign_insertion') == 'True')
 
-    # figures (first one bundles plotly.js: inline if offline else from CDN)
-    plotlyjs = True if offline else 'cdn'
-    figures_html = []
+    # figures: the first emitted one bundles plotly.js (inline if offline, else CDN)
+    config = {'displayModeBar': False, 'responsive': True}
+    figures = []
     if query_rows:
-        figures_html.append(_composition_figure(go, query_rows).to_html(
-            full_html=False, include_plotlyjs=plotlyjs))
-        plotlyjs = False
+        figures.append(_composition_figure(go, query_rows))
     if ins_rows:
-        figures_html.append(_confidence_figure(go, ins_rows).to_html(
-            full_html=False, include_plotlyjs=plotlyjs))
-        plotlyjs = False
-        figures_html.append(_location_figure(go, ins_rows).to_html(
-            full_html=False, include_plotlyjs=plotlyjs))
-        plotlyjs = False
-    if plotlyjs:  # nothing plotted yet but still load the library so the page is valid
-        figures_html.append(f'<script src="https://cdn.plot.ly/plotly-2.min.js"></script>'
-                            if not offline else '')
+        figures.append(_confidence_figure(go, ins_rows))
+        figures.append(_location_figure(go, ins_rows))
 
-    panels = ''.join(f'<div class="panel">{fh}</div>' for fh in figures_html if fh)
+    panels = ''
+    for i, fig in enumerate(figures):
+        include = (True if offline else 'cdn') if i == 0 else False
+        panels += '<div class="panel">' + fig.to_html(
+            full_html=False, include_plotlyjs=include, config=config) + '</div>'
 
     page = f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ProPol report - {_esc(basename)}</title>
+<link rel="icon" href="{_FAVICON}">
+<title>ProPol report &mdash; {_esc(basename)}</title>
 <style>{_CSS}</style></head>
-<body><div class="wrap">
-<h1>ProPol report &mdash; {_esc(basename)}</h1>
-{_summary_header(run_info, num_foreign)}
+<body>
+{_header_band(basename, run_info)}
+<div class="wrap">
+{_hero(query_rows, ins_rows)}
+{_stat_cards(run_info, num_foreign)}
 {panels}
 <h2>Foreign insertions</h2>
 {_foreign_table(ins_rows)}
 <h2>Organism conflicts</h2>
 {_conflicts_table(conflict_rows)}
+{_footer(run_info)}
 </div></body></html>
 """
-    with open(output_path, 'w') as fo:
+    with open(output_path, 'w', encoding='utf-8') as fo:
         fo.write(page)
     return output_path
 
