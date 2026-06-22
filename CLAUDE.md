@@ -21,10 +21,12 @@ pip install .
 The `propol` command dispatches to submodules via subprocess:
 
 ```bash
-propol build     # Build DIAMOND database from UniProt FASTA
-propol metadata  # Build SQLite metadata database from UniProt .dat
-propol cluster   # Build a reduced "representative" DIAMOND database (clustering)
-                 # for use as the fast-pass database of "screen"
+propol build           # Build DIAMOND database from UniProt FASTA
+propol metadata        # Build SQLite metadata database from UniProt .dat
+propol uniref_metadata # Build TSV metadata from a UniRef FASTA (resolves lineage
+                       # from an NCBI taxdump). Lets UniRef90/50 be used directly
+propol cluster         # Build a reduced "representative" DIAMOND database
+                       # (clustering) for use as the fast-pass database of "screen"
 propol align     # Run DIAMOND blastx alignment
 propol parse     # Classify organisms and detect foreign sequences
 propol screen    # Two-pass workflow: fast align over the whole assembly (optionally
@@ -55,6 +57,13 @@ propol screen    # Two-pass workflow: fast align over the whole assembly (option
 6. Detect insertions/deletions through alignment gap analysis
 
 **Database flexibility**: Supports raw UniProt `.dat.gz`, pre-built SQLite (`.sql`), and generic TSV metadata (`--metadata_format tsv`). For custom (non-UniProt) databases whose sequence headers contain `|` characters, use the `--do_not_split_id` flag to skip UniProt-style entry-name splitting.
+
+**UniRef option**: UniRef (UniRef100/90/50) is pre-clustered UniProt and a ready-made
+reduced database for the fast pass of `screen` (an alternative to running `cluster`
+on TrEMBL). UniRef ships FASTA/XML rather than `.dat`, so `uniref_metadata` converts
+a UniRef FASTA into the TSV metadata `parse` accepts. UniRef taxonomy is the cluster's
+common (LCA) taxon, so genus/family labels reflect that rank -- UniRef90 stays
+specific, UniRef50 is coarser.
 
 ## External Dependencies
 
