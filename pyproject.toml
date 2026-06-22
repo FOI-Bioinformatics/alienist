@@ -19,7 +19,8 @@ dependencies = [
 # It must be available on PATH for the build/align submodules.
 
 [project.optional-dependencies]
-test = ["pytest"]
+report = ["plotly"]
+test = ["pytest", "plotly"]
 
 [project.scripts]
 propol = "propol.propol:main"

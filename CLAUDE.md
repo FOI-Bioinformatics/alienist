@@ -29,6 +29,8 @@ propol cluster         # Build a reduced "representative" DIAMOND database
                        # (clustering) for use as the fast-pass database of "screen"
 propol align     # Run DIAMOND blastx alignment
 propol parse     # Classify organisms and detect foreign sequences
+propol report    # Render a self-contained HTML/Plotly report from a parse output dir
+                 # (requires the optional "report" extra: pip install "propol[report]")
 propol screen    # Two-pass workflow: fast align over the whole assembly (optionally
                  # against a reduced --fast_database), then a sensitive re-alignment
                  # restricted to unidentified insertion regions (much faster against
