@@ -53,6 +53,7 @@ argparser.add_argument('--metadata_format',required=False,default='auto',choices
 argparser.add_argument('--identity_key',required=False,default='ident_protein',choices=('ident_query','ident_protein'),help='[DO NOT USE: Experimental for read-input] Identity strategy to use (default: "ident_protein")')
 
 argparser.add_argument('--expected_ident',required=False,default=90,type=float,help='Minimum identity threshold for organism assignment (default: 90)')
+argparser.add_argument('--lca_margin',required=False,default=2.0,type=float,help='Identity margin (percent) within which competing organisms are treated as tied for the per-contig LCA reported in the query output (default: 2.0)')
 argparser.add_argument('--min_ins_del_size',required=False,default=100,type=int,help='Minimum size in base pairs to classify an insertion/deletion as "large" (default: 100)')
 argparser.add_argument('--query',required=False,default=None,help='Path to query FASTA file. When provided, enables GC content analysis of detected insertions')
 argparser.add_argument('--threads',required=False,default=1,type=int,help='Number of parallel processes for per-contig analysis (default: 1)')
@@ -73,6 +74,7 @@ metadata_format = args.metadata_format
 
 identity_key_to_use = args.identity_key
 expected_ident = args.expected_ident
+lca_margin = args.lca_margin
 min_ins_del_size = args.min_ins_del_size
 
 fasta_query_file = args.query
@@ -638,6 +640,15 @@ def get_winner(input_diamond_idxs,expected_ident=90,ident_ignore_thresh=0,exclud
     # get best candidate
     candidate_winner = candidates_sorted[0][0]
     #/
+    # compute the LCA over candidates whose mean identity ties with the winner (within lca_margin).
+    # This exposes taxonomic ambiguity instead of silently committing to one best hit.
+    winner_mean_ident = mean(taxids_hits_idents_filt[candidate_winner])
+    tied_taxids = [taxid for taxid,idents in taxids_hits_idents_filt.items()
+                   if mean(idents) >= winner_mean_ident - lca_margin]
+    tied_lineages = [taxids_sID_entry[taxid]['organism_classification'] for taxid in tied_taxids
+                     if taxid in taxids_sID_entry]
+    lca_lineage = global_functions.lca_of_lineages(tied_lineages)
+    #/
     ## get ranges for candidate
     # init qranges
     qname_qRanges = {} # qname -> ranges of query coordinates
@@ -700,7 +711,8 @@ def get_winner(input_diamond_idxs,expected_ident=90,ident_ignore_thresh=0,exclud
     #/
     ##/
     # compile return
-    tmp_return = {'winner':candidate_winner,'ranges':qRanges_winner,'numBP':qRanges_winner_numBP,'diamond_idxs':diamond_idxs_winner}
+    tmp_return = {'winner':candidate_winner,'ranges':qRanges_winner,'numBP':qRanges_winner_numBP,'diamond_idxs':diamond_idxs_winner,
+                  'lca_lineage':lca_lineage,'num_tied_candidates':len(tied_taxids)}
     return tmp_return
     #/
 ##/
@@ -900,16 +912,20 @@ for ctg,assignment_data in ctgs_organisms_assignments_data.items():
             # save large insertions
             for ins_range_enum,ins_range in enumerate(large_inses):
                 tmp_save = {'qcoords':ins_range,'len':ins_range[1]['seq1_end']-ins_range[1]['seq1_start']+1,'called_within':diamond_idx}
-                # compute GC content if query FASTA available
+                # compute compositional signals (GC + tetranucleotide deviation) if query FASTA available.
+                # The insertion's query span is ins_range[0]..ins_range[-1] (MSA-derived); the reference-side
+                # seq1_start/seq1_end collapse to a point for an insertion, so they cannot be used here.
                 if query_sequences:
                     qname = diamond_entry['qname']
-                    ins_start = ins_range[1]['seq1_start']
-                    ins_end = ins_range[1]['seq1_end']
-                    if qname in query_sequences and ins_start < len(query_sequences[qname]) and ins_end <= len(query_sequences[qname]):
-                        ins_seq = query_sequences[qname][ins_start:ins_end]
+                    ins_qstart = ins_range[0]
+                    ins_qend = ins_range[-1]
+                    if qname in query_sequences and 0 < ins_qstart <= ins_qend <= len(query_sequences[qname]):
+                        host_seq = query_sequences[qname]
+                        ins_seq = host_seq[ins_qstart-1:ins_qend]
                         tmp_save['insertion_gc'] = global_functions.gc_content(ins_seq)
-                        tmp_save['host_gc'] = global_functions.gc_content(query_sequences[qname])
+                        tmp_save['host_gc'] = global_functions.gc_content(host_seq)
                         tmp_save['gc_deviation'] = round(tmp_save['insertion_gc'] - tmp_save['host_gc'], 4)
+                        tmp_save['tetra_deviation'] = global_functions.tetranucleotide_deviation(ins_seq, host_seq)
                 #/
                 # if there was no info about what was inserted, then save it and move on
                 if not ins_range_enum in ins_ranges_insertions:
@@ -1180,15 +1196,16 @@ with (open(output_path+'/'+output_basename+'.query.tsv','w') as nf_ctg,
       open(output_path+'/'+output_basename+'.query_conflicts.tsv','w') as nf_conflict):
     
     # write headers
-    header = ['query','family','genus','lineage','name','taxid','assignment_iteration','numBP','numBP_uniq','num_uniq_ranges','num_targets','identity_global_median','identity_global_min','identity_global_max']
+    header = ['query','family','genus','lineage','name','taxid','assignment_iteration','numBP','numBP_uniq','num_uniq_ranges','num_targets','identity_global_median','identity_global_min','identity_global_max','lca','num_tied_candidates']
     nf_ctg.write('\t'.join(map(str,header))+'\n')
     
     header = ['ins_name','ins_site','ins_loci_name','ins_loci_coordinates',
               'ins_family','ins_genus','ins_lineage','ins_organism','ins_taxid',
               'target_family','target_genus','target_lineage','target_name','target_taxid','foreign_insertion',
               'identity_global','alen_AA','alen_nucl',
-              'insertion_gc','host_gc','gc_deviation']
-    
+              'insertion_gc','host_gc','gc_deviation','tetra_deviation',
+              'taxonomic_distance','confidence','call']
+
     nf_ins.write('\t'.join(map(str,header))+'\n')
     
     header = ['ctg','families_numBPs_uniq','genuses_numBPs_uniq','families_uniqRanges','genuses_uniqRanges']
@@ -1230,8 +1247,12 @@ with (open(output_path+'/'+output_basename+'.query.tsv','w') as nf_ctg,
             for uniqRange in winner_data['ranges'][ctg]:
                 numBP_uniqRanges += uniqRange[-1]-uniqRange[0]
             #/
+            # LCA over organisms that tie with the winner on identity (taxonomic ambiguity)
+            lca_str = ', '.join(winner_data.get('lca_lineage') or []) or 'unresolved'
+            num_tied = winner_data.get('num_tied_candidates', 1)
+            #/
             # compile writeArr and write
-            writeArr = [ ctg,family,genus,lineage,taxid_name,taxid,assigned_in_iteration,numBP,numBP_uniqRanges,num_uniqRanges,num_targets,idents_median,idents_min,idents_max ]
+            writeArr = [ ctg,family,genus,lineage,taxid_name,taxid,assigned_in_iteration,numBP,numBP_uniqRanges,num_uniqRanges,num_targets,idents_median,idents_min,idents_max,lca_str,num_tied ]
             nf_ctg.write('\t'.join(map(str,writeArr))+'\n')
             #/
             # save numBP/uniqRanges per genus/family
@@ -1314,12 +1335,26 @@ with (open(output_path+'/'+output_basename+'.query.tsv','w') as nf_ctg,
                 ins_gc = INS.get('insertion_gc','')
                 host_gc = INS.get('host_gc','')
                 gc_dev = INS.get('gc_deviation','')
+                tetra_dev = INS.get('tetra_deviation', None)
+                #/
+                # confidence score combining taxonomy, composition and identification quality
+                ins_lineage_list = taxids_sID_entry[ins_taxid]['organism_classification']
+                target_lineage_list = taxids_sID_entry[target_taxid]['organism_classification']
+                tax_distance = global_functions.taxonomic_distance(target_lineage_list, ins_lineage_list)
+                ins_coverage = INS['insertion_data'].get('r_aln_frac', 0.0)
+                ins_identity = INS.get('insertion_ident', ident)
+                gc_dev_for_score = gc_dev if gc_dev != '' else None
+                confidence, call = global_functions.insertion_confidence(
+                    ins_identity, ins_coverage, gc_dev_for_score, tetra_dev, tax_distance)
+                #/
+                tetra_out = tetra_dev if tetra_dev is not None else ''
                 writeArr = [ insertion_name,insertion_site_name,qname,qcoords_format,
                             ins_family,ins_genus,ins_lineage,ins_taxid_name,ins_taxid,
                             target_family,target_genus,target_lineage,target_taxid_name,target_taxid,
                             ins_and_target_different_family,ident,alen_AA,alen_nucl,
-                            ins_gc,host_gc,gc_dev ]
-                
+                            ins_gc,host_gc,gc_dev,tetra_out,
+                            tax_distance,confidence,call ]
+
                 nf_ins.write('\t'.join(map(str,writeArr))+'\n')
                 #/
         #/

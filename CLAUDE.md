@@ -52,9 +52,13 @@ propol screen    # Two-pass workflow: fast align over the whole assembly (option
 1. Parse DIAMOND alignment output into `diamond_idx_hits` dict
 2. Load UniProt metadata (from .dat or .sql) into `swissprot_data`
 3. Group alignments by contig (`ctg_diamond_idxs`)
-4. Iteratively assign organisms via `get_winner()` best-hit selection
+4. Iteratively assign organisms via `get_winner()` best-hit selection (also reports
+   an LCA over organisms that tie within `--lca_margin`, exposing taxonomic ambiguity)
 5. Compute overlap ranges to detect organism conflicts
 6. Detect insertions/deletions through alignment gap analysis
+7. Score each identified insertion (`.ins.tsv` `confidence`/`call` columns) by
+   combining taxonomic distance, compositional deviation (GC + tetranucleotide), and
+   identification quality (identity + donor coverage)
 
 **Database flexibility**: Supports raw UniProt `.dat.gz`, pre-built SQLite (`.sql`), and generic TSV metadata (`--metadata_format tsv`). For custom (non-UniProt) databases whose sequence headers contain `|` characters, use the `--do_not_split_id` flag to skip UniProt-style entry-name splitting.
 

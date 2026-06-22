@@ -142,3 +142,90 @@ def test_remap_blast_coordinates_shifts_to_original_contig():
 def test_remap_drops_unknown_region_headers():
     out = gf.remap_blast_coordinates([['unknown', 'P', '9', '1', '0', '0', '1', '2']], {})
     assert out == []
+
+
+# ---- tetranucleotide_deviation --------------------------------------------
+
+def test_tetra_identical_is_zero():
+    seq = 'ACGTACGTACGTACGTACGTACGT'
+    assert gf.tetranucleotide_deviation(seq, seq) == 0.0
+
+
+def test_tetra_different_composition_is_high():
+    a = 'AAAAAAAAAAAAAAAAAAAA'
+    b = 'GCGCGCGCGCGCGCGCGCGC'
+    dev = gf.tetranucleotide_deviation(a, b)
+    assert dev is not None and dev > 0.9
+
+
+def test_tetra_too_short_returns_none():
+    assert gf.tetranucleotide_deviation('AC', 'ACGTACGT') is None
+
+
+def test_tetra_ignores_non_acgt():
+    # a sequence of only N has no valid 4-mers
+    assert gf.tetranucleotide_deviation('NNNNNNNN', 'ACGTACGT') is None
+
+
+# ---- lca_of_lineages ------------------------------------------------------
+
+def test_lca_common_prefix():
+    a = ['Bacteria', 'Proteobacteria', 'Gamma', 'Enterobacteriaceae', 'Escherichia']
+    b = ['Bacteria', 'Proteobacteria', 'Gamma', 'Enterobacteriaceae', 'Salmonella']
+    assert gf.lca_of_lineages([a, b]) == ['Bacteria', 'Proteobacteria', 'Gamma', 'Enterobacteriaceae']
+
+
+def test_lca_disjoint_is_empty():
+    assert gf.lca_of_lineages([['Bacteria', 'X'], ['Archaea', 'Y']]) == []
+
+
+def test_lca_single_lineage_is_itself():
+    assert gf.lca_of_lineages([['A', 'B', 'C']]) == ['A', 'B', 'C']
+
+
+# ---- taxonomic_distance ---------------------------------------------------
+
+def test_taxdistance_identical_is_zero():
+    lin = ['Bacteria', 'Proteobacteria', 'Escherichia']
+    assert gf.taxonomic_distance(lin, lin) == 0.0
+
+
+def test_taxdistance_early_divergence_is_high():
+    a = ['Bacteria', 'Proteobacteria', 'Gamma', 'Entero', 'Escherichia']
+    b = ['Bacteria', 'Firmicutes', 'Bacilli', 'Bacillales', 'Bacillus']
+    d = gf.taxonomic_distance(a, b)
+    assert d > 0.7
+
+
+def test_taxdistance_empty_is_one():
+    assert gf.taxonomic_distance([], ['A']) == 1.0
+
+
+# ---- insertion_confidence -------------------------------------------------
+
+def test_confidence_foreign_high():
+    # cross-superkingdom, strong GC + tetra deviation, high identity & coverage
+    score, label = gf.insertion_confidence(identity=95, coverage=1.0,
+                                           gc_deviation=0.25, tetra_deviation=0.6,
+                                           tax_distance=0.9)
+    assert label == 'high' and score >= 0.66
+
+
+def test_confidence_native_low():
+    # same family, negligible composition deviation, modest identity
+    score, label = gf.insertion_confidence(identity=60, coverage=0.5,
+                                           gc_deviation=0.01, tetra_deviation=0.05,
+                                           tax_distance=0.1)
+    assert label == 'low' and score < 0.40
+
+
+def test_confidence_ranks_foreign_above_native():
+    foreign, _ = gf.insertion_confidence(95, 1.0, 0.25, 0.6, 0.9)
+    native, _ = gf.insertion_confidence(95, 1.0, 0.01, 0.05, 0.1)
+    assert foreign > native
+
+
+def test_confidence_neutral_when_no_composition():
+    # missing GC and tetra -> compositional term is neutral, score still computed
+    score, label = gf.insertion_confidence(90, 1.0, None, None, 0.8)
+    assert 0.0 <= score <= 1.0

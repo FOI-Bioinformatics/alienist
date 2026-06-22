@@ -84,3 +84,54 @@ def test_parse_detects_foreign_insertion(tmp_path):
     assert row['foreign_insertion'] == 'True', f'insertion not flagged foreign: {row}'
     # the insertion site should be the host protein
     assert row['ins_site'] == 'HOSTP', f'unexpected insertion site: {row}'
+
+    # Track 3 columns: a cross-family insertion has a high taxonomic distance and a
+    # valid confidence score/label
+    assert float(row['taxonomic_distance']) > 0.5, f'expected high tax distance: {row}'
+    assert 0.0 <= float(row['confidence']) <= 1.0
+    assert row['call'] in ('high', 'medium', 'low')
+
+    # the per-contig query output reports the LCA over tied organisms. Here the host
+    # and the foreign protein both hit at 100% identity, so two candidates tie and
+    # the resolvable common rank is the shared ancestor (Bacteria).
+    qlines = (outdir / 'synthetic.query.tsv').read_text().strip().splitlines()
+    qheader = qlines[0].split('\t')
+    qrow = dict(zip(qheader, qlines[1].split('\t')))
+    assert 'lca' in qheader and 'num_tied_candidates' in qheader
+    assert int(qrow['num_tied_candidates']) >= 2
+    assert qrow['lca'] == 'Bacteria'
+
+
+def _write_query_fasta(tmp_path, host_block, insertion_block, tail_block):
+    """A contig whose insertion region (query 121..240) has a controllable composition."""
+    contig = host_block + insertion_block + tail_block
+    path = tmp_path / 'query.fasta'
+    path.write_text(f'>ctg1\n{contig}\n')
+    return path
+
+
+def test_confidence_high_when_composition_deviates(tmp_path):
+    # AT-rich host, GC-rich insertion -> strong GC/tetranucleotide deviation, which
+    # combined with the cross-family taxonomy should yield a 'high' confidence call.
+    blast, meta = _write_fixture(tmp_path)
+    query = _write_query_fasta(tmp_path,
+                               host_block='AT' * 60,         # query 1..120
+                               insertion_block='GC' * 60,    # query 121..240 (the insertion)
+                               tail_block='AT' * 80)         # query 241..400
+    outdir = tmp_path / 'out'
+
+    r = subprocess.run(
+        [sys.executable, '-m', 'propol.parse',
+         '-i', str(blast), '-s', str(meta), '-o', str(outdir),
+         '-b', 'synthetic', '--metadata_format', 'tsv', '--query', str(query)],
+        capture_output=True, text=True)
+    assert r.returncode == 0, f'parse failed:\n{r.stderr}'
+
+    lines = (outdir / 'synthetic.ins.tsv').read_text().strip().splitlines()
+    header = lines[0].split('\t')
+    row = [dict(zip(header, ln.split('\t'))) for ln in lines[1:]][0]
+
+    # GC was extracted from the correct (non-empty) insertion window
+    assert float(row['insertion_gc']) > 0.9, f'insertion GC not extracted: {row}'
+    assert abs(float(row['gc_deviation'])) > 0.3, f'expected strong GC deviation: {row}'
+    assert row['call'] == 'high', f'expected high-confidence call: {row}'

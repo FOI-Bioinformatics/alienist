@@ -188,3 +188,104 @@ def remap_blast_coordinates(rows, origin_map):
     return remapped
 ###/
 
+### Compositional and taxonomic signals for insertion confidence scoring
+def _kmer_frequencies(sequence, k=4):
+    """Normalised k-mer frequency profile of a nucleotide sequence.
+    Only ACGT k-mers are counted (k-mers containing N or other symbols are ignored).
+    Returns None if the sequence yields no valid k-mers (too short / ambiguous)."""
+    seq = str(sequence).upper()
+    counts = {}
+    total = 0
+    for i in range(len(seq) - k + 1):
+        kmer = seq[i:i+k]
+        if all(c in 'ACGT' for c in kmer):
+            counts[kmer] = counts.get(kmer, 0) + 1
+            total += 1
+    if total == 0:
+        return None
+    return {kmer: c / total for kmer, c in counts.items()}
+
+
+def tetranucleotide_deviation(seq1, seq2, k=4):
+    """Compositional distance between two nucleotide sequences from their k-mer
+    (default tetranucleotide) frequency profiles. Returns a value in [0, 1]
+    (Manhattan distance halved): 0 = identical composition, 1 = no shared k-mers.
+    Returns None if either sequence is too short / has no valid k-mers.
+    Note: short sequences give noisy estimates; most informative for longer inserts."""
+    f1 = _kmer_frequencies(seq1, k)
+    f2 = _kmer_frequencies(seq2, k)
+    if f1 is None or f2 is None:
+        return None
+    keys = set(f1) | set(f2)
+    manhattan = sum(abs(f1.get(kmer, 0.0) - f2.get(kmer, 0.0)) for kmer in keys)
+    return round(manhattan / 2.0, 4)
+
+
+def lca_of_lineages(lineages):
+    """Lowest common ancestor of root->leaf lineages: their longest common prefix.
+    Input: list of lineage lists. Returns the shared prefix list (possibly empty)."""
+    lineages = [lin for lin in lineages if lin]
+    if not lineages:
+        return []
+    prefix = list(lineages[0])
+    for lin in lineages[1:]:
+        shared = []
+        for a, b in zip(prefix, lin):
+            if a == b:
+                shared.append(a)
+            else:
+                break
+        prefix = shared
+        if not prefix:
+            break
+    return prefix
+
+
+def taxonomic_distance(lineage_a, lineage_b):
+    """Distance in [0, 1] between two root->leaf lineages based on shared depth.
+    0 = identical lineage, ~1 = diverge at the root. Empty input -> 1.0."""
+    if not lineage_a or not lineage_b:
+        return 1.0
+    shared = 0
+    for a, b in zip(lineage_a, lineage_b):
+        if a == b:
+            shared += 1
+        else:
+            break
+    return round(1.0 - shared / max(len(lineage_a), len(lineage_b)), 4)
+
+
+def insertion_confidence(identity, coverage, gc_deviation, tetra_deviation, tax_distance):
+    """Combine evidence into a foreign-insertion confidence score in [0, 1] and a
+    label ('high'/'medium'/'low').
+
+    Signals (each higher = more confidently a genuine, recent foreign insertion):
+      - tax_distance:    taxonomic separation of host and inserted protein (0..1)
+      - compositional:   GC and tetranucleotide deviation of the insert vs host
+      - quality:         identification quality (identity to + coverage of the donor)
+
+    gc_deviation may be signed (only magnitude matters) or None; tetra_deviation in
+    [0,1] or None; if both compositional signals are unavailable a neutral 0.5 is used.
+    Weights: 0.45 taxonomy, 0.30 compositional, 0.25 identification quality."""
+    ident_norm = max(0.0, min(identity / 100.0, 1.0))
+    cov_norm = max(0.0, min(coverage, 1.0))
+    quality = (ident_norm + cov_norm) / 2.0
+
+    components = []
+    if gc_deviation is not None:
+        components.append(min(abs(gc_deviation) / 0.15, 1.0))   # >=15% GC deviation saturates
+    if tetra_deviation is not None:
+        components.append(min(max(tetra_deviation, 0.0), 1.0))
+    compositional = sum(components) / len(components) if components else 0.5
+
+    score = 0.45 * tax_distance + 0.30 * compositional + 0.25 * quality
+    score = round(max(0.0, min(score, 1.0)), 4)
+    if score >= 0.66:
+        label = 'high'
+    elif score >= 0.40:
+        label = 'medium'
+    else:
+        label = 'low'
+    return score, label
+###/
+
