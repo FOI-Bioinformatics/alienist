@@ -75,6 +75,18 @@ specific, UniRef50 is coarser.
 - **BioPython** - SwissProt and SeqIO parsing
 - **SQLite3** - Metadata database (stdlib)
 
+## Outputs (parse / screen)
+
+Per run, written to `<output>/<basename>.*`:
+- `.query.tsv` - per-contig organism assignments (incl. `lca`, `num_tied_candidates`)
+- `.ins.tsv` - identified foreign insertions with GC/tetranucleotide deviation and a `confidence`/`call`
+- `.query_conflicts.tsv` - contigs assigned to more than one family/genus
+- `.calls.tsv` - INS/DEL calls (short/large) sorted by coordinate
+- `.calls_overview.tsv` - call counts
+- `.summary.txt` - human-readable run summary (dominant organisms, conflicts, ranked foreign insertions)
+- `.run_info.json` - provenance manifest (version, command, inputs, parameters, counts)
+- `.ins_regions.tsv` - only with `--emit_ins_regions` (ROIs for the two-pass `screen`)
+
 ## Testing
 
 A pytest suite lives in `tests/` and runs without DIAMOND (it uses pure-function

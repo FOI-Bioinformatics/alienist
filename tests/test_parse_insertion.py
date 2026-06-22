@@ -135,3 +135,61 @@ def test_confidence_high_when_composition_deviates(tmp_path):
     assert float(row['insertion_gc']) > 0.9, f'insertion GC not extracted: {row}'
     assert abs(float(row['gc_deviation'])) > 0.3, f'expected strong GC deviation: {row}'
     assert row['call'] == 'high', f'expected high-confidence call: {row}'
+
+
+def test_run_summary_and_provenance(tmp_path):
+    import json
+    blast, meta = _write_fixture(tmp_path)
+    outdir = tmp_path / 'out'
+    subprocess.run(
+        [sys.executable, '-m', 'propol.parse',
+         '-i', str(blast), '-s', str(meta), '-o', str(outdir),
+         '-b', 'synthetic', '--metadata_format', 'tsv'],
+        capture_output=True, text=True, check=True)
+
+    # summary.txt names the foreign insertion and the dominant organism
+    summary = (outdir / 'synthetic.summary.txt').read_text()
+    assert 'Foreign insertions detected: 1' in summary
+    assert 'FOREIGNP' in summary and 'Host organism' in summary
+
+    # run_info.json is valid and carries provenance
+    info = json.loads((outdir / 'synthetic.run_info.json').read_text())
+    assert info['tool'] == 'propol parse'
+    assert info['propol_version']
+    assert info['parameters']['metadata_format'] == 'tsv'
+    assert info['counts']['large_insertions_identified'] == 1
+
+
+def _write_host_only_fixture(tmp_path):
+    """A contig with a host gene carrying a large gap, but no protein hit covering
+    the inserted region -> an *unidentified* large insertion (lands in .calls.tsv)."""
+    blast = tmp_path / 'hostonly.blast'
+    blast.write_text(_blast_row(
+        ['ctg1', 'HOSTP', 70.0, 120, 0, 1, 1, 360, 1, 80,
+         1e-50, 200.0, '+', HOST_QSEQ, HOST_RSEQ]) + '\n')
+    meta = tmp_path / 'metadata.tsv'
+    meta.write_text(
+        'id\ttaxonomy_id\torganism\torganism_classification\tsequence_length\n'
+        'HOSTP\t100\tHost organism\tBacteria;Proteobacteria;Gammaproteobacteria;Enterobacterales;Enterobacteriaceae;Escherichia\t80\n')
+    return blast, meta
+
+
+def test_calls_tsv_reports_unidentified_insertion(tmp_path):
+    blast, meta = _write_host_only_fixture(tmp_path)
+    outdir = tmp_path / 'out'
+    subprocess.run(
+        [sys.executable, '-m', 'propol.parse',
+         '-i', str(blast), '-s', str(meta), '-o', str(outdir),
+         '-b', 'synthetic', '--metadata_format', 'tsv'],
+        capture_output=True, text=True, check=True)
+
+    lines = (outdir / 'synthetic.calls.tsv').read_text().strip().splitlines()
+    header = lines[0].split('\t')
+    assert header == ['contig', 'type', 'coord_system', 'start', 'end', 'length', 'within_protein']
+    rows = [dict(zip(header, ln.split('\t'))) for ln in lines[1:]]
+    ins_large = [r for r in rows if r['type'] == 'INS_large']
+    assert ins_large, f'expected an unidentified large insertion in .calls.tsv; rows={rows}'
+    r = ins_large[0]
+    assert r['coord_system'] == 'query'
+    assert r['within_protein'] == 'HOSTP'
+    assert int(r['length']) >= 100

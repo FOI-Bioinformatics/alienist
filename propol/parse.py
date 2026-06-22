@@ -8,6 +8,7 @@ import gzip
 import sqlite3
 import json
 import ast
+import datetime
 from Bio import SwissProt
 from Bio import SeqIO
 from bisect import bisect_left, bisect_right
@@ -20,6 +21,11 @@ try:
     from propol import global_functions
 except ImportError:
     import global_functions
+
+try:
+    from propol import __version__ as PROPOL_VERSION
+except ImportError:
+    PROPOL_VERSION = 'unknown'
 
 
 """
@@ -1072,96 +1078,6 @@ def get_taxids_from_ctgs_and_insertions(contigs_to_include,parse_contigs=True,pa
     #/
 #####/
 
-### 2 (given an input-set of "winners data" [i.e. input a contig, or merge the output of "all/multiple" contigs] check if there is unexpected combinations of organisms)
-if 0 and 'IDE':
-    
-    ## get organisms at full dataset
-    # get taxids from all contigs winners + insertions to the contigs
-    taxids_to_scan = get_taxids_from_ctgs_and_insertions(list(ctgs_organisms_assignments_data),parse_contigs=True,parse_insertions=True)
-    #/
-    # get family/genuses
-    full_dataset_families_found,full_dataset_genuses_found = get_family_genus_from_taxids_input(taxids_to_scan,return_dict_keys=True)
-    #/
-    ##/
-    
-    ## IDE-print numBP mapped per winner
-    if 0:
-        for taxid_to_scan in sorted(taxids_to_scan,key=lambda x: sum(taxids_numBP_mapped_per_ctg[x].values())):
-            print(taxid2organism[taxid_to_scan], taxids_numBP_mapped_per_ctg[taxid_to_scan])
-    ##/
-    ## IDE-print numBP of uniqRanges per winner
-    if 1:
-        # get numBP at uniqranges (note: this does not count INSes)
-        taxids_uniqRanges_numBP = {} # taxid -> numBP at uniqRanges
-        taxids_uniqRanges_qnames = {} # taxid -> qnames at uniqRanges
-        family_uniqRanges_numBP = {} # family -> numBP
-        family_uniqRanges_qnames = {} # family -> qnames
-        genus_uniqRanges_numBP = {} # genus -> numBP
-        genus_uniqRanges_qnames = {} # genus -> qnames
-        for ctg,assignment_data in ctgs_organisms_assignments_data.items():
-            for taxid,winner_data in assignment_data['winners_data'].items():
-                for rangee in winner_data['ranges'][ctg]:
-                    numBP = rangee[-1]-rangee[0]
-                    
-                    organism = taxid2organism[taxid]
-                    lineage = taxids_sID_entry[taxid]['organism_classification']
-                    genus = lineage[-1]
-                    family = lineage[-2]
-                    
-                    # save at taxid
-                    global_functions.init(taxids_uniqRanges_numBP,taxid,0)
-                    taxids_uniqRanges_numBP[taxid] += numBP
-                    global_functions.init(taxids_uniqRanges_qnames,taxid,set())
-                    taxids_uniqRanges_qnames[taxid].add(ctg)
-                    #/
-                    # save at family
-                    global_functions.init(family_uniqRanges_numBP,family,0)
-                    family_uniqRanges_numBP[family] += numBP
-                    global_functions.init(family_uniqRanges_qnames,family,set())
-                    family_uniqRanges_qnames[family].add(ctg)
-                    #/
-                    # save at genus
-                    global_functions.init(genus_uniqRanges_numBP,genus,0)
-                    genus_uniqRanges_numBP[genus] += numBP
-                    global_functions.init(genus_uniqRanges_qnames,genus,set())
-                    genus_uniqRanges_qnames[genus].add(ctg)
-                    #/
-        #/
-        # print
-        if 0 and 'print per taxid':
-            for taxid,numBP in sorted(taxids_uniqRanges_numBP.items(),key=lambda x: x[1]):
-                organism = taxid2organism[taxid]
-                print(organism,numBP,len(taxids_uniqRanges_qnames[taxid]))
-        if 1 and 'print per family':
-            print('FAMILY:')
-            for family,numBP in sorted(family_uniqRanges_numBP.items(),key=lambda x: x[1]):
-                print(family,numBP,len(family_uniqRanges_qnames[family]))
-            
-        if 1 and 'print per genus':
-            print('GENUS:')
-            for genus,numBP in sorted(genus_uniqRanges_numBP.items(),key=lambda x: x[1]):
-                print(genus,numBP,len(genus_uniqRanges_qnames[genus]))
-        
-        print(diamond_file_path)
-        #/
-    ##/
-    
-    ## get organisms per contig
-    ctgs_organisms_summary = {} # ctg -> has_conflict [bool]
-    for ctg,assignment_data in ctgs_organisms_assignments_data.items():
-        # Get families/genuses at ctg
-        taxids_to_scan = get_taxids_from_ctgs_and_insertions( [ctg] ,parse_contigs=True,parse_insertions=True)
-        ctg_families_found,ctg_genuses_found = get_family_genus_from_taxids_input(taxids_to_scan,return_dict_keys=True)
-        #/
-        # save
-        ctgs_organisms_summary[ctg] = {'family':ctg_families_found,'genus':ctg_genuses_found}
-        #/
-    ##/
-    ## get contigs per organism
-    for ctg,lineage_classis in ctgs_organisms_assignments_data.items():
-        pass
-    ##/
-###/
 
 ### Write output
 # init outdir
@@ -1188,6 +1104,14 @@ if emit_ins_regions:
             for INS in assignment_data.get('INS_large',[]):
                 qcoords = INS['qcoords']
                 nf_regions.write('\t'.join(map(str,[ctg,qcoords[0],qcoords[-1]]))+'\n')
+##/
+
+## Accumulate stats for the run summary (populated during the writes below)
+summary_organism_numBP = defaultdict(int)    # organism name -> total uniq bp assigned
+summary_organism_contigs = defaultdict(set)  # organism name -> contigs assigned
+summary_num_conflict_contigs = 0
+summary_insertions = []                       # for ranking foreign insertions
+num_contigs = len(ctgs_organisms_assignments_data)
 ##/
 
 ## Write something like.... Write output per contig per row:    winner organism, winner family, genus, lineage, number of uniqRanges, number of basepairs in uniq numBP, number of basepairs under swissprot hits (diamond idxs), number of swissprots hit (diamond idxs)
@@ -1255,6 +1179,10 @@ with (open(output_path+'/'+output_basename+'.query.tsv','w') as nf_ctg,
             writeArr = [ ctg,family,genus,lineage,taxid_name,taxid,assigned_in_iteration,numBP,numBP_uniqRanges,num_uniqRanges,num_targets,idents_median,idents_min,idents_max,lca_str,num_tied ]
             nf_ctg.write('\t'.join(map(str,writeArr))+'\n')
             #/
+            # accumulate organism stats for the run summary
+            summary_organism_numBP[taxid_name] += numBP_uniqRanges
+            summary_organism_contigs[taxid_name].add(ctg)
+            #/
             # save numBP/uniqRanges per genus/family
             global_functions.init(families_numBPs_uniq,family,0)
             families_numBPs_uniq[family] += numBP_uniqRanges
@@ -1269,6 +1197,7 @@ with (open(output_path+'/'+output_basename+'.query.tsv','w') as nf_ctg,
         #/
         # check if there was organism-conflicts on ctg, and if so then write
         if len(genuses_numBPs_uniq) > 1 or len(families_numBPs_uniq) > 1:
+            summary_num_conflict_contigs += 1
             # format family
             family_numBP_arr = []
             family_ranges_arr = []
@@ -1357,33 +1286,97 @@ with (open(output_path+'/'+output_basename+'.query.tsv','w') as nf_ctg,
 
                 nf_ins.write('\t'.join(map(str,writeArr))+'\n')
                 #/
+                # accumulate for run-summary insertion ranking
+                summary_insertions.append({'contig':qname,'ins_name':insertion_name,'ins_site':insertion_site_name,
+                                           'confidence':confidence,'call':call,'foreign':ins_and_target_different_family})
+                #/
         #/
     #/
 ##/
 
-## Write calls (excluding "large INSes with identified sequence", will handle separately)
+## Write calls (INS/DEL; large identified insertions are reported separately in .ins.tsv)
 with open(output_path+'/'+output_basename+'.calls.tsv','w') as nf:
     # header
-    header = ['type','qcoords','len','internal_feature','external_feature']
+    header = ['contig','type','coord_system','start','end','length','within_protein']
     nf.write('\t'.join(map(str,header))+'\n')
     #/
     # write data
     for ctg,assignment_data in ctgs_organisms_assignments_data.items():
-        # fetch SV calls (if they exist)
-        calls_fetched = {}
-        keys_to_get = ['INS_short','INS_large','DEL_short','DEL_large']
-        for key_to_get in keys_to_get:
-            if key_to_get in assignment_data:
-                calls_fetched[key_to_get] = assignment_data[key_to_get]
-            else:
-                calls_fetched[key_to_get] = []
-        #/
-        # join calls as arr (will sort by qcoord in output)
-        calls_arr = []
-        for call_type,calls in calls_fetched.items():
-            calls_arr.append([])
-            
-        #/
+        rows = []
+        # insertions are reported in query (contig) coordinates
+        for call_type in ('INS_short','INS_large'):
+            for call in assignment_data.get(call_type,[]):
+                qcoords = call['qcoords']
+                within = diamond_idx_hits[call['called_within']]['sID']
+                length = qcoords[-1]-qcoords[0]
+                rows.append((qcoords[0], [ctg,call_type,'query',qcoords[0],qcoords[-1],length,within]))
+        # deletions are reported in reference (protein) coordinates
+        for call_type in ('DEL_short','DEL_large'):
+            for call in assignment_data.get(call_type,[]):
+                rcoords = call['rcoords']
+                within = diamond_idx_hits[call['called_within']]['sID']
+                length = rcoords[-1]-rcoords[0]
+                rows.append((rcoords[0], [ctg,call_type,'reference',rcoords[0],rcoords[-1],length,within]))
+        # sort by start coordinate and write
+        for _,row in sorted(rows,key=lambda x: x[0]):
+            nf.write('\t'.join(map(str,row))+'\n')
     #/
+##/
+
+## Write a human-readable run summary
+with open(output_path+'/'+output_basename+'.summary.txt','w') as nf:
+    total_bp = sum(summary_organism_numBP.values())
+    nf.write(f'ProPol summary for "{output_basename}"\n')
+    nf.write('='*50+'\n')
+    nf.write(f'Contigs analysed:        {num_contigs}\n')
+    nf.write(f'Total assigned bp:       {total_bp}\n')
+    nf.write(f'Organism conflicts:      {summary_num_conflict_contigs} contig(s) with >1 family/genus\n')
+    nf.write('\nDominant organism(s) (by assigned bp):\n')
+    for organism,bp in sorted(summary_organism_numBP.items(),key=lambda x: x[1],reverse=True)[:5]:
+        ncontigs = len(summary_organism_contigs[organism])
+        nf.write(f'  {organism}\t{bp} bp\t{ncontigs} contig(s)\n')
+    # foreign insertions ranked by confidence
+    foreign = sorted([i for i in summary_insertions if i['foreign']],key=lambda x: x['confidence'],reverse=True)
+    nf.write(f'\nForeign insertions detected: {len(foreign)}\n')
+    for ins in foreign:
+        nf.write(f"  [{ins['call']}] {ins['ins_name']} in {ins['ins_site']} on {ins['contig']} "
+                 f"(confidence {ins['confidence']})\n")
+##/
+
+## Write a provenance manifest
+with open(output_path+'/'+output_basename+'.run_info.json','w') as nf:
+    def _file_info(path):
+        if path and os.path.exists(path):
+            return {'path': path, 'size_bytes': os.path.getsize(path)}
+        return {'path': path, 'size_bytes': None}
+    run_info = {
+        'tool': 'propol parse',
+        'propol_version': PROPOL_VERSION,
+        'timestamp': datetime.datetime.now().isoformat(timespec='seconds'),
+        'command': ['parse'] + sys.argv[1:],
+        'input_alignment': _file_info(diamond_file_path),
+        'metadata_database': _file_info(swissprot_db_file),
+        'query_fasta': _file_info(fasta_query_file),
+        'output_basename': output_basename,
+        'parameters': {
+            'metadata_format': database_format,
+            'identity_key': identity_key_to_use,
+            'expected_ident': expected_ident,
+            'lca_margin': lca_margin,
+            'min_ins_del_size': min_ins_del_size,
+            'do_not_split_id': do_not_split_id,
+            'threads': num_threads,
+        },
+        'counts': {
+            'contigs': num_contigs,
+            'short_insertions': len(INFO_small_ins_called),
+            'large_insertions': len(INFO_large_ins_called),
+            'large_insertions_identified': len(INFO_large_ins_called_identified),
+            'short_deletions': len(INFO_small_dels_called),
+            'large_deletions': len(INFO_large_dels_called),
+            'conflict_contigs': summary_num_conflict_contigs,
+        },
+    }
+    json.dump(run_info, nf, indent=2)
 ##/
 ###/
