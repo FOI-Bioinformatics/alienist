@@ -89,6 +89,17 @@ def _contig_with_insertion(work, host, insert_protein):
     return path
 
 
+def _build_host_only_db(work, host):
+    """A reduced 'fast' database containing only the host protein."""
+    faa = os.path.join(work, 'hostonly.faa')
+    with open(faa, 'w') as f:
+        f.write(f'>HOSTP\n{host}\n')
+    db = os.path.join(work, 'hostonly.dmnd')
+    subprocess.run(['diamond', 'makedb', '--in', faa, '--db', db],
+                   check=True, capture_output=True)
+    return db
+
+
 def _run_screen(query, db, meta, outdir, extra=None):
     cmd = [sys.executable, '-m', 'propol.screen',
            '-q', query, '-d', db, '-s', meta, '-o', outdir, '-b', 'syn',
@@ -150,3 +161,30 @@ def test_screen_recovers_divergent_insertion_via_second_pass(tmp_path):
     assert foreign_rows, f'divergent foreign insertion not recovered; rows={rows}'
     assert foreign_rows[0]['foreign_insertion'] == 'True'
     assert foreign_rows[0]['ins_site'] == 'HOSTP'
+
+
+def test_screen_fast_database_is_used_for_first_pass(tmp_path):
+    # The fast pass uses a reduced database (host only, no foreign protein), so it
+    # cannot identify the insertion -> a region is emitted; the sensitive pass uses
+    # the full database and recovers the foreign protein. This proves the reduced
+    # fast database is genuinely used for the first pass.
+    work = str(tmp_path)
+    host, foreign, full_db, meta = _build_db_and_meta(work)
+    fast_db = _build_host_only_db(work, host)
+    contig = _contig_with_insertion(work, host, foreign)   # identical foreign in the contig
+    outdir = os.path.join(work, 'out')
+
+    r = _run_screen(contig, full_db, meta, outdir,
+                    extra=['--fast_database', fast_db, '--keep_intermediate'])
+    assert r.returncode == 0, f'screen failed:\n{r.stderr}'
+
+    # the host-only fast pass must leave the insertion unidentified -> a region
+    regions_file = os.path.join(outdir, 'syn_screen_work', 'pass1_parse', 'p1.ins_regions.tsv')
+    region_lines = open(regions_file).read().strip().splitlines()
+    assert len(region_lines) > 1, 'expected the host-only fast pass to emit an insertion region'
+
+    # the sensitive pass against the full database recovers the foreign protein
+    rows = _read_ins(outdir)
+    foreign_rows = [x for x in rows if x['ins_name'] == 'FOREIGNP']
+    assert foreign_rows, f'foreign insertion not recovered with reduced fast db; rows={rows}'
+    assert foreign_rows[0]['foreign_insertion'] == 'True'

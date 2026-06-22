@@ -23,11 +23,14 @@ The `propol` command dispatches to submodules via subprocess:
 ```bash
 propol build     # Build DIAMOND database from UniProt FASTA
 propol metadata  # Build SQLite metadata database from UniProt .dat
+propol cluster   # Build a reduced "representative" DIAMOND database (clustering)
+                 # for use as the fast-pass database of "screen"
 propol align     # Run DIAMOND blastx alignment
 propol parse     # Classify organisms and detect foreign sequences
-propol screen    # Two-pass workflow: fast align over the whole assembly, then a
-                 # sensitive re-alignment restricted to unidentified insertion
-                 # regions (much faster against large databases like TrEMBL)
+propol screen    # Two-pass workflow: fast align over the whole assembly (optionally
+                 # against a reduced --fast_database), then a sensitive re-alignment
+                 # restricted to unidentified insertion regions (much faster against
+                 # large databases like TrEMBL)
 ```
 
 ## Architecture

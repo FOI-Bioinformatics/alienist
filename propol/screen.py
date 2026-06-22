@@ -83,7 +83,8 @@ def main(argv=None):
 
     argparser = argparse.ArgumentParser(description=software_description)
     argparser.add_argument('-q', '--query', required=True, help='Path to query FASTA file (the assembly)')
-    argparser.add_argument('-d', '-db', '--database', '--db', required=True, help='Path to DIAMOND database')
+    argparser.add_argument('-d', '-db', '--database', '--db', required=True, help='Path to the full DIAMOND database (used for the sensitive second pass)')
+    argparser.add_argument('--fast_database', required=False, default=None, help='Path to a reduced/representative DIAMOND database for the fast first pass (e.g. built with "propol cluster"). Defaults to the full database')
     argparser.add_argument('-s', '--metadata', required=True, help='Path to metadata database for the parse step (.sql/.dat/.tsv)')
     argparser.add_argument('-o', '--output', required=True, help='Path to output folder')
     argparser.add_argument('-b', '--basename', required=False, default='out', help='Basename for output files (default: "out")')
@@ -109,6 +110,11 @@ def main(argv=None):
         if not os.path.exists(path):
             log.error(f'Could not locate {label} at path: {path}')
             return 1
+    # the fast pass uses the reduced database if provided, otherwise the full one
+    fast_database = args.fast_database if args.fast_database is not None else args.database
+    if args.fast_database is not None and not os.path.exists(args.fast_database):
+        log.error(f'Could not locate fast_database at path: {args.fast_database}')
+        return 1
     ##/
 
     threads_args = ['--threads', str(args.threads)] if args.threads is not None else []
@@ -129,9 +135,9 @@ def main(argv=None):
     pass2_blast = os.path.join(workdir, 'pass2.blast')
     merged_blast = os.path.join(workdir, 'merged.blast')
 
-    ### Pass 1: fast alignment over the whole assembly
-    log.info('Pass 1: fast DIAMOND alignment over the whole assembly')
-    rc = _run_module('align', ['-q', args.query, '-d', args.database, '-o', pass1_blast,
+    ### Pass 1: fast alignment over the whole assembly (against the reduced db if given)
+    log.info(f'Pass 1: fast DIAMOND alignment over the whole assembly (db={fast_database})')
+    rc = _run_module('align', ['-q', args.query, '-d', fast_database, '-o', pass1_blast,
                                '--sensitivity', args.fast_sensitivity,
                                '--max_target_seqs', str(args.fast_max_target_seqs)] + threads_args).returncode
     if rc != 0:
