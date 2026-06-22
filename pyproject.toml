@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "propol"
+version = "1.0.0"
+description = "ProPol (Protein Police): determine the organism(s) of an assembly and detect foreign insertions"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "jaclew" }]
+license = { text = "MIT" }
+dependencies = [
+    "biopython",
+]
+
+# DIAMOND is an external system dependency (not pip-installable). Install via conda/mamba:
+#   mamba create -n propol diamond biopython
+# It must be available on PATH for the build/align submodules.
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+propol = "propol.propol:main"
+
+[tool.setuptools]
+packages = ["propol"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

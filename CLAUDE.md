@@ -1,0 +1,65 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Project Overview
+
+ProPol (Protein Police) is a bioinformatics tool that determines the organism(s) present in a DNA/protein sequence assembly and detects foreign insertions. It works by aligning query sequences against UniProt protein databases using DIAMOND, then classifying organisms and identifying contamination or inserted sequences.
+
+## Installation
+
+```bash
+# Dependencies (via conda/mamba)
+mamba create -n propol diamond biopython
+
+# Install package
+pip install .
+```
+
+## CLI Usage
+
+The `propol` command dispatches to submodules via subprocess:
+
+```bash
+propol build     # Build DIAMOND database from UniProt FASTA
+propol metadata  # Build SQLite metadata database from UniProt .dat
+propol align     # Run DIAMOND blastx alignment
+propol parse     # Classify organisms and detect foreign sequences
+```
+
+## Architecture
+
+**Subprocess-based pipeline**: The main entry point (`propol/propol.py`) dispatches to submodules by running them as modules (`python -m propol.<submodule>`) via `subprocess.run()`, checking return codes so failures propagate. Each submodule exposes a `main()` and runs standalone.
+
+**Pipeline flow**: `build` -> `metadata` (optional) -> `align` -> `parse`
+
+**Key modules**:
+- `parse.py` (~1300 lines) - Core analysis engine. Performs iterative organism assignment, overlap computation, insertion/deletion detection, and conflict analysis. This is where most logic lives.
+- `uniprot_to_sqlite.py` - Converts UniProt .dat metadata to SQLite for faster lookups.
+- `global_functions.py` - Shared utilities (file reading, organism name parsing).
+
+**Data flow in parse.py**:
+1. Parse DIAMOND alignment output into `diamond_idx_hits` dict
+2. Load UniProt metadata (from .dat or .sql) into `swissprot_data`
+3. Group alignments by contig (`ctg_diamond_idxs`)
+4. Iteratively assign organisms via `get_winner()` best-hit selection
+5. Compute overlap ranges to detect organism conflicts
+6. Detect insertions/deletions through alignment gap analysis
+
+**Database flexibility**: Supports raw UniProt `.dat.gz`, pre-built SQLite (`.sql`), and generic TSV metadata (`--metadata_format tsv`). For custom (non-UniProt) databases whose sequence headers contain `|` characters, use the `--do_not_split_id` flag to skip UniProt-style entry-name splitting.
+
+## External Dependencies
+
+- **DIAMOND** - External binary for fast protein alignment (must be on PATH)
+- **BioPython** - SwissProt and SeqIO parsing
+- **SQLite3** - Metadata database (stdlib)
+
+## Testing
+
+A pytest suite lives in `tests/` and runs without DIAMOND (it uses pure-function
+unit tests, CLI exit-code checks, and a synthetic DIAMOND+TSV fixture that
+exercises foreign-insertion detection end to end). Run with `python -m pytest`.
+CI (`.github/workflows/ci.yml`) runs it on Python 3.10-3.12.
+
+Full-pipeline validation still uses `example_data/query.fasta` (synthetic
+insertions), which requires a built UniProt DIAMOND database.

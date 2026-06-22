@@ -59,7 +59,7 @@ if 1:
     if os.path.exists(output_sqlite_file):
         print(f'WARNING: Database file {output_sqlite_file} already exists! Please remove it before continuing')
         print('Terminating!')
-        sys.exit()
+        sys.exit(1)
 ##/
 
 

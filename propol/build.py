@@ -4,48 +4,55 @@ import argparse
 import os
 import sys
 import subprocess
+import logging
 
 
-##### INPUTS
 software_description = '''
                         Compiles a Diamond sequence database (*.dmnd) from UniProt sequence file (*.fasta.gz, see https://www.uniprot.org/help/downloads)
                         Wraps Diamond makedb
                         '''
 
-### Parse input arguments
-## setup
-argparser = argparse.ArgumentParser(description=software_description)
+log = logging.getLogger('propol.build')
 
-argparser.add_argument('-i','--input',required=True,help='Path to UniProt sequence file (e.g. Swissprot: uniprot_sprot.fasta.gz')
-argparser.add_argument('-o','--output',required=True,help='Path to output Diamond database (e.g. uniprot.dmnd)')
-##/
-## parse input
-args = argparser.parse_args()
 
-uniprot_sequence_file_path = args.input
-diamond_output_path = args.output
-##/
-## validate
-if not os.path.exists(uniprot_sequence_file_path):
-    print(f'Could not locate sequence file at path: {uniprot_sequence_file_path}')
-    print('Terminating!')
-    sys.exit()
-##/
-###/
+def main(argv=None):
+    logging.basicConfig(level=logging.INFO, format='[%(levelname)s] %(message)s')
 
-### Execute diamond makedb
-cmd_makedb = ['diamond',
-              'makedb',
-              '--in',uniprot_sequence_file_path,
-              '--db',diamond_output_path]
-subprocess.call(' '.join(cmd_makedb),shell=True)
-###/
+    ### Parse input arguments
+    argparser = argparse.ArgumentParser(description=software_description)
+    argparser.add_argument('-i','--input',required=True,help='Path to UniProt sequence file (e.g. Swissprot: uniprot_sprot.fasta.gz')
+    argparser.add_argument('-o','--output',required=True,help='Path to output Diamond database (e.g. uniprot.dmnd)')
+    args = argparser.parse_args(argv)
 
-### Validate
-if not (os.path.exists(diamond_output_path) and os.path.getsize(diamond_output_path) > 0):
-    print('WARNING: Could not locate output diamond database, it seems that the database build was not successful')
-    print('Attempted command:')
-    print(f'{cmd_makedb}')
-    print('Terminating!')
-    sys.exit()
-###/
+    uniprot_sequence_file_path = args.input
+    diamond_output_path = args.output
+
+    ## validate
+    if not os.path.exists(uniprot_sequence_file_path):
+        log.error(f'Could not locate sequence file at path: {uniprot_sequence_file_path}')
+        return 1
+    ##/
+
+    ### Execute diamond makedb
+    cmd_makedb = ['diamond',
+                  'makedb',
+                  '--in',uniprot_sequence_file_path,
+                  '--db',diamond_output_path]
+    completed = subprocess.run(cmd_makedb)
+    if completed.returncode != 0:
+        log.error(f'diamond makedb failed (exit code {completed.returncode}). Attempted command: {cmd_makedb}')
+        return completed.returncode
+    ###/
+
+    ### Validate
+    if not (os.path.exists(diamond_output_path) and os.path.getsize(diamond_output_path) > 0):
+        log.error('Could not locate output diamond database, it seems that the database build was not successful')
+        log.error(f'Attempted command: {cmd_makedb}')
+        return 1
+    ###/
+
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

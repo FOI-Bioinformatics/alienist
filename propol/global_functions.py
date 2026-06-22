@@ -103,3 +103,39 @@ def gc_content(sequence):
     return round(gc / total, 4)
 ###/
 
+### Call insertions/deletions from a gapped pairwise alignment
+def get_seq2_content_ranges_in_seq1_gaps(seq1,seq2,msa_base_coord=0,seq1_base_coord=0,seq2_base_coord=0):
+    """Report ranges where gaps exist in seq1 and sequence exists in seq2.
+    Call insertions into reference (seq1) of query (seq2).
+    Call deletions by swapping: input query as seq1 and reference as seq2.
+    Returns coordinates as (1) MSA-positions, (2) seq1/seq2 coordinates adjusted to base_coord.
+    Pure function (no external state) so it can be unit-tested in isolation."""
+    seq2_gap_content_ranges = []
+    seq1_realpos = 0
+    seq2_realpos = 0
+    for enum,(nucl1,nucl2) in enumerate(zip(seq1,seq2)):
+        pos = enum*3
+        if nucl1 != '-': seq1_realpos += 3
+        if nucl2 != '-': seq2_realpos += 3
+        if nucl1 == '-':
+            if seq2_gap_content_ranges and (seq2_gap_content_ranges[-1][-1]+3) == pos:
+                seq2_gap_content_ranges[-1][-1] = pos
+                seq2_gap_content_ranges[-1][1]['seq1_end'] = seq1_realpos
+                seq2_gap_content_ranges[-1][1]['seq2_end'] = seq2_realpos
+            else:
+                seq2_gap_content_ranges.append([pos, {'seq1_start':seq1_realpos,'seq1_end':seq1_realpos,
+                                                      'seq2_start':seq2_realpos,'seq2_end':seq2_realpos}, pos])
+    seq2_gap_content_ranges_coord_adjusted = []
+    for rangee in seq2_gap_content_ranges:
+        rangee_adjusted = [rangee[0]+msa_base_coord, rangee[1], rangee[-1]+msa_base_coord+2]
+        if seq1_base_coord:
+            rangee_adjusted[1]['seq1_start'] = rangee[1]['seq1_start']+seq1_base_coord
+            rangee_adjusted[1]['seq1_end'] = rangee[1]['seq1_end']+seq1_base_coord
+            if rangee_adjusted[1]['seq1_end'] != rangee_adjusted[1]['seq1_start']:      rangee_adjusted[1]['seq1_end'] += 2
+        if seq2_base_coord:
+            rangee_adjusted[1]['seq2_start'] = rangee[1]['seq2_start']+seq2_base_coord
+            rangee_adjusted[1]['seq2_end'] = rangee[1]['seq2_end']+seq2_base_coord+2
+        seq2_gap_content_ranges_coord_adjusted.append(rangee_adjusted)
+    return seq2_gap_content_ranges_coord_adjusted
+###/
+

@@ -1,0 +1,86 @@
+"""End-to-end test of the foreign-insertion detection path in parse.py.
+
+Instead of depending on a full UniProt/DIAMOND run, this builds a minimal,
+deterministic fixture: a contig whose host-protein alignment carries a large
+gap (an insertion into the contig relative to the reference), plus a second
+alignment of a different-family protein covering that inserted region. parse.py
+should detect the large insertion and identify it as a foreign sequence.
+
+This is the regression guard for the core scientific behavior of the tool.
+"""
+
+import subprocess
+import sys
+
+
+# DIAMOND outfmt-6 columns parse.py expects:
+# qseqid sseqid pident length mismatch gapopen qstart qend sstart send
+# evalue bitscore qstrand qseq_gapped sseq_gapped
+
+# Host protein alignment: 40 matched AA columns, 40 gap columns (gap in the
+# reference => insertion in the contig), then 40 matched columns.
+HOST_QSEQ = 'M' * 40 + 'I' * 40 + 'M' * 40   # contig has content throughout
+HOST_RSEQ = 'M' * 40 + '-' * 40 + 'M' * 40   # reference is gapped in the middle
+
+# The inserted (foreign) protein aligns to the contig over the insertion region
+# (query nt 121..240), perfectly matched.
+FOREIGN_QSEQ = 'F' * 40
+FOREIGN_RSEQ = 'F' * 40
+
+
+def _blast_row(fields):
+    return '\t'.join(str(f) for f in fields)
+
+
+def _write_fixture(tmp_path):
+    blast = tmp_path / 'synthetic.blast'
+    rows = [
+        # host: host-family protein, large gap = insertion, spans query 1..360
+        _blast_row(['ctg1', 'HOSTP', 70.0, 120, 0, 1, 1, 360, 1, 80,
+                    1e-50, 200.0, '+', HOST_QSEQ, HOST_RSEQ]),
+        # foreign: different-family protein covering the insertion (query 121..240)
+        _blast_row(['ctg1', 'FOREIGNP', 98.0, 40, 0, 0, 121, 240, 1, 40,
+                    1e-40, 150.0, '+', FOREIGN_QSEQ, FOREIGN_RSEQ]),
+    ]
+    blast.write_text('\n'.join(rows) + '\n')
+
+    meta = tmp_path / 'metadata.tsv'
+    header = ['id', 'taxonomy_id', 'organism', 'organism_classification', 'sequence_length']
+    meta_rows = [
+        '\t'.join(header),
+        '\t'.join(['HOSTP', '100', 'Host organism',
+                   'Bacteria;Proteobacteria;Gammaproteobacteria;Enterobacterales;Enterobacteriaceae;Escherichia', '80']),
+        '\t'.join(['FOREIGNP', '200', 'Foreign organism',
+                   'Bacteria;Firmicutes;Bacilli;Bacillales;Bacillaceae;Bacillus', '40']),
+    ]
+    meta.write_text('\n'.join(meta_rows) + '\n')
+    return blast, meta
+
+
+def test_parse_detects_foreign_insertion(tmp_path):
+    blast, meta = _write_fixture(tmp_path)
+    outdir = tmp_path / 'out'
+
+    r = subprocess.run(
+        [sys.executable, '-m', 'propol.parse',
+         '-i', str(blast), '-s', str(meta), '-o', str(outdir),
+         '-b', 'synthetic', '--metadata_format', 'tsv'],
+        capture_output=True, text=True)
+    assert r.returncode == 0, f'parse failed:\nSTDOUT:\n{r.stdout}\nSTDERR:\n{r.stderr}'
+
+    ins_file = outdir / 'synthetic.ins.tsv'
+    assert ins_file.exists(), 'expected .ins.tsv output to be written'
+
+    lines = ins_file.read_text().strip().splitlines()
+    header = lines[0].split('\t')
+    data_rows = [dict(zip(header, ln.split('\t'))) for ln in lines[1:]]
+
+    assert data_rows, f'no insertion was detected; parse stdout:\n{r.stdout}'
+
+    # the inserted protein should be the foreign one, flagged as a foreign insertion
+    foreign = [row for row in data_rows if row.get('ins_name') == 'FOREIGNP']
+    assert foreign, f'FOREIGNP not reported as an insertion; rows={data_rows}'
+    row = foreign[0]
+    assert row['foreign_insertion'] == 'True', f'insertion not flagged foreign: {row}'
+    # the insertion site should be the host protein
+    assert row['ins_site'] == 'HOSTP', f'unexpected insertion site: {row}'

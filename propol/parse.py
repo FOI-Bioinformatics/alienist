@@ -15,7 +15,11 @@ from collections import defaultdict
 import multiprocessing
 from statistics import mean,median,stdev
 
-import global_functions
+# Robust import: works when run as a module (python -m propol.parse) or as a script (python propol/parse.py)
+try:
+    from propol import global_functions
+except ImportError:
+    import global_functions
 
 
 """
@@ -78,13 +82,13 @@ num_threads = args.threads
 if not os.path.exists(swissprot_db_file):
     print(f'Could not locate database file at path {swissprot_db_file}')
     print('Terminating!')
-    sys.exit()
+    sys.exit(1)
 #/
 # diamond alignment file
 if not os.path.exists(diamond_file_path):
     print(f'Could not locate diamond alignment file at path {diamond_file_path}')
     print('Terminating!')
-    sys.exit()
+    sys.exit(1)
 #/
 ##/
 ###/
@@ -137,7 +141,7 @@ if database_format == 'auto':
             conn.close()
             database_format = 'uniprot_sql'
             print('SQL format detected')
-        except:
+        except sqlite3.Error:
             print('Database does not seem to be SQL formatted, will proceed assuming it is the native uniprot .dat file format')
             database_format = 'uniprot_dat'
 print(f'Using metadata format: {database_format}')
@@ -235,7 +239,7 @@ elif database_format == 'uniprot_dat':
         if sID in swissprot_data:
             print('WARNING: already had an entry for swissprot entry_name (ID) '+sID+'. This is not expected')
             print('Terminating!')
-            sys.exit()
+            sys.exit(1)
         #/
         
         # save only the fields used downstream
@@ -275,7 +279,7 @@ elif database_format == 'tsv':
         print(f'Required columns: {required_columns}')
         print(f'Found columns: {set(header_line)}')
         print('Terminating!')
-        sys.exit()
+        sys.exit(1)
     #/
     # get column indices
     col_idx = {col: idx for idx, col in enumerate(header_line)}
@@ -319,7 +323,7 @@ elif database_format == 'tsv':
 # Check that number of ids to import equals to the number returned (i.e. does the SQL query truncate on very long "swissprot_ids_to_import" lists?)
 if not len(swissprot_ids_to_import) == len(swissprot_data):
     print(f'WARNING: The number of IDs queried does not match the number returned (N={len(swissprot_ids_to_import)} vs. N={len(swissprot_data)}). If you use custom metadata and your .faa sequences have "|" signs in the header, try again using --do_not_split_id flag')
-    sys.exit()
+    sys.exit(1)
 #/
 
 ### Load query FASTA for GC content analysis (optional)
@@ -682,7 +686,7 @@ def get_winner(input_diamond_idxs,expected_ident=90,ident_ignore_thresh=0,exclud
                 ## BUGCHECK: never expect a taxid that is not the winner here
                 if not taxid == candidate_winner:
                     print('WARNING: While getting winner ranges and alignments, processed an entry from another taxid! This is not supposed to happen')
-                    sys.exit()
+                    sys.exit(1)
                 ##/
             #/
     #/
@@ -752,39 +756,8 @@ INFO_small_ins_called = [] # str(ctg||ins_enum)
 INFO_large_ins_called = [] # str(ctg||ins_enum)
 INFO_large_ins_called_identified = [] # str(ctg||ins_enum) # save large inses where the inserted sequence "identified", i.e. mapped to a protein
 
-## Function to call INS/DEL given alignment between two sequences (module-level for performance)
-def get_seq2_content_ranges_in_seq1_gaps(seq1,seq2,msa_base_coord=0,seq1_base_coord=0,seq2_base_coord=0):
-    """Report ranges where gaps exist in seq1 and sequence exists in seq2.
-    Call insertions into reference (seq1) of query (seq2).
-    Call deletions by swapping: input query as seq1 and reference as seq2.
-    Returns coordinates as (1) MSA-positions, (2) seq1/seq2 coordinates adjusted to base_coord."""
-    seq2_gap_content_ranges = []
-    seq1_realpos = 0
-    seq2_realpos = 0
-    for enum,(nucl1,nucl2) in enumerate(zip(seq1,seq2)):
-        pos = enum*3
-        if nucl1 != '-': seq1_realpos += 3
-        if nucl2 != '-': seq2_realpos += 3
-        if nucl1 == '-':
-            if seq2_gap_content_ranges and (seq2_gap_content_ranges[-1][-1]+3) == pos:
-                seq2_gap_content_ranges[-1][-1] = pos
-                seq2_gap_content_ranges[-1][1]['seq1_end'] = seq1_realpos
-                seq2_gap_content_ranges[-1][1]['seq2_end'] = seq2_realpos
-            else:
-                seq2_gap_content_ranges.append([pos, {'seq1_start':seq1_realpos,'seq1_end':seq1_realpos,
-                                                      'seq2_start':seq2_realpos,'seq2_end':seq2_realpos}, pos])
-    seq2_gap_content_ranges_coord_adjusted = []
-    for rangee in seq2_gap_content_ranges:
-        rangee_adjusted = [rangee[0]+msa_base_coord, rangee[1], rangee[-1]+msa_base_coord+2]
-        if seq1_base_coord:
-            rangee_adjusted[1]['seq1_start'] = rangee[1]['seq1_start']+seq1_base_coord
-            rangee_adjusted[1]['seq1_end'] = rangee[1]['seq1_end']+seq1_base_coord
-            if rangee_adjusted[1]['seq1_end'] != rangee_adjusted[1]['seq1_start']:      rangee_adjusted[1]['seq1_end'] += 2
-        if seq2_base_coord:
-            rangee_adjusted[1]['seq2_start'] = rangee[1]['seq2_start']+seq2_base_coord
-            rangee_adjusted[1]['seq2_end'] = rangee[1]['seq2_end']+seq2_base_coord+2
-        seq2_gap_content_ranges_coord_adjusted.append(rangee_adjusted)
-    return seq2_gap_content_ranges_coord_adjusted
+## Function to call INS/DEL given alignment between two sequences (now in global_functions for testability)
+get_seq2_content_ranges_in_seq1_gaps = global_functions.get_seq2_content_ranges_in_seq1_gaps
 ##/
 
 for ctg,assignment_data in ctgs_organisms_assignments_data.items():
@@ -1192,7 +1165,7 @@ with (open(output_path+'/'+output_basename+'.query.tsv','w') as nf_ctg,
     nf_ctg.write('\t'.join(map(str,header))+'\n')
     
     header = ['ins_name','ins_site','ins_loci_name','ins_loci_coordinates',
-              'ins_family','ins_genus','ins_lineage','ins_name','ins_taxid',
+              'ins_family','ins_genus','ins_lineage','ins_organism','ins_taxid',
               'target_family','target_genus','target_lineage','target_name','target_taxid','foreign_insertion',
               'identity_global','alen_AA','alen_nucl',
               'insertion_gc','host_gc','gc_deviation']

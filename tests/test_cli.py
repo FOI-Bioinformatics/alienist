@@ -1,0 +1,59 @@
+"""CLI integration tests for the dispatcher and submodule entry points.
+
+These exercise argument handling and, importantly, that failures propagate as
+non-zero exit codes (a regression guard for the silent-failure bug where
+submodules exited 0 on error). They do not require DIAMOND.
+"""
+
+import subprocess
+import sys
+
+
+def _run(args):
+    return subprocess.run([sys.executable, '-m'] + args,
+                          capture_output=True, text=True)
+
+
+# ---- dispatcher -----------------------------------------------------------
+
+def test_dispatcher_no_args_prints_help_and_succeeds():
+    r = _run(['propol.propol'])
+    assert r.returncode == 0
+    assert 'submodule' in (r.stdout + r.stderr).lower()
+
+
+def test_dispatcher_invalid_submodule_fails():
+    r = _run(['propol.propol', 'not_a_submodule'])
+    assert r.returncode != 0
+
+
+def test_dispatcher_rejects_duplicate_arguments():
+    r = _run(['propol.propol', 'parse', '-i', 'a', '-i', 'b'])
+    assert r.returncode != 0
+    assert 'multiple' in (r.stdout + r.stderr).lower()
+
+
+# ---- submodule exit codes -------------------------------------------------
+
+def test_parse_missing_input_returns_nonzero():
+    r = _run(['propol.parse', '-i', '/no/such/file', '-s', '/no/such/db',
+              '-o', '/tmp/propol_test_out'])
+    assert r.returncode != 0
+
+
+def test_align_missing_query_returns_nonzero():
+    r = _run(['propol.align', '-q', '/no/such/query', '-d', '/no/such/db',
+              '-o', '/tmp/propol_test_aln'])
+    assert r.returncode != 0
+
+
+def test_build_missing_input_returns_nonzero():
+    r = _run(['propol.build', '-i', '/no/such/fasta', '-o', '/tmp/propol_test.dmnd'])
+    assert r.returncode != 0
+
+
+def test_dispatcher_propagates_submodule_failure():
+    # dispatching to a submodule that fails must surface a non-zero code
+    r = _run(['propol.propol', 'parse', '-i', '/no/such/file',
+              '-s', '/no/such/db', '-o', '/tmp/propol_test_out'])
+    assert r.returncode != 0
