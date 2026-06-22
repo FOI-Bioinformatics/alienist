@@ -139,3 +139,52 @@ def get_seq2_content_ranges_in_seq1_gaps(seq1,seq2,msa_base_coord=0,seq1_base_co
     return seq2_gap_content_ranges_coord_adjusted
 ###/
 
+### Two-pass support: extract query sub-regions and remap their alignment coordinates
+def extract_regions(sequences, regions, padding=0):
+    """Extract sub-sequences for a list of (contig, start, end) regions.
+
+    Coordinates are 1-based and inclusive (matching DIAMOND/parse query coordinates).
+    Returns:
+      records:   list of (header, subsequence_str) ready to be written as FASTA
+      origin_map: dict header -> {'contig': contig, 'offset': extract_start_0based}
+                  where a 1-based position p inside the sub-sequence maps back to
+                  original 1-based coordinate (offset + p).
+    Regions whose contig is absent from `sequences` are skipped. Padding (bp) adds
+    flanking context, clamped to sequence bounds."""
+    records = []
+    origin_map = {}
+    for i, (contig, start, end) in enumerate(regions):
+        if contig not in sequences:
+            continue
+        seq = str(sequences[contig])
+        a = max(0, (start - 1) - padding)        # 0-based extract start
+        b = min(len(seq), end + padding)          # 0-based extract end (exclusive)
+        if b <= a:
+            continue
+        header = f'region{i}'
+        records.append((header, seq[a:b]))
+        origin_map[header] = {'contig': contig, 'offset': a}
+    return records, origin_map
+
+
+def remap_blast_coordinates(rows, origin_map):
+    """Rewrite blast rows produced by aligning extracted regions back to original contigs.
+
+    Each row is a list of DIAMOND outfmt-6 fields (qseqid at index 0, qstart at 6,
+    qend at 7). The query name is an extracted-region header; this restores the
+    original contig name and shifts query coordinates by the region offset.
+    Rows whose qseqid is not in origin_map are dropped (defensive)."""
+    remapped = []
+    for row in rows:
+        header = row[0]
+        if header not in origin_map:
+            continue
+        origin = origin_map[header]
+        new_row = list(row)
+        new_row[0] = origin['contig']
+        new_row[6] = str(int(row[6]) + origin['offset'])
+        new_row[7] = str(int(row[7]) + origin['offset'])
+        remapped.append(new_row)
+    return remapped
+###/
+

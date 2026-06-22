@@ -56,6 +56,7 @@ argparser.add_argument('--expected_ident',required=False,default=90,type=float,h
 argparser.add_argument('--min_ins_del_size',required=False,default=100,type=int,help='Minimum size in base pairs to classify an insertion/deletion as "large" (default: 100)')
 argparser.add_argument('--query',required=False,default=None,help='Path to query FASTA file. When provided, enables GC content analysis of detected insertions')
 argparser.add_argument('--threads',required=False,default=1,type=int,help='Number of parallel processes for per-contig analysis (default: 1)')
+argparser.add_argument('--emit_ins_regions',required=False,default=False,action='store_true',help='Write <basename>.ins_regions.tsv listing large insertions whose inserted sequence was not identified. Used by the two-pass "screen" workflow to target a sensitive re-alignment (default: off)')
 
 ##/
 ## parse input
@@ -76,6 +77,7 @@ min_ins_del_size = args.min_ins_del_size
 
 fasta_query_file = args.query
 num_threads = args.threads
+emit_ins_regions = args.emit_ins_regions
 ##/
 ## Validate
 # database file
@@ -833,6 +835,10 @@ for ctg,assignment_data in ctgs_organisms_assignments_data.items():
                 best_insertion_candidate_ident = None
                 for ci in range(right_bound):
                     cand_qstart, cand_qend, diamond_idx2 = coord_index[ci]
+                    # skip the host alignment we are calling the insertion within: it spans the
+                    # gap with reference gaps, so it would be a spurious 0%-identity "self" match
+                    if diamond_idx2 == diamond_idx: continue
+                    #/
                     # skip if candidate ends before insertion starts (no overlap)
                     if cand_qend < ins_start: continue
                     #/
@@ -860,6 +866,9 @@ for ctg,assignment_data in ctgs_organisms_assignments_data.items():
                             diamond_entry2_ins_numBP_match += 3
                     #/
                     diamond_entry2_ins_ident = diamond_entry2_ins_numBP_match / ins_len
+                    # a candidate with no matching bases in the insertion window is not an
+                    # identification (guards against spurious 0%-identity calls)
+                    if diamond_entry2_ins_numBP_match == 0: continue
                     # check if this diamond_entry2 was better than a previous candidate
                     if best_insertion_candidate_ident == None or diamond_entry2_ins_ident > best_insertion_candidate_ident:
                         best_insertion_candidate = diamond_entry2
@@ -1153,6 +1162,16 @@ with open(output_path+'/'+output_basename+'.calls_overview.tsv','w') as nf:
     writeArr.append('Large insertions (identified sequence):\t'+str(len(INFO_large_ins_called_identified)))
     
     nf.write('\n'.join(map(str,writeArr))+'\n')
+##/
+
+## Write unidentified large-insertion regions (ROIs for the two-pass "screen" workflow)
+if emit_ins_regions:
+    with open(output_path+'/'+output_basename+'.ins_regions.tsv','w') as nf_regions:
+        nf_regions.write('\t'.join(['contig','start','end'])+'\n')
+        for ctg,assignment_data in ctgs_organisms_assignments_data.items():
+            for INS in assignment_data.get('INS_large',[]):
+                qcoords = INS['qcoords']
+                nf_regions.write('\t'.join(map(str,[ctg,qcoords[0],qcoords[-1]]))+'\n')
 ##/
 
 ## Write something like.... Write output per contig per row:    winner organism, winner family, genus, lineage, number of uniqRanges, number of basepairs in uniq numBP, number of basepairs under swissprot hits (diamond idxs), number of swissprots hit (diamond idxs)

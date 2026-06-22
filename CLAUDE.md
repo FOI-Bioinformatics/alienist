@@ -25,13 +25,18 @@ propol build     # Build DIAMOND database from UniProt FASTA
 propol metadata  # Build SQLite metadata database from UniProt .dat
 propol align     # Run DIAMOND blastx alignment
 propol parse     # Classify organisms and detect foreign sequences
+propol screen    # Two-pass workflow: fast align over the whole assembly, then a
+                 # sensitive re-alignment restricted to unidentified insertion
+                 # regions (much faster against large databases like TrEMBL)
 ```
 
 ## Architecture
 
 **Subprocess-based pipeline**: The main entry point (`propol/propol.py`) dispatches to submodules by running them as modules (`python -m propol.<submodule>`) via `subprocess.run()`, checking return codes so failures propagate. Each submodule exposes a `main()` and runs standalone.
 
-**Pipeline flow**: `build` -> `metadata` (optional) -> `align` -> `parse`
+**Pipeline flow**: `build` -> `metadata` (optional) -> `align` -> `parse`, or
+`build` -> `metadata` -> `screen` (which orchestrates a tiered two-pass `align`
++ `parse` internally for speed against large databases).
 
 **Key modules**:
 - `parse.py` (~1300 lines) - Core analysis engine. Performs iterative organism assignment, overlap computation, insertion/deletion detection, and conflict analysis. This is where most logic lives.

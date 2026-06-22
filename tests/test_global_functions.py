@@ -101,3 +101,44 @@ def test_gap_caller_two_separate_gaps():
     seq2 = 'AXBYC'
     ranges = gf.get_seq2_content_ranges_in_seq1_gaps(seq1, seq2)
     assert len(ranges) == 2
+
+
+# ---- extract_regions / remap_blast_coordinates (two-pass primitives) -------
+
+def test_extract_regions_basic():
+    sequences = {'ctg1': 'ABCDEFGHIJ'}
+    records, origin = gf.extract_regions(sequences, [('ctg1', 3, 5)])
+    assert records == [('region0', 'CDE')]          # 1-based inclusive 3..5
+    assert origin['region0'] == {'contig': 'ctg1', 'offset': 2}
+
+
+def test_extract_regions_padding_clamps_to_bounds():
+    sequences = {'ctg1': 'ABCDEFGHIJ'}
+    records, origin = gf.extract_regions(sequences, [('ctg1', 3, 5)], padding=100)
+    # padding cannot run past the sequence ends
+    assert records == [('region0', 'ABCDEFGHIJ')]
+    assert origin['region0']['offset'] == 0
+
+
+def test_extract_regions_skips_missing_contig():
+    records, origin = gf.extract_regions({'ctg1': 'ACGT'}, [('ctgX', 1, 2)])
+    assert records == []
+    assert origin == {}
+
+
+def test_remap_blast_coordinates_shifts_to_original_contig():
+    sequences = {'ctg1': 'ABCDEFGHIJ'}
+    _, origin = gf.extract_regions(sequences, [('ctg1', 3, 5)])
+    # a hit at positions 1..3 of the extracted region maps back to 3..5 of ctg1
+    row = ['region0', 'PROT', '99', '1', '0', '0', '1', '3', '1', '1', '1e-9', '50', '+', 'X', 'Y']
+    out = gf.remap_blast_coordinates([row], origin)
+    assert len(out) == 1
+    assert out[0][0] == 'ctg1'
+    assert out[0][6] == '3' and out[0][7] == '5'
+    # non-coordinate fields are untouched
+    assert out[0][1] == 'PROT' and out[0][13] == 'X'
+
+
+def test_remap_drops_unknown_region_headers():
+    out = gf.remap_blast_coordinates([['unknown', 'P', '9', '1', '0', '0', '1', '2']], {})
+    assert out == []

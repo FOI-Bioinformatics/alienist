@@ -30,5 +30,33 @@ jobs:
         run: python -m py_compile propol/*.py
 
       - name: Run test suite
-        # The suite uses synthetic fixtures and does not require DIAMOND.
+        # Unit/CLI/parse-fixture tests use synthetic fixtures and do not require
+        # DIAMOND; the diamond-gated two-pass tests are skipped in this job.
+        run: python -m pytest -q
+
+  integration:
+    # Exercises the two-pass `screen` workflow against a real DIAMOND binary.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install DIAMOND
+        run: |
+          DIAMOND_VERSION=v2.1.9
+          wget -q https://github.com/bbuchfink/diamond/releases/download/${DIAMOND_VERSION}/diamond-linux64.tar.gz
+          tar xzf diamond-linux64.tar.gz
+          sudo mv diamond /usr/local/bin/
+          diamond version
+
+      - name: Install package and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[test]"
+
+      - name: Run full test suite (including two-pass integration)
         run: python -m pytest -q
