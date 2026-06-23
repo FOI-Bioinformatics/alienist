@@ -131,7 +131,8 @@ def _apply_theme(fig, height):
         height=height, margin=dict(l=12, r=18, t=18, b=42),
         legend=dict(orientation='h', yanchor='bottom', y=1.02, xanchor='right', x=1,
                     font=dict(size=11)),
-        hoverlabel=dict(bgcolor='white', bordercolor=_GRID, font=dict(family=_FONT, size=12)))
+        hoverlabel=dict(bgcolor=_INK, bordercolor=_INK,
+                        font=dict(family=_FONT, size=12, color='white')))
     fig.update_xaxes(gridcolor=_GRID, zeroline=False, linecolor=_GRID, ticks='outside',
                      tickcolor=_GRID, tickfont=dict(color=_MUTED))
     fig.update_yaxes(gridcolor=_GRID, zeroline=False, linecolor=_GRID, ticks='outside',
