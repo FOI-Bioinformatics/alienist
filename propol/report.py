@@ -86,8 +86,14 @@ def insertion_start(coord_str):
 
 def _palette(keys):
     """Deterministic key -> colour mapping from a fixed qualitative palette.
-    Sorting the keys makes the assignment stable across runs (reproducible)."""
-    return {key: _PALETTE[i % len(_PALETTE)] for i, key in enumerate(sorted(set(keys)))}
+    Colours are assigned in order of first appearance, so a caller passing keys
+    in prominence order (e.g. most assigned bp first) gives the most prominent
+    category the lead accent colour. Stable for a given input order."""
+    mapping = {}
+    for key in keys:
+        if key not in mapping:
+            mapping[key] = _PALETTE[len(mapping) % len(_PALETTE)]
+    return mapping
 
 
 def _fmt_bp(value):
@@ -117,13 +123,12 @@ def dominant_organism(query_rows):
 
 # ---- figure builders (require plotly) -------------------------------------
 
-def _apply_theme(fig, title, height):
-    """Apply the shared visual theme to a plotly figure."""
+def _apply_theme(fig, height):
+    """Apply the shared visual theme to a plotly figure (title is rendered in HTML)."""
     fig.update_layout(
-        title=dict(text=title, font=dict(size=15, color=_INK, family=_FONT), x=0, xref='paper'),
         font=dict(family=_FONT, size=12, color=_INK),
         paper_bgcolor='white', plot_bgcolor='white',
-        height=height, margin=dict(l=12, r=18, t=46, b=42),
+        height=height, margin=dict(l=12, r=18, t=18, b=42),
         legend=dict(orientation='h', yanchor='bottom', y=1.02, xanchor='right', x=1,
                     font=dict(size=11)),
         hoverlabel=dict(bgcolor='white', bordercolor=_GRID, font=dict(family=_FONT, size=12)))
@@ -146,7 +151,7 @@ def _composition_figure(go, query_rows):
                     line=dict(width=0)),
         customdata=[[fam, _fmt_bp(bp)] for fam, bp in zip(families, bps)],
         hovertemplate='<b>%{y}</b><br>family: %{customdata[0]}<br>%{customdata[1]} bp<extra></extra>'))
-    _apply_theme(fig, 'Organism composition (assigned bp)', max(280, 32 * len(names) + 110))
+    _apply_theme(fig, max(220, 34 * len(names) + 80))
     fig.update_layout(yaxis=dict(autorange='reversed'), bargap=0.35, showlegend=False)
     fig.update_xaxes(title_text='assigned base pairs')
     return fig
@@ -173,7 +178,7 @@ def _confidence_figure(go, ins_rows):
             text=[f"{r.get('ins_name')} in {r.get('ins_site')} ({r.get('ins_loci_name')})" for r in rows],
             customdata=[[r.get('gc_deviation', ''), r.get('foreign_insertion', '')] for r in rows],
             hovertemplate='<b>%{text}</b><br>tax dist: %{x}<br>confidence: %{y}<br>GC dev: %{customdata[0]}<br>foreign: %{customdata[1]}<extra></extra>'))
-    _apply_theme(fig, 'Insertion confidence vs taxonomic distance', 430)
+    _apply_theme(fig, 410)
     fig.update_xaxes(title_text='taxonomic distance (host vs insertion)', range=[-0.02, 1.02])
     fig.update_yaxes(title_text='confidence', range=[-0.02, 1.02])
     return fig
@@ -192,8 +197,7 @@ def _location_figure(go, ins_rows):
             marker=dict(size=14, symbol='diamond', color=_CALL_COLORS[call], line=dict(width=1.5, color='white')),
             text=[r.get('ins_name', '') for r in rows],
             hovertemplate='<b>%{text}</b><br>contig: %{y}<br>position: %{x}<extra></extra>'))
-    _apply_theme(fig, 'Insertion locations along contigs',
-                 max(260, 30 * len({r.get('ins_loci_name') for r in ins_rows}) + 110))
+    _apply_theme(fig, max(220, 32 * len({r.get('ins_loci_name') for r in ins_rows}) + 80))
     fig.update_xaxes(title_text='contig position (bp)')
     fig.update_yaxes(title_text='contig')
     return fig
@@ -343,7 +347,7 @@ body{{font-family:{_FONT};margin:0;background:var(--bg);color:var(--ink);
 .mono{{font-family:{_MONO};font-size:.92em}}
 .wrap{{max-width:1100px;margin:0 auto;padding:0 24px 56px}}
 .band{{background:linear-gradient(120deg,var(--accent-dark),var(--accent));color:#fff}}
-.band-inner{{max-width:1100px;margin:0 auto;padding:22px 24px}}
+.band-inner{{max-width:1100px;margin:0 auto;padding:22px 24px 50px}}
 .brand{{display:flex;align-items:center;gap:10px}}
 .logo{{display:inline-grid;place-items:center;width:30px;height:30px;border-radius:8px;
   background:rgba(255,255,255,.16);font-weight:800;font-size:18px}}
@@ -352,7 +356,7 @@ body{{font-family:{_FONT};margin:0;background:var(--bg);color:var(--ink);
   font-size:14px;color:rgba(255,255,255,.92)}}
 .band-sub{{margin-top:7px;font-size:13px;color:rgba(255,255,255,.82)}}
 .band-sub .ver{{font-family:{_MONO};opacity:.85}}
-.hero{{display:grid;grid-template-columns:1fr auto;gap:16px;margin-top:-26px}}
+.hero{{display:grid;grid-template-columns:1fr auto;gap:16px;margin-top:-30px}}
 .hero-primary,.hero-foreign{{background:var(--surface);border:1px solid var(--border);
   border-radius:14px;padding:20px 22px;box-shadow:0 6px 24px rgba(15,23,42,.06)}}
 .hero-primary{{position:relative}}
@@ -377,7 +381,9 @@ h2{{font-size:16px;margin:30px 0 10px;color:var(--ink);letter-spacing:.2px}}
 .card .num{{font-size:25px;font-weight:700}}
 .card .lbl{{color:var(--muted);font-size:12px;margin-top:3px}}
 .panel{{background:var(--surface);border:1px solid var(--border);border-radius:12px;
-  padding:8px 10px;margin-top:12px;box-shadow:0 1px 2px rgba(15,23,42,.04)}}
+  padding:16px 16px 8px;margin-top:14px;box-shadow:0 1px 2px rgba(15,23,42,.04);overflow:hidden}}
+.cap{{font-size:15px;font-weight:600;color:var(--ink);letter-spacing:.2px}}
+.cap-sub{{font-size:12px;color:var(--muted);margin:2px 0 4px}}
 .legend-wrap{{display:flex;justify-content:flex-end;margin-bottom:8px}}
 .legend{{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px}}
 .tablewrap{{overflow-x:auto;border:1px solid var(--border);border-radius:12px;background:var(--surface)}}
@@ -417,20 +423,28 @@ def build_report(input_dir, basename, output_path, offline=False):
 
     num_foreign = sum(1 for r in ins_rows if r.get('foreign_insertion') == 'True')
 
-    # figures: the first emitted one bundles plotly.js (inline if offline, else CDN)
+    # figures: the first emitted one bundles plotly.js (inline if offline, else CDN).
+    # Titles are rendered as HTML captions (consistent typography, no clipping on narrow screens).
     config = {'displayModeBar': False, 'responsive': True}
-    figures = []
+    charts = []
     if query_rows:
-        figures.append(_composition_figure(go, query_rows))
+        charts.append(('Organism composition',
+                       'Assigned base pairs per organism (top 20).',
+                       _composition_figure(go, query_rows)))
     if ins_rows:
-        figures.append(_confidence_figure(go, ins_rows))
-        figures.append(_location_figure(go, ins_rows))
+        charts.append(('Insertion confidence vs taxonomic distance',
+                       'Each identified insertion; shaded bands mark the high (≥0.66) and medium (≥0.40) calls.',
+                       _confidence_figure(go, ins_rows)))
+        charts.append(('Insertion locations along contigs',
+                       'Position of each identified insertion on its contig.',
+                       _location_figure(go, ins_rows)))
 
     panels = ''
-    for i, fig in enumerate(figures):
+    for i, (caption, desc, fig) in enumerate(charts):
         include = (True if offline else 'cdn') if i == 0 else False
-        panels += '<div class="panel">' + fig.to_html(
-            full_html=False, include_plotlyjs=include, config=config) + '</div>'
+        fig_html = fig.to_html(full_html=False, include_plotlyjs=include, config=config)
+        panels += (f'<div class="panel"><div class="cap">{_esc(caption)}</div>'
+                   f'<div class="cap-sub">{_esc(desc)}</div>{fig_html}</div>')
 
     page = f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">

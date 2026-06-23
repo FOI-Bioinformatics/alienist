@@ -19,13 +19,15 @@ def test_insertion_start_parses_coordinate():
     assert report.insertion_start('bad') == 0
 
 
-def test_palette_is_deterministic():
-    keys = ['Bacillaceae', 'Enterobacteriaceae', 'Bacillaceae']
-    p1 = report._palette(keys)
-    p2 = report._palette(list(reversed(keys)))
-    assert p1 == p2  # order-independent, reproducible
-    assert all(v.startswith('#') for v in p1.values())
-    assert len(set(p1.values())) == 2  # two distinct families -> two colours
+def test_palette_assigns_lead_colour_by_appearance_and_is_stable():
+    keys = ['Francisellaceae', 'Bacillaceae', 'Francisellaceae']
+    p = report._palette(keys)
+    # first-appearing key gets the lead (brand) colour; distinct keys distinct colours
+    assert p['Francisellaceae'] == report._PALETTE[0]
+    assert p['Bacillaceae'] == report._PALETTE[1]
+    assert len(set(p.values())) == 2
+    # same input order -> same mapping (reproducible across runs)
+    assert report._palette(keys) == p
 
 
 def test_fmt_helpers():
