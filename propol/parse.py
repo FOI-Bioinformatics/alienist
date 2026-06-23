@@ -847,12 +847,17 @@ for ctg,assignment_data in ctgs_organisms_assignments_data.items():
             coord_index = ctg_coord_index.get(ctg_qname, [])
             coord_starts = ctg_coord_starts.get(ctg_qname, [])
             for ins_range_enum,ins_range in enumerate(large_inses):
-                ins_start = ins_range[1]['seq1_start']
-                ins_end = ins_range[1]['seq1_end']
-                ins_len = ins_range[-1] - ins_range[0]
+                # Spatial filter uses the insertion's QUERY span (ins_range[0]..ins_range[-1]).
+                # Do NOT use the reference-side seq1_start/seq1_end: for an insertion the
+                # reference does not advance through the gap, so they collapse to the insertion
+                # START point, which wrongly excludes a donor protein that begins inside the
+                # insertion (e.g. an inserted gene aligning from just past the gap start).
+                ins_qstart = ins_range[0]
+                ins_qend = ins_range[-1]
+                ins_len = ins_qend - ins_qstart
                 if ins_len == 0: continue
-                # find candidates using bisect: any hit whose qstart <= ins_end could overlap
-                right_bound = bisect_right(coord_starts, ins_end)
+                # find candidates using bisect: any hit whose qstart <= insertion end could overlap
+                right_bound = bisect_right(coord_starts, ins_qend)
                 # find candidates for insertion
                 best_insertion_candidate = None
                 best_insertion_candidate_ident = None
@@ -863,7 +868,7 @@ for ctg,assignment_data in ctgs_organisms_assignments_data.items():
                     if diamond_idx2 == diamond_idx: continue
                     #/
                     # skip if candidate ends before insertion starts (no overlap)
-                    if cand_qend < ins_start: continue
+                    if cand_qend < ins_qstart: continue
                     #/
                     diamond_entry2 = diamond_idx_hits[diamond_idx2]
                     # skip the diamond_entry2 if the inserted size deviates too much from the protein size
@@ -872,7 +877,7 @@ for ctg,assignment_data in ctgs_organisms_assignments_data.items():
                     if diamond_entry2_rlen < ins_len*ins_protein_completeness_threshold_frac: continue
                     #/
                     # compute overlap
-                    ins_candidate_numBP_ovlp = global_functions.getRangeOvlp([ins_start,ins_end],diamond_entry2['qcoords'])
+                    ins_candidate_numBP_ovlp = global_functions.getRangeOvlp([ins_qstart,ins_qend],diamond_entry2['qcoords'])
                     if ins_candidate_numBP_ovlp < 0: continue
                     #/
                     # compute identity within insertion range using coordinate arithmetic
@@ -888,14 +893,17 @@ for ctg,assignment_data in ctgs_organisms_assignments_data.items():
                         if rnucl != '-' and rnucl == qnucl:
                             diamond_entry2_ins_numBP_match += 3
                     #/
-                    diamond_entry2_ins_ident = diamond_entry2_ins_numBP_match / ins_len
+                    # identity within the insertion window, as a percentage
+                    diamond_entry2_ins_ident = (diamond_entry2_ins_numBP_match / ins_len) * 100
                     # a candidate with no matching bases in the insertion window is not an
                     # identification (guards against spurious 0%-identity calls)
                     if diamond_entry2_ins_numBP_match == 0: continue
-                    # check if this diamond_entry2 was better than a previous candidate
+                    # keep the candidate with the highest within-window identity. (Both sides are
+                    # percentages: a prior version compared a fraction against a percentage, so the
+                    # first candidate always won and the true donor could be missed.)
                     if best_insertion_candidate_ident == None or diamond_entry2_ins_ident > best_insertion_candidate_ident:
                         best_insertion_candidate = diamond_entry2
-                        best_insertion_candidate_ident = diamond_entry2_ins_ident*100
+                        best_insertion_candidate_ident = diamond_entry2_ins_ident
                     #/
                 #/
                 # save to outer

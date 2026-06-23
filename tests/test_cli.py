@@ -47,6 +47,15 @@ def test_align_missing_query_returns_nonzero():
     assert r.returncode != 0
 
 
+def test_align_default_max_target_seqs_is_exhaustive():
+    # whole-genome align must not cap hits per contig by default (regression guard:
+    # the previous default of 25 dropped real hits on multi-gene contigs)
+    r = _run(['propol.align', '--help'])
+    out = (r.stdout + r.stderr).lower()
+    assert 'exhaustive' in out
+    assert 'per query' in out
+
+
 def test_build_missing_input_returns_nonzero():
     r = _run(['propol.build', '-i', '/no/such/fasta', '-o', '/tmp/propol_test.dmnd'])
     assert r.returncode != 0

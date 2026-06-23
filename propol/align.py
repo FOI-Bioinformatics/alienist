@@ -27,7 +27,7 @@ def main(argv=None):
     argparser.add_argument('-t','--threads',required=False,default=None,type=int,help='Threads to pass to Diamond aligner (default: all available cores)')
     argparser.add_argument('--sensitivity',required=False,default='sensitive',choices=('fast','default','mid-sensitive','sensitive','more-sensitive','very-sensitive','ultra-sensitive'),help='DIAMOND sensitivity mode (default: "sensitive"). Lower sensitivity is much faster against large databases')
     argparser.add_argument('--evalue',required=False,default=1e-5,type=float,help='E-value threshold for DIAMOND (default: 1e-5)')
-    argparser.add_argument('--max_target_seqs',required=False,default=25,type=int,help='Maximum number of target sequences per query to report. Set to 0 for exhaustive search (default: 25)')
+    argparser.add_argument('--max_target_seqs',required=False,default=0,type=int,help='Maximum target sequences reported PER QUERY SEQUENCE (per contig, not per gene). A whole-contig query has many genes, so a low value drops real hits; the default is 0 (exhaustive) for complete whole-genome results. For speed against large databases use the "screen" two-pass workflow or set a high value explicitly (default: 0 = exhaustive)')
     # Performance / resource knobs (most relevant for large databases such as full TrEMBL)
     argparser.add_argument('--block_size',required=False,default=None,type=float,help='DIAMOND block size (-b), GB of query processed per block. Larger is faster but uses more RAM (default: DIAMOND default)')
     argparser.add_argument('--index_chunks',required=False,default=None,type=int,help='DIAMOND index chunks (-c). Fewer chunks (e.g. 1) is faster but uses more RAM (default: DIAMOND default)')

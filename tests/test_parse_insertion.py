@@ -212,6 +212,61 @@ def test_calls_tsv_reports_unidentified_insertion(tmp_path):
     assert int(r['length']) >= 100
 
 
+def _write_donor_selection_fixture(tmp_path):
+    """An insertion with two candidate donors:
+      - DECOYP: spans the insertion, ordered first (lower qstart), but only a couple of
+        bases match inside the insertion window (low within-window identity);
+      - DONORP: the true donor, starts *inside* the insertion and matches it ~fully.
+    This catches two bugs: (1) the candidate filter used the reference-side point and
+    excluded a donor starting inside the insertion; (2) the best-candidate comparison
+    mixed a fraction with a percentage, so the first candidate always won."""
+    rows = [
+        # host with a large gap -> insertion at query 121..240
+        _blast_row(['ctg1', 'HOSTP', 70.0, 120, 0, 1, 1, 360, 1, 80,
+                    1e-50, 200.0, '+', HOST_QSEQ, HOST_RSEQ]),
+        # decoy: spans the insertion (qstart 100 < 121), only 2 AA match in the window
+        _blast_row(['ctg1', 'DECOYP', 30.0, 67, 65, 0, 100, 300, 1, 67,
+                    1e-10, 80.0, '+', 'A' * 67, 'C' * 7 + 'AA' + 'C' * 58]),
+        # true donor: starts inside the insertion (qstart 124 > 121), matches fully
+        _blast_row(['ctg1', 'DONORP', 100.0, 39, 0, 0, 124, 240, 1, 39,
+                    1e-30, 140.0, '+', 'F' * 39, 'F' * 39]),
+    ]
+    blast = tmp_path / 'donor.blast'
+    blast.write_text('\n'.join(rows) + '\n')
+
+    fra = 'Bacteria;Proteobacteria;Gammaproteobacteria;Thiotrichales;Francisellaceae;Francisella'
+    bac = 'Bacteria;Firmicutes;Bacilli;Bacillales;Bacillaceae;Bacillus'
+    eco = 'Bacteria;Proteobacteria;Gammaproteobacteria;Enterobacterales;Enterobacteriaceae;Escherichia'
+    meta = tmp_path / 'metadata.tsv'
+    meta.write_text('\n'.join([
+        'id\ttaxonomy_id\torganism\torganism_classification\tsequence_length',
+        f'HOSTP\t665\tFrancisella tularensis subsp. novicida\t{fra}\t80',
+        f'DECOYP\t1428\tBacillus thuringiensis\t{bac}\t67',
+        f'DONORP\t562\tEscherichia coli K12\t{eco}\t39',
+    ]) + '\n')
+    return blast, meta
+
+
+def test_insertion_donor_is_highest_identity(tmp_path):
+    # the real donor (high within-window identity), not the spanning decoy, must be chosen
+    blast, meta = _write_donor_selection_fixture(tmp_path)
+    outdir = tmp_path / 'out'
+    subprocess.run(
+        [sys.executable, '-m', 'propol.parse',
+         '-i', str(blast), '-s', str(meta), '-o', str(outdir),
+         '-b', 'donor', '--metadata_format', 'tsv'],
+        capture_output=True, text=True, check=True)
+
+    lines = (outdir / 'donor.ins.tsv').read_text().strip().splitlines()
+    header = lines[0].split('\t')
+    rows = [dict(zip(header, ln.split('\t'))) for ln in lines[1:]]
+    assert rows, 'no insertion identified'
+    row = rows[0]
+    assert row['ins_name'] == 'DONORP', f'wrong donor selected: {row["ins_name"]}'
+    assert row['ins_organism'].startswith('Escherichia')
+    assert float(row['identity_global']) > 50  # the true donor, not the ~5% decoy
+
+
 def _write_conflict_fixture(tmp_path):
     """A chimeric contig: Francisella host genes in one region, a recombined Bacillus
     block in a disjoint region. parse should assign two winner families to the same
