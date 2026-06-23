@@ -210,3 +210,54 @@ def test_calls_tsv_reports_unidentified_insertion(tmp_path):
     assert r['coord_system'] == 'query'
     assert r['within_protein'] == 'HOSTP'
     assert int(r['length']) >= 100
+
+
+def _write_conflict_fixture(tmp_path):
+    """A chimeric contig: Francisella host genes in one region, a recombined Bacillus
+    block in a disjoint region. parse should assign two winner families to the same
+    contig -> an organism conflict (the large-recombination case, e.g. Cry-in-Francisella)."""
+    M = 'M' * 100  # clean, gapless alignment (no insertions; we only want a family conflict)
+    rows = [
+        # Francisella host genes, contig region 1..600
+        _blast_row(['ctg_chimera', 'SECA_FRATN', 99.0, 100, 0, 0, 1, 300, 1, 100, 1e-50, 200.0, '+', M, M]),
+        _blast_row(['ctg_chimera', 'DNAA_FRATN', 99.0, 100, 0, 0, 301, 600, 1, 100, 1e-50, 200.0, '+', M, M]),
+        # Bacillus recombined block, disjoint region 700..1300
+        _blast_row(['ctg_chimera', 'CRYA_BACTU', 97.0, 100, 0, 0, 700, 1000, 1, 100, 1e-45, 190.0, '+', M, M]),
+        _blast_row(['ctg_chimera', 'CRYB_BACTU', 97.0, 100, 0, 0, 1001, 1300, 1, 100, 1e-45, 190.0, '+', M, M]),
+    ]
+    blast = tmp_path / 'conflict.blast'
+    blast.write_text('\n'.join(rows) + '\n')
+
+    fra = 'Bacteria;Proteobacteria;Gammaproteobacteria;Thiotrichales;Francisellaceae;Francisella'
+    bac = 'Bacteria;Firmicutes;Bacilli;Bacillales;Bacillaceae;Bacillus'
+    meta = tmp_path / 'metadata.tsv'
+    meta.write_text('\n'.join([
+        'id\ttaxonomy_id\torganism\torganism_classification\tsequence_length',
+        f'SECA_FRATN\t665\tFrancisella tularensis subsp. novicida\t{fra}\t100',
+        f'DNAA_FRATN\t665\tFrancisella tularensis subsp. novicida\t{fra}\t100',
+        f'CRYA_BACTU\t1428\tBacillus thuringiensis\t{bac}\t100',
+        f'CRYB_BACTU\t1428\tBacillus thuringiensis\t{bac}\t100',
+    ]) + '\n')
+    return blast, meta
+
+
+def test_organism_conflict_is_reported(tmp_path):
+    import json
+    blast, meta = _write_conflict_fixture(tmp_path)
+    outdir = tmp_path / 'out'
+    subprocess.run(
+        [sys.executable, '-m', 'propol.parse',
+         '-i', str(blast), '-s', str(meta), '-o', str(outdir),
+         '-b', 'chimera', '--metadata_format', 'tsv'],
+        capture_output=True, text=True, check=True)
+
+    # the contig with two families is written to .query_conflicts.tsv
+    lines = (outdir / 'chimera.query_conflicts.tsv').read_text().strip().splitlines()
+    assert len(lines) > 1, 'expected a conflict row'
+    conflict_row = next(ln for ln in lines[1:] if ln.startswith('ctg_chimera'))
+    assert 'Francisellaceae' in conflict_row and 'Bacillaceae' in conflict_row
+
+    # the count is reflected in the summary and provenance
+    info = json.loads((outdir / 'chimera.run_info.json').read_text())
+    assert info['counts']['conflict_contigs'] >= 1
+    assert 'Organism conflicts:      1' in (outdir / 'chimera.summary.txt').read_text()
