@@ -204,6 +204,41 @@ def _location_figure(go, ins_rows):
     return fig
 
 
+def _composition_track_figure(go, comp_rows):
+    """Composition anomaly score along contig position; anomalous windows marked.
+
+    The score is the larger of the |GC z| and |tetranucleotide z| per window.
+    Background windows are drawn faint; anomalous ones are highlighted (red when
+    they coincide with a protein-detected foreign insertion, amber otherwise)."""
+    def _mid(r):
+        return (float(r['start']) + float(r['end'])) / 2.0
+    contigs = sorted({r['contig'] for r in comp_rows})
+    fig = go.Figure()
+    # faint background line per contig
+    for ctg in contigs:
+        rows = sorted((r for r in comp_rows if r['contig'] == ctg), key=_mid)
+        fig.add_trace(go.Scatter(
+            x=[_mid(r) for r in rows], y=[float(r['score']) for r in rows],
+            mode='lines', name=ctg, line=dict(color=_GRID, width=1.5),
+            showlegend=False, hoverinfo='skip'))
+    # anomalous windows on top, coloured by tier
+    for tier, color, label in (('strong', _CALL_COLORS['high'], 'anomalous + foreign hit'),
+                               ('candidate', _CALL_COLORS['medium'], 'anomalous (no protein signal)')):
+        rows = [r for r in comp_rows if r.get('tier') == tier]
+        if not rows:
+            continue
+        fig.add_trace(go.Scatter(
+            x=[_mid(r) for r in rows], y=[float(r['score']) for r in rows],
+            mode='markers', name=label,
+            marker=dict(size=11, color=color, line=dict(width=1.5, color='white'), opacity=0.92),
+            text=[f"{r['contig']}:{r['start']}-{r['end']}" for r in rows],
+            hovertemplate='<b>%{text}</b><br>score: %{y:.2f}<extra></extra>'))
+    _apply_theme(fig, 360)
+    fig.update_xaxes(title_text='contig position (bp)')
+    fig.update_yaxes(title_text='anomaly score (max |z|)')
+    return fig
+
+
 # ---- HTML assembly --------------------------------------------------------
 
 def _esc(value):
@@ -421,6 +456,9 @@ def build_report(input_dir, basename, output_path, offline=False):
     ins_rows = read_tsv(os.path.join(input_dir, basename + '.ins.tsv'))
     conflict_rows = read_tsv(os.path.join(input_dir, basename + '.query_conflicts.tsv'))
     run_info = read_json(os.path.join(input_dir, basename + '.run_info.json'))
+    # optional: composition anomaly scan (only present when parse was run with --composition_scan)
+    comp_path = os.path.join(input_dir, basename + '.composition.tsv')
+    comp_rows = read_tsv(comp_path) if os.path.exists(comp_path) else []
 
     num_foreign = sum(1 for r in ins_rows if r.get('foreign_insertion') == 'True')
 
@@ -439,6 +477,11 @@ def build_report(input_dir, basename, output_path, offline=False):
         charts.append(('Insertion locations along contigs',
                        'Position of each identified insertion on its contig.',
                        _location_figure(go, ins_rows)))
+    if any(r.get('anomalous') == 'True' for r in comp_rows):
+        charts.append(('Compositional anomaly scan',
+                       'Sliding-window GC/tetranucleotide anomaly score along each contig; '
+                       'highlighted windows deviate from the contig background, independent of protein hits.',
+                       _composition_track_figure(go, comp_rows)))
 
     panels = ''
     for i, (caption, desc, fig) in enumerate(charts):
