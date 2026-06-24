@@ -117,5 +117,10 @@ Note: DIAMOND-gated insertion *construction* is unreliable (its per-column ident
 through a synthetic insert gap varies and can drop below the assignment threshold),
 which is why insertion-detection cases hand-build the alignment.
 
-Full authentic validation still uses `example_data/query.fasta`, which requires a
-built UniProt DIAMOND database (manual; see the audit/roadmap doc).
+- `tests/test_realdata.py` (opt-in) - authentic end-to-end validation of the real
+  `example_data/query.fasta` against a real Swiss-Prot DIAMOND DB + SQLite metadata;
+  asserts the documented ground truth (Francisella; the AMPC E. coli insertion on
+  contig ...018; the Bacillus Cry recombination conflict on contig ...019). Skipped
+  unless `PROPOL_REALDATA=1` and `swissprot.dmnd`/`swissprot.sql` are present in
+  `PROPOL_SWISSPROT_DIR` (default `~/Desktop/UniProt`). Caches the exhaustive
+  alignment as `example_query.blast` so reruns only re-parse.
