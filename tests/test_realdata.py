@@ -51,14 +51,22 @@ def parsed(tmp_path_factory):
                            cwd=REPO_ROOT, capture_output=True, text=True)
         assert r.returncode == 0, f'align failed:\n{r.stderr}'
     out = str(tmp_path_factory.mktemp('realdata'))
-    r = subprocess.run([sys.executable, '-m', 'propol.parse', '-i', BLAST_CACHE, '-s', SQL,
-                        '-o', out, '-b', 'query', '--query', QUERY, '--threads', '4'],
-                       cwd=REPO_ROOT, capture_output=True, text=True)
+    cmd = [sys.executable, '-m', 'propol.parse', '-i', BLAST_CACHE, '-s', SQL,
+           '-o', out, '-b', 'query', '--query', QUERY, '--threads', '4',
+           '--composition_scan']
+    # optional rank-aware run when an NCBI taxdump is provided
+    taxdump = os.environ.get('PROPOL_TAXDUMP')
+    if taxdump and os.path.isdir(taxdump):
+        cmd += ['--taxdump', taxdump]
+    r = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True)
     assert r.returncode == 0, f'parse failed:\n{r.stderr}'
     return {
         'ins': _read_tsv(os.path.join(out, 'query.ins.tsv')),
+        'query': _read_tsv(os.path.join(out, 'query.query.tsv')),
         'conflicts': _read_tsv(os.path.join(out, 'query.query_conflicts.tsv')),
+        'composition': _read_tsv(os.path.join(out, 'query.composition.tsv')),
         'summary': open(os.path.join(out, 'query.summary.txt')).read(),
+        'taxdump': bool(taxdump and os.path.isdir(taxdump)),
     }
 
 
@@ -83,3 +91,31 @@ def test_bacillus_recombination_conflict(parsed):
     assert rows, 'expected an organism conflict on contig ...019 (Cry recombination)'
     blob = rows[0]['families_numBPs_uniq'] + rows[0]['genuses_numBPs_uniq']
     assert 'Francisella' in blob and 'Bacillus' in blob, blob
+
+
+def test_assignment_confidence_present_and_host_confident(parsed):
+    # the new reference-bias columns are emitted
+    assert parsed['query'], 'expected query.tsv rows'
+    assert 'assignment_confidence' in parsed['query'][0]
+    assert 'resolved_rank' in parsed['query'][0]
+    # the genuine host (Francisella, high identity) is a confident call somewhere
+    fra = [r for r in parsed['query'] if 'Francisella' in r.get('name', '')]
+    assert fra, 'expected Francisella winner rows'
+    assert any(r.get('assignment_confidence') == 'high' for r in fra)
+
+
+def test_composition_scan_emitted(parsed):
+    # the standalone scan ran and produced windows with the expected schema
+    assert parsed['composition'], 'expected a non-empty composition.tsv'
+    cols = set(parsed['composition'][0])
+    assert {'contig', 'start', 'end', 'score', 'anomalous', 'tier'} <= cols
+
+
+def test_ampc_graded_foreign_with_taxdump(parsed):
+    if not parsed['taxdump']:
+        import pytest
+        pytest.skip('set PROPOL_TAXDUMP to a directory with nodes.dmp/names.dmp')
+    ampc = [r for r in parsed['ins'] if r['ins_name'] == 'AMPC_ECOLI'][0]
+    # E. coli donor in a Francisella host: cross-family -> graded foreign
+    assert ampc['foreign_call'] == 'foreign'
+    assert ampc['divergence_rank'] in ('family', 'order', 'class', 'phylum', 'superkingdom')

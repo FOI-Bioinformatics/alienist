@@ -1379,7 +1379,7 @@ with (open(output_path+'/'+output_basename+'.query.tsv','w') as nf_ctg,
                 # otherwise "native".
                 if ins_and_target_different_family:
                     foreign_call = 'foreign'
-                elif call == 'high' and gc_dev_for_score is not None and abs(gc_dev_for_score) >= 0.08:
+                elif call in ('high', 'medium') and gc_dev_for_score is not None and abs(gc_dev_for_score) >= 0.10:
                     foreign_call = 'suspect'
                 else:
                     foreign_call = 'native'

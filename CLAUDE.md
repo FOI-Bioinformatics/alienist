@@ -85,14 +85,25 @@ specific, UniRef50 is coarser.
 ## Outputs (parse / screen)
 
 Per run, written to `<output>/<basename>.*`:
-- `.query.tsv` - per-contig organism assignments (incl. `lca`, `num_tied_candidates`)
-- `.ins.tsv` - identified foreign insertions with GC/tetranucleotide deviation and a `confidence`/`call`
+- `.query.tsv` - per-contig organism assignments (incl. `lca`, `num_tied_candidates`,
+  and `resolved_rank`/`assignment_confidence` signalling reference-bias limits)
+- `.ins.tsv` - identified foreign insertions with GC/tetranucleotide deviation, a
+  `confidence`/`call`, and a `divergence_rank`/`foreign_call` (foreign/suspect/native)
 - `.query_conflicts.tsv` - contigs assigned to more than one family/genus
 - `.calls.tsv` - INS/DEL calls (short/large) sorted by coordinate
 - `.calls_overview.tsv` - call counts
 - `.summary.txt` - human-readable run summary (dominant organisms, conflicts, ranked foreign insertions)
 - `.run_info.json` - provenance manifest (version, command, inputs, parameters, counts)
 - `.ins_regions.tsv` - only with `--emit_ins_regions` (ROIs for the two-pass `screen`)
+- `.composition.tsv` - only with `--composition_scan` (sliding-window GC/tetranucleotide
+  anomaly scan, independent of protein hits)
+
+**Optional rank-aware / composition inputs**: `parse --taxdump <dir>` (NCBI
+`nodes.dmp`/`names.dmp`) resolves family/genus by true rank and grades the foreign
+call by divergence rank (backward-compatible positional fallback when absent).
+`parse --composition_scan` adds the standalone compositional anomaly detector.
+`align --tile <bp>` is the fast whole-genome alignment mode (per-region hit cap via
+tiling + coordinate remap), an alternative to the exhaustive default.
 
 ## Testing
 

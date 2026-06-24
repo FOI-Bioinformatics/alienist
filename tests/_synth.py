@@ -200,6 +200,7 @@ class ParsedOutputs:
         self.query = _read_tsv(os.path.join(outdir, basename + '.query.tsv'))
         self.conflicts = _read_tsv(os.path.join(outdir, basename + '.query_conflicts.tsv'))
         self.calls = _read_tsv(os.path.join(outdir, basename + '.calls.tsv'))
+        self.composition = _read_tsv(os.path.join(outdir, basename + '.composition.tsv'))
         sp = os.path.join(outdir, basename + '.summary.txt')
         self.summary = open(sp).read() if os.path.exists(sp) else ''
 
@@ -275,7 +276,7 @@ class InsertionCase:
         (self.truth['foreign'] if expect_foreign else self.truth['non_foreign']).append(
             {'contig': contig, 'donor': donor_id, 'site': host_id})
 
-    def run(self, d, basename='ins'):
+    def run(self, d, basename='ins', extra_args=None):
         os.makedirs(d, exist_ok=True)
         blast = os.path.join(d, 'aln.blast')
         with open(blast, 'w') as f:
@@ -296,8 +297,25 @@ class InsertionCase:
                     seq[s - 1:e] = list(block)
                 f.write(f'>{contig}\n{"".join(seq)}\n')
         out = os.path.join(d, 'out')
-        r = subprocess.run([sys.executable, '-m', 'propol.parse', '-i', blast, '-s', meta,
-                            '-o', out, '-b', basename, '--metadata_format', 'tsv', '--query', genome],
-                           cwd=REPO_ROOT, capture_output=True, text=True)
+        cmd = [sys.executable, '-m', 'propol.parse', '-i', blast, '-s', meta,
+               '-o', out, '-b', basename, '--metadata_format', 'tsv', '--query', genome]
+        if extra_args:
+            cmd += list(extra_args)
+        r = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True)
         assert r.returncode == 0, f'parse failed:\n{r.stderr}'
         return ParsedOutputs(out, basename)
+
+
+def write_taxdump(d, nodes):
+    """Write a minimal NCBI taxdump (nodes.dmp + names.dmp) into directory d.
+
+    `nodes` is an iterable of (taxid, parent_taxid, rank, scientific_name).
+    Returns d (the taxdump directory path)."""
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, 'nodes.dmp'), 'w') as fo:
+        for taxid, parent, rank, _name in nodes:
+            fo.write(f'{taxid}\t|\t{parent}\t|\t{rank}\t|\t\t|\n')
+    with open(os.path.join(d, 'names.dmp'), 'w') as fo:
+        for taxid, _parent, _rank, name in nodes:
+            fo.write(f'{taxid}\t|\t{name}\t|\t\t|\tscientific name\t|\n')
+    return d
