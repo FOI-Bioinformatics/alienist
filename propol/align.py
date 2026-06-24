@@ -6,6 +6,13 @@ import sys
 import subprocess
 import logging
 import time
+import gzip
+import tempfile
+
+try:
+    from propol import global_functions
+except ImportError:
+    import global_functions
 
 
 software_description = '''
@@ -14,6 +21,28 @@ software_description = '''
                         '''
 
 log = logging.getLogger('propol.align')
+
+
+def _open_maybe_gzip(path):
+    return gzip.open(path, 'rt') if path.endswith('.gz') else open(path, 'r')
+
+
+def _read_fasta(path):
+    seqs = {}
+    name = None
+    buf = []
+    with _open_maybe_gzip(path) as fo:
+        for line in fo:
+            if line.startswith('>'):
+                if name is not None:
+                    seqs[name] = ''.join(buf)
+                name = line[1:].split()[0]
+                buf = []
+            else:
+                buf.append(line.strip())
+    if name is not None:
+        seqs[name] = ''.join(buf)
+    return seqs
 
 
 def main(argv=None):
@@ -27,7 +56,11 @@ def main(argv=None):
     argparser.add_argument('-t','--threads',required=False,default=None,type=int,help='Threads to pass to Diamond aligner (default: all available cores)')
     argparser.add_argument('--sensitivity',required=False,default='sensitive',choices=('fast','default','mid-sensitive','sensitive','more-sensitive','very-sensitive','ultra-sensitive'),help='DIAMOND sensitivity mode (default: "sensitive"). Lower sensitivity is much faster against large databases')
     argparser.add_argument('--evalue',required=False,default=1e-5,type=float,help='E-value threshold for DIAMOND (default: 1e-5)')
-    argparser.add_argument('--max_target_seqs',required=False,default=0,type=int,help='Maximum target sequences reported PER QUERY SEQUENCE (per contig, not per gene). A whole-contig query has many genes, so a low value drops real hits; the default is 0 (exhaustive) for complete whole-genome results. For speed against large databases use the "screen" two-pass workflow or set a high value explicitly (default: 0 = exhaustive)')
+    argparser.add_argument('--max_target_seqs',required=False,default=0,type=int,help='Maximum target sequences reported PER QUERY SEQUENCE; 0 = exhaustive. For a whole-genome contig this is per-contig (not per-gene), so a low value drops real hits -> default 0. For speed on whole genomes use --tile (per-tile coverage) or the "screen" two-pass workflow (default: 0 = exhaustive)')
+    # Fast whole-genome mode: tile long contigs so the per-query cap applies per tile (per region),
+    # giving per-gene coverage without an exhaustive search over a single huge contig.
+    argparser.add_argument('--tile',required=False,default=None,type=int,help='Tile contigs into windows of this many bp and align each tile, remapping hits back to genome coordinates. Makes whole-genome alignment fast with per-region coverage. Recommended ~50000 for bacterial genomes (default: off)')
+    argparser.add_argument('--tile_overlap',required=False,default=5000,type=int,help='Overlap (bp) between adjacent tiles, so genes/insertions near a tile boundary are fully contained in at least one tile (default: 5000)')
     # Performance / resource knobs (most relevant for large databases such as full TrEMBL)
     argparser.add_argument('--block_size',required=False,default=None,type=float,help='DIAMOND block size (-b), GB of query processed per block. Larger is faster but uses more RAM (default: DIAMOND default)')
     argparser.add_argument('--index_chunks',required=False,default=None,type=int,help='DIAMOND index chunks (-c). Fewer chunks (e.g. 1) is faster but uses more RAM (default: DIAMOND default)')
@@ -57,12 +90,41 @@ def main(argv=None):
         return 1
     ##/
 
+    ## Tiling: rewrite the query into overlapping tiles so the per-query cap is per-region.
+    tile_origin = None        # tile header -> {contig, offset}
+    diamond_query = query_file_path
+    tmp_tiles = None
+    if args.tile:
+        seqs = _read_fasta(query_file_path)
+        regions = []
+        step = args.tile - args.tile_overlap
+        if step <= 0:
+            log.error('--tile must be larger than --tile_overlap')
+            return 1
+        for contig, seq in seqs.items():
+            start = 1
+            while start <= len(seq):
+                end = min(len(seq), start + args.tile - 1)
+                regions.append((contig, start, end))
+                if end >= len(seq):
+                    break
+                start += step
+        records, tile_origin = global_functions.extract_regions(seqs, regions, padding=0)
+        tmp_tiles = tempfile.NamedTemporaryFile('w', suffix='.tiles.fasta', delete=False, dir=os.path.dirname(os.path.abspath(alignment_output_path)) or '.')
+        for header, sub in records:
+            tmp_tiles.write(f'>{header}\n{sub}\n')
+        tmp_tiles.close()
+        diamond_query = tmp_tiles.name
+        log.info(f'Tiling: {len(seqs)} contig(s) -> {len(regions)} tiles of {args.tile} bp (overlap {args.tile_overlap})')
+    ##/
+
     ### Execute diamond blastx
+    diamond_out = alignment_output_path if tile_origin is None else (alignment_output_path + '.tiles')
     cmd_diamond_blastx = ['diamond',
                           'blastx',
-                          '--query',query_file_path,
+                          '--query',diamond_query,
                           '--db',diamond_database_file_path,
-                          '--out',alignment_output_path,
+                          '--out',diamond_out,
                           '--max-target-seqs',str(max_target_seqs),
                           '--evalue',str(evalue_threshold),
                           '--outfmt','6','qseqid','sseqid','pident','length','mismatch','gapopen','qstart','qend','sstart','send','evalue','bitscore','qstrand','qseq_gapped','sseq_gapped']
@@ -91,9 +153,32 @@ def main(argv=None):
     elapsed = time.time() - time_start
     if completed.returncode != 0:
         log.error(f'diamond blastx failed (exit code {completed.returncode}). Attempted command: {cmd_diamond_blastx}')
+        if tmp_tiles is not None:
+            os.unlink(tmp_tiles.name)
         return completed.returncode
     log.info(f'diamond blastx finished in {elapsed:.1f} s')
     ###/
+
+    ## If tiled: remap tile hits back to genome coordinates and de-duplicate overlap-zone hits
+    if tile_origin is not None:
+        rows = []
+        with open(diamond_out) as fo:
+            for line in fo:
+                line = line.rstrip('\n')
+                if line:
+                    rows.append(line.split('\t'))
+        remapped = global_functions.remap_blast_coordinates(rows, tile_origin)
+        seen = set()
+        with open(alignment_output_path, 'w') as fo:
+            for r in remapped:
+                key = (r[0], r[1], r[6], r[7], r[8], r[9])   # contig, sID, qstart, qend, sstart, send
+                if key in seen:
+                    continue
+                seen.add(key)
+                fo.write('\t'.join(r) + '\n')
+        os.unlink(diamond_out)
+        os.unlink(tmp_tiles.name)
+    ##/
 
     ### Validate
     if not (os.path.exists(alignment_output_path) and os.path.getsize(alignment_output_path) > 0):
