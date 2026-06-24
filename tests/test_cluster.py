@@ -17,27 +17,7 @@ pytestmark = pytest.mark.skipif(shutil.which('diamond') is None,
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-_AA = 'ACDEFGHIKLMNPQRSTVWY'
-
-
-def _make_protein(seed, n):
-    x = seed
-    out = []
-    for _ in range(n):
-        x = (1103515245 * x + 12345) & 0x7fffffff
-        out.append(_AA[x % 20])
-    return 'M' + ''.join(out)
-
-
-def _mutate(protein, rate_pct, seed):
-    x = seed
-    out = list(protein)
-    for i in range(1, len(out)):
-        x = (1103515245 * x + 12345) & 0x7fffffff
-        if (x % 100) < rate_pct:
-            x = (1103515245 * x + 12345) & 0x7fffffff
-            out[i] = _AA[x % 20]
-    return ''.join(out)
+from _synth import make_protein as _make_protein, mutate as _mutate
 
 
 def _seq_count(dmnd):

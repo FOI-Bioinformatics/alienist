@@ -96,10 +96,26 @@ Per run, written to `<output>/<basename>.*`:
 
 ## Testing
 
-A pytest suite lives in `tests/` and runs without DIAMOND (it uses pure-function
-unit tests, CLI exit-code checks, and a synthetic DIAMOND+TSV fixture that
-exercises foreign-insertion detection end to end). Run with `python -m pytest`.
-CI (`.github/workflows/ci.yml`) runs it on Python 3.10-3.12.
+A pytest suite lives in `tests/`. Run with `python -m pytest`. CI
+(`.github/workflows/ci.yml`) runs the non-DIAMOND tests on Python 3.10-3.12 and a
+separate `integration` job installs DIAMOND to run the gated ones.
 
-Full-pipeline validation still uses `example_data/query.fasta` (synthetic
-insertions), which requires a built UniProt DIAMOND database.
+- `tests/_synth.py` - shared, deterministic (LCG-seeded) builder for synthetic
+  sequences: proteins, GC-controllable synonymous back-translation, non-coding DNA,
+  a real-DIAMOND genome builder (`SpikeCase`) and a hand-built parse-only insertion
+  builder (`InsertionCase`). Consolidates helpers the older tests used to duplicate.
+- `tests/test_spikein.py` (DIAMOND-gated) - genome-structure scenarios: negative
+  control, cross-organism contamination, recombination conflict, non-coding blind spot.
+- `tests/test_spikein_insertions.py` (no DIAMOND) - foreign-insertion scenarios with
+  machine-readable ground truth: AMPC-like insertion, engineered marker, transposon,
+  engineered-vs-ancient-HGT confidence ordering, same-family paralog (not foreign),
+  reverse strand, multiple insertions, negative GC deviation. Hand-built gapped
+  alignments make these deterministic (DIAMOND's identity through a synthetic gap is
+  sequence-dependent and would be flaky).
+
+Note: DIAMOND-gated insertion *construction* is unreliable (its per-column identity
+through a synthetic insert gap varies and can drop below the assignment threshold),
+which is why insertion-detection cases hand-build the alignment.
+
+Full authentic validation still uses `example_data/query.fasta`, which requires a
+built UniProt DIAMOND database (manual; see the audit/roadmap doc).

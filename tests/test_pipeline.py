@@ -18,24 +18,7 @@ pytestmark = pytest.mark.skipif(shutil.which('diamond') is None,
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-_AA = 'ACDEFGHIKLMNPQRSTVWY'
-_CODON = {'A': 'GCT', 'R': 'CGT', 'N': 'AAT', 'D': 'GAT', 'C': 'TGT', 'Q': 'CAA',
-          'E': 'GAA', 'G': 'GGT', 'H': 'CAT', 'I': 'ATT', 'L': 'CTT', 'K': 'AAA',
-          'M': 'ATG', 'F': 'TTT', 'P': 'CCT', 'S': 'TCT', 'T': 'ACT', 'W': 'TGG',
-          'Y': 'TAT', 'V': 'GTT'}
-
-
-def _make_protein(seed, n):
-    x = seed
-    out = []
-    for _ in range(n):
-        x = (1103515245 * x + 12345) & 0x7fffffff
-        out.append(_AA[x % 20])
-    return 'M' + ''.join(out)
-
-
-def _back_translate(protein):
-    return ''.join(_CODON[a] for a in protein)
+from _synth import make_protein as _make_protein, back_translate as _back_translate
 
 
 def _propol(work, *args):
