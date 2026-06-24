@@ -68,6 +68,24 @@ def test_divergence_identity_and_unknown(tmp_path):
     assert t.divergence_rank(562, 99999) is None
 
 
+def test_common_rank(tmp_path):
+    t = _load(tmp_path)
+    # a single taxon resolves to its own finest rank
+    assert t.common_rank([562]) == 'species'
+    # two genera in one family resolve to family
+    assert t.common_rank([562, 573]) == 'family'
+    # a bacterium and a eukaryote share only the root -> no standard rank
+    assert t.common_rank([562, 6102]) is None
+    assert t.common_rank([99999]) is None
+
+
+def test_lca_taxid(tmp_path):
+    t = _load(tmp_path)
+    assert t.lca_taxid([562, 573]) == 543          # Enterobacteriaceae
+    assert t.lca_taxid([561, 562]) == 561           # Escherichia (genus is ancestor of the species)
+    assert t.lca_taxid([562, 6102]) == 1            # root
+
+
 def test_rank_at_least_as_coarse():
     assert tx.rank_at_least_as_coarse('family', 'family') is True
     assert tx.rank_at_least_as_coarse('superkingdom', 'family') is True

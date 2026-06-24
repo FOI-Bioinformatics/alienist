@@ -67,7 +67,8 @@ def test_read_tsv_missing_file_returns_empty(tmp_path):
 
 QUERY_HEADER = ['query', 'family', 'genus', 'lineage', 'name', 'taxid', 'assignment_iteration',
                 'numBP', 'numBP_uniq', 'num_uniq_ranges', 'num_targets', 'identity_global_median',
-                'identity_global_min', 'identity_global_max', 'lca', 'num_tied_candidates']
+                'identity_global_min', 'identity_global_max', 'lca', 'num_tied_candidates',
+                'resolved_rank', 'assignment_confidence']
 INS_HEADER = ['ins_name', 'ins_site', 'ins_loci_name', 'ins_loci_coordinates', 'ins_family',
               'ins_genus', 'ins_lineage', 'ins_organism', 'ins_taxid', 'target_family', 'target_genus',
               'target_lineage', 'target_name', 'target_taxid', 'foreign_insertion',
@@ -84,7 +85,8 @@ def _write_outputs(d):
     with open(os.path.join(d, 'syn.query.tsv'), 'w') as f:
         f.write('\t'.join(QUERY_HEADER) + '\n')
         f.write('\t'.join(['ctg1', 'Enterobacteriaceae', 'Escherichia', 'Bacteria', 'Host organism',
-                           '100', '0', '359', '359', '1', '1', '100.0', '100.0', '100.0', 'Bacteria', '2']) + '\n')
+                           '100', '0', '359', '359', '1', '1', '100.0', '100.0', '100.0', 'Bacteria', '2',
+                           'genus', 'high']) + '\n')
     with open(os.path.join(d, 'syn.ins.tsv'), 'w') as f:
         f.write('\t'.join(INS_HEADER) + '\n')
         f.write('\t'.join(['FOREIGNP', 'HOSTP', 'ctg1', '121-240', 'Bacillaceae', 'Bacillus', 'Bacteria',
@@ -147,8 +149,25 @@ def test_report_handles_no_insertions(tmp_path):
     with open(os.path.join(d, 'syn.query.tsv'), 'w') as f:
         f.write('\t'.join(QUERY_HEADER) + '\n')
         f.write('\t'.join(['ctg1', 'Enterobacteriaceae', 'Escherichia', 'Bacteria', 'Host organism',
-                           '100', '0', '359', '359', '1', '1', '100.0', '100.0', '100.0', 'Bacteria', '1']) + '\n')
+                           '100', '0', '359', '359', '1', '1', '100.0', '100.0', '100.0', 'Bacteria', '1',
+                           'genus', 'high']) + '\n')
     out = os.path.join(d, 'syn.report.html')
     report.build_report(d, 'syn', out)
     page = open(out).read()
     assert 'No foreign insertions detected.' in page
+
+
+def test_report_shows_low_confidence_caveat(tmp_path):
+    pytest.importorskip('plotly')
+    d = str(tmp_path)
+    # a low-confidence reference-bias call (genus resolved only to family)
+    with open(os.path.join(d, 'syn.query.tsv'), 'w') as f:
+        f.write('\t'.join(QUERY_HEADER) + '\n')
+        f.write('\t'.join(['ctg1', 'Enterobacteriaceae', 'Escherichia', 'Bacteria', 'Host organism',
+                           '100', '0', '359', '359', '1', '1', '60.0', '40.0', '99.0', 'Enterobacteriaceae',
+                           '40', 'family', 'low']) + '\n')
+    out = os.path.join(d, 'syn.report.html')
+    report.build_report(d, 'syn', out)
+    page = open(out).read()
+    assert 'low confidence' in page
+    assert 'nearest reference-database relative' in page

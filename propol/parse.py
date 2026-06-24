@@ -739,7 +739,7 @@ def get_winner(input_diamond_idxs,expected_ident=90,ident_ignore_thresh=0,exclud
     ##/
     # compile return
     tmp_return = {'winner':candidate_winner,'ranges':qRanges_winner,'numBP':qRanges_winner_numBP,'diamond_idxs':diamond_idxs_winner,
-                  'lca_lineage':lca_lineage,'num_tied_candidates':len(tied_taxids)}
+                  'lca_lineage':lca_lineage,'num_tied_candidates':len(tied_taxids),'tied_taxids':tied_taxids}
     return tmp_return
     #/
 ##/
@@ -1099,6 +1099,39 @@ def get_family_genus_from_taxids_input(input_taxids,return_dict_keys=False,input
     return families_found,genuses_found
     #/
 
+def resolve_assignment_rank(winner_taxid, tied_taxids, winner_family, winner_genus, lca_lineage):
+    """The finest taxonomic rank an organism assignment is reliable to.
+
+    With a taxdump this is the rank all tied candidates share (the LCA rank).
+    Without one it is approximated positionally from the tied-candidate LCA
+    lineage: 'genus' if the genus is shared, else 'family', else 'above_family'.
+    """
+    if taxonomy_db is not None:
+        return taxonomy_db.common_rank(tied_taxids or [winner_taxid]) or 'unresolved'
+    # positional fallback
+    if not tied_taxids or len(tied_taxids) <= 1:
+        return 'genus'
+    lca = lca_lineage or []
+    if winner_genus in lca:
+        return 'genus'
+    if winner_family in lca:
+        return 'family'
+    return 'above_family'
+
+def assignment_confidence(idents_median, resolved_rank):
+    """Confidence (high/medium/low) that the reported organism is correct.
+
+    Median hit identity is the primary signal: a genuine, well-covered organism is
+    matched at high identity, whereas a reference-bias call (a genus absent from the
+    database mapping to its nearest relative) shows a low median even if a few hits
+    are strong. resolved_rank (the rank the tied candidates share) is reported
+    alongside as the breadth of taxonomic ambiguity."""
+    if idents_median >= 95:
+        return 'high'
+    if idents_median >= 85:
+        return 'medium'
+    return 'low'
+
 def get_taxids_from_ctgs_and_insertions(contigs_to_include,parse_contigs=True,parse_insertions=True):
     taxids_found = {} # taxid -> "source" [contig or INS]
     # get taxids from ctg "winners" and "INS_large_identified"
@@ -1160,6 +1193,7 @@ summary_organism_numBP = defaultdict(int)    # organism name -> total uniq bp as
 summary_organism_contigs = defaultdict(set)  # organism name -> contigs assigned
 summary_num_conflict_contigs = 0
 summary_insertions = []                       # for ranking foreign insertions
+summary_assignment_confidence = []            # (numBP, organism, resolved_rank, confidence) per winner
 num_contigs = len(ctgs_organisms_assignments_data)
 ##/
 
@@ -1169,7 +1203,7 @@ with (open(output_path+'/'+output_basename+'.query.tsv','w') as nf_ctg,
       open(output_path+'/'+output_basename+'.query_conflicts.tsv','w') as nf_conflict):
     
     # write headers
-    header = ['query','family','genus','lineage','name','taxid','assignment_iteration','numBP','numBP_uniq','num_uniq_ranges','num_targets','identity_global_median','identity_global_min','identity_global_max','lca','num_tied_candidates']
+    header = ['query','family','genus','lineage','name','taxid','assignment_iteration','numBP','numBP_uniq','num_uniq_ranges','num_targets','identity_global_median','identity_global_min','identity_global_max','lca','num_tied_candidates','resolved_rank','assignment_confidence']
     nf_ctg.write('\t'.join(map(str,header))+'\n')
     
     header = ['ins_name','ins_site','ins_loci_name','ins_loci_coordinates',
@@ -1225,9 +1259,17 @@ with (open(output_path+'/'+output_basename+'.query.tsv','w') as nf_ctg,
             lca_str = ', '.join(winner_data.get('lca_lineage') or []) or 'unresolved'
             num_tied = winner_data.get('num_tied_candidates', 1)
             #/
+            # reference-bias signalling: the rank the call is reliable to, and a confidence
+            resolved_rank = resolve_assignment_rank(taxid, winner_data.get('tied_taxids'),
+                                                    family, genus, winner_data.get('lca_lineage'))
+            assign_conf = assignment_confidence(idents_median, resolved_rank)
+            #/
             # compile writeArr and write
-            writeArr = [ ctg,family,genus,lineage,taxid_name,taxid,assigned_in_iteration,numBP,numBP_uniqRanges,num_uniqRanges,num_targets,idents_median,idents_min,idents_max,lca_str,num_tied ]
+            writeArr = [ ctg,family,genus,lineage,taxid_name,taxid,assigned_in_iteration,numBP,numBP_uniqRanges,num_uniqRanges,num_targets,idents_median,idents_min,idents_max,lca_str,num_tied,resolved_rank,assign_conf ]
             nf_ctg.write('\t'.join(map(str,writeArr))+'\n')
+            #/
+            # track the dominant organism's confidence for the run-summary caveat
+            summary_assignment_confidence.append((numBP_uniqRanges, taxid_name, resolved_rank, assign_conf))
             #/
             # accumulate organism stats for the run summary
             summary_organism_numBP[taxid_name] += numBP_uniqRanges
@@ -1434,10 +1476,25 @@ with open(output_path+'/'+output_basename+'.summary.txt','w') as nf:
     nf.write(f'Contigs analysed:        {num_contigs}\n')
     nf.write(f'Total assigned bp:       {total_bp}\n')
     nf.write(f'Organism conflicts:      {summary_num_conflict_contigs} contig(s) with >1 family/genus\n')
+    # per organism, the confidence/resolved rank of its largest assignment
+    org_conf = {}
+    for bp, organism, rrank, conf in summary_assignment_confidence:
+        if organism not in org_conf or bp > org_conf[organism][0]:
+            org_conf[organism] = (bp, rrank, conf)
     nf.write('\nDominant organism(s) (by assigned bp):\n')
-    for organism,bp in sorted(summary_organism_numBP.items(),key=lambda x: x[1],reverse=True)[:5]:
+    dominant_ranked = sorted(summary_organism_numBP.items(),key=lambda x: x[1],reverse=True)
+    for organism,bp in dominant_ranked[:5]:
         ncontigs = len(summary_organism_contigs[organism])
-        nf.write(f'  {organism}\t{bp} bp\t{ncontigs} contig(s)\n')
+        _, rrank, conf = org_conf.get(organism, (0, 'unresolved', 'low'))
+        nf.write(f'  {organism}\t{bp} bp\t{ncontigs} contig(s)\t[{conf} confidence, reliable to {rrank}]\n')
+    # reference-bias caveat when the dominant organism is not confidently resolved to genus
+    if dominant_ranked:
+        top_org = dominant_ranked[0][0]
+        _, top_rank, top_conf = org_conf.get(top_org, (0, 'unresolved', 'low'))
+        if top_conf != 'high':
+            nf.write(f'\nNote: the dominant organism call is {top_conf} confidence (reliable to '
+                     f'{top_rank}). The genus shown is the nearest relative in the reference '
+                     f'database; a broader database (UniRef/TrEMBL) may resolve it more finely.\n')
     # foreign insertions ranked by confidence
     foreign = sorted([i for i in summary_insertions if i['foreign']],key=lambda x: x['confidence'],reverse=True)
     nf.write(f'\nForeign insertions detected: {len(foreign)}\n')

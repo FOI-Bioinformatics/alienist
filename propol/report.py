@@ -121,6 +121,22 @@ def dominant_organism(query_rows):
     return name, data['bp'], len(data['contigs'])
 
 
+def dominant_confidence(query_rows, name):
+    """(resolved_rank, confidence) of the largest assignment for organism `name`.
+
+    Returns ('', '') when the columns are absent (older parse outputs)."""
+    rows = [r for r in query_rows if r.get('name') == name and r.get('assignment_confidence')]
+    if not rows:
+        return '', ''
+    def _bp(r):
+        try:
+            return int(r.get('numBP_uniq', 0))
+        except (TypeError, ValueError):
+            return 0
+    top = max(rows, key=_bp)
+    return top.get('resolved_rank', ''), top.get('assignment_confidence', '')
+
+
 # ---- figure builders (require plotly) -------------------------------------
 
 def _apply_theme(fig, height):
@@ -272,9 +288,19 @@ def _hero(query_rows, ins_rows):
     top_call = max((r.get('call', '') for r in foreign), key=lambda c: _CALL_RANK.get(c, 0), default='')
     if dom:
         name, bp, ncontig = dom
+        rrank, conf = dominant_confidence(query_rows, name)
+        conf_html = ''
+        if conf:
+            conf_html = f' &middot; <span class="conf conf-{_esc(conf)}">{_esc(conf)} confidence</span>'
+        caveat_html = ''
+        if conf and conf != 'high':
+            caveat_html = (f'<div class="hero-caveat">Reliable to {_esc(rrank)}; the genus shown is the '
+                           f'nearest reference-database relative. A broader database (UniRef/TrEMBL) may '
+                           f'resolve it more finely.</div>')
         org_html = (f'<div class="hero-org">{_esc(name)}</div>'
                     f'<div class="hero-meta"><span class="mono">{_fmt_bp(bp)}</span> bp assigned'
-                    f' &middot; {ncontig} contig{"s" if ncontig != 1 else ""}</div>')
+                    f' &middot; {ncontig} contig{"s" if ncontig != 1 else ""}{conf_html}</div>'
+                    f'{caveat_html}')
     else:
         org_html = '<div class="hero-org muted">No organism assigned</div>'
     if foreign:
@@ -403,6 +429,12 @@ body{{font-family:{_FONT};margin:0;background:var(--bg);color:var(--ink);
 .hero-org{{font-size:27px;font-weight:700;margin:4px 0 2px 12px}}
 .hero-org.muted{{color:var(--muted);font-weight:600}}
 .hero-meta{{color:var(--muted);font-size:13px;margin-left:12px}}
+.conf{{font-weight:700;text-transform:capitalize}}
+.conf-high{{color:#15803d}}
+.conf-medium{{color:#b45309}}
+.conf-low{{color:#b91c1c}}
+.hero-caveat{{margin:6px 0 0 12px;font-size:12px;color:var(--muted);max-width:560px;
+  border-left:3px solid #fcd34d;padding-left:9px;line-height:1.45}}
 .hero-foreign{{min-width:190px;text-align:center;display:flex;flex-direction:column;
   align-items:center;justify-content:center}}
 .hero-foreign.flag{{border-color:#fecaca;background:#fff5f5}}

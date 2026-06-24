@@ -84,6 +84,50 @@ class Taxonomy:
         tid = self.rank_ancestor(taxid, want_rank)
         return self.names.get(tid) if tid is not None else None
 
+    def lca_taxid(self, taxids):
+        """Lowest common ancestor taxid of a set of taxids (None if none known)."""
+        taxids = [t for t in taxids if t in self.parent]
+        if not taxids:
+            return None
+        chains = []
+        for t in taxids:
+            chain, cur, seen = [], t, set()
+            while cur and cur not in seen:
+                seen.add(cur)
+                chain.append(cur)
+                nxt = self.parent.get(cur)
+                if nxt is None or nxt == cur:
+                    break
+                cur = nxt
+            chains.append(chain)
+        common = set(chains[0])
+        for c in chains[1:]:
+            common &= set(c)
+        if not common:
+            return None
+        # deepest common node = the first one along any chain (chains run leaf->root)
+        for node in chains[0]:
+            if node in common:
+                return node
+        return None
+
+    def common_rank(self, taxids):
+        """Finest standard rank an organism assignment is reliable to.
+
+        The rank of the lowest common ancestor of the tied candidates, snapped to
+        the nearest standard rank at or above it (the LCA's own node may be an
+        unranked clade). One taxid resolves to its own finest rank (genus/species);
+        several genera in one family resolve to 'family'. Robust to gappy lineages.
+        Returns None only when no taxid is known.
+        """
+        lca = self.lca_taxid(taxids)
+        if lca is None:
+            return None
+        for _, rk in self._ancestors(lca):
+            if rk in STANDARD_RANKS:
+                return rk
+        return None
+
     def divergence_rank(self, taxid_a, taxid_b):
         """Finest standard rank at which a and b diverge.
 
