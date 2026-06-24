@@ -23,6 +23,11 @@ except ImportError:
     import global_functions
 
 try:
+    from propol import taxonomy as taxonomy_module
+except ImportError:
+    import taxonomy as taxonomy_module
+
+try:
     from propol import __version__ as PROPOL_VERSION
 except ImportError:
     PROPOL_VERSION = 'unknown'
@@ -64,6 +69,8 @@ argparser.add_argument('--min_ins_del_size',required=False,default=100,type=int,
 argparser.add_argument('--query',required=False,default=None,help='Path to query FASTA file. When provided, enables GC content analysis of detected insertions')
 argparser.add_argument('--threads',required=False,default=1,type=int,help='Number of parallel processes for per-contig analysis (default: 1)')
 argparser.add_argument('--emit_ins_regions',required=False,default=False,action='store_true',help='Write <basename>.ins_regions.tsv listing large insertions whose inserted sequence was not identified. Used by the two-pass "screen" workflow to target a sensitive re-alignment (default: off)')
+argparser.add_argument('--taxdump',required=False,default=None,help='Path to an NCBI taxdump directory (containing nodes.dmp and names.dmp). When provided, family/genus are resolved by their true taxonomic rank and a foreign insertion is graded by how far the donor and host diverge. Without it, family/genus fall back to the positional last-two lineage entries (default: off)')
+argparser.add_argument('--foreign_rank_threshold',required=False,default='family',choices=tuple(taxonomy_module.STANDARD_RANKS),help='With --taxdump, the divergence rank at or above which an insertion is called foreign. e.g. "family" calls anything that does not share a family with its host foreign (default: "family")')
 
 ##/
 ## parse input
@@ -86,6 +93,19 @@ min_ins_del_size = args.min_ins_del_size
 fasta_query_file = args.query
 num_threads = args.threads
 emit_ins_regions = args.emit_ins_regions
+taxdump_dir = args.taxdump
+foreign_rank_threshold = args.foreign_rank_threshold
+##/
+## Load optional NCBI taxonomy for rank-aware family/genus and graded foreign calls
+taxonomy_db = None
+if taxdump_dir is not None:
+    if not os.path.isdir(taxdump_dir):
+        print(f'Could not locate taxdump directory at path {taxdump_dir}')
+        print('Terminating!')
+        sys.exit(1)
+    print(f'Loading NCBI taxonomy from {taxdump_dir} ...')
+    taxonomy_db = taxonomy_module.Taxonomy.load(taxdump_dir)
+    print(f'... done! Loaded {len(taxonomy_db.parent)} taxa')
 ##/
 ## Validate
 # database file
@@ -1035,8 +1055,16 @@ def get_family_genus_from_taxids_input(input_taxids,return_dict_keys=False,input
         lineage = taxids_sID_entry[taxid]['organism_classification']
         if len(lineage) < 1: lineage = ['no_fam','no_genus']
         if len(lineage) < 2: lineage.append('no_genus')
+        # positional default (last two lineage entries)
         genus = lineage[-1]
         family = lineage[-2]
+        # rank-aware override when a taxdump is loaded: resolve the true family/genus
+        # by rank, falling back to the positional value if the rank is undefined.
+        if taxonomy_db is not None:
+            rank_family = taxonomy_db.name_at_rank(taxid, 'family')
+            rank_genus = taxonomy_db.name_at_rank(taxid, 'genus')
+            if rank_family is not None: family = rank_family
+            if rank_genus is not None: genus = rank_genus
         
         # check if this key (taxid) has a value (e.g. source) to save
         value = None
@@ -1139,6 +1167,7 @@ with (open(output_path+'/'+output_basename+'.query.tsv','w') as nf_ctg,
     header = ['ins_name','ins_site','ins_loci_name','ins_loci_coordinates',
               'ins_family','ins_genus','ins_lineage','ins_organism','ins_taxid',
               'target_family','target_genus','target_lineage','target_name','target_taxid','foreign_insertion',
+              'divergence_rank','foreign_call',
               'identity_global','alen_AA','alen_nucl',
               'insertion_gc','host_gc','gc_deviation','tetra_deviation',
               'taxonomic_distance','confidence','call']
@@ -1261,9 +1290,15 @@ with (open(output_path+'/'+output_basename+'.query.tsv','w') as nf_ctg,
                 target_lineage = lineages_data[target_genus]
                 #/
                 # add a check if insertion and target have same family ("foreign insertion")
-                ins_and_target_different_family = False
-                if ins_family != target_family:
-                    ins_and_target_different_family = True
+                # Default: positional family mismatch. With a taxdump, grade by how far the
+                # donor and host diverge and call foreign at/above --foreign_rank_threshold.
+                divergence_rank = ''
+                if taxonomy_db is not None:
+                    div = taxonomy_db.divergence_rank(ins_taxid, target_taxid)
+                    divergence_rank = div if div is not None else ''
+                    ins_and_target_different_family = taxonomy_module.rank_at_least_as_coarse(div, foreign_rank_threshold)
+                else:
+                    ins_and_target_different_family = (ins_family != target_family)
                 #/
                 #
                 qname = INS['insertion_data']['qname'] # query name of insertion loci
@@ -1289,11 +1324,22 @@ with (open(output_path+'/'+output_basename+'.query.tsv','w') as nf_ctg,
                 confidence, call = global_functions.insertion_confidence(
                     ins_identity, ins_coverage, gc_dev_for_score, tetra_dev, tax_distance)
                 #/
+                # graded foreign tier: "foreign" when rank-foreign; "suspect" when within the
+                # threshold but compositionally anomalous with a confident identification;
+                # otherwise "native".
+                if ins_and_target_different_family:
+                    foreign_call = 'foreign'
+                elif call == 'high' and gc_dev_for_score is not None and abs(gc_dev_for_score) >= 0.08:
+                    foreign_call = 'suspect'
+                else:
+                    foreign_call = 'native'
+                #/
                 tetra_out = tetra_dev if tetra_dev is not None else ''
                 writeArr = [ insertion_name,insertion_site_name,qname,qcoords_format,
                             ins_family,ins_genus,ins_lineage,ins_taxid_name,ins_taxid,
                             target_family,target_genus,target_lineage,target_taxid_name,target_taxid,
-                            ins_and_target_different_family,ident,alen_AA,alen_nucl,
+                            ins_and_target_different_family,divergence_rank,foreign_call,
+                            ident,alen_AA,alen_nucl,
                             ins_gc,host_gc,gc_dev,tetra_out,
                             tax_distance,confidence,call ]
 
