@@ -289,3 +289,62 @@ def insertion_confidence(identity, coverage, gc_deviation, tetra_deviation, tax_
     return score, label
 ###/
 
+
+### Standalone sliding-window compositional anomaly scan
+def composition_anomalies(sequence, window=5000, step=2500, z_threshold=2.5, min_windows=6):
+    """Flag compositionally anomalous windows of a single contig.
+
+    Independent of any protein alignment: slides a window along the contig and
+    compares each window's nucleotide composition to the contig's own background.
+    Two signals are used and each is z-scored across all windows of the contig:
+      - GC fraction (gc_z)
+      - tetranucleotide deviation vs the whole-contig profile (tetra_z)
+    A window is flagged anomalous when either |z| reaches z_threshold; score is the
+    larger of the two magnitudes. This complements the protein-family approach by
+    catching horizontally transferred / non-coding islands that carry no usable
+    protein hit.
+
+    Coordinates are 1-based inclusive. The last window is anchored to the contig
+    end so the tail is covered. Returns [] when the contig is shorter than one
+    window or yields fewer than min_windows windows (too few to estimate a
+    background). Each entry:
+      {start, end, gc, gc_z, tetra_dev, tetra_z, score, anomalous}
+    """
+    seq = str(sequence).upper()
+    L = len(seq)
+    if L < window:
+        return []
+
+    # window start offsets (0-based), with the final window anchored to the end
+    starts = list(range(0, L - window + 1, step))
+    if starts[-1] != L - window:
+        starts.append(L - window)
+    if len(starts) < min_windows:
+        return []
+
+    whole_profile_ref = seq  # tetranucleotide deviation is measured against the whole contig
+    rows = []
+    for s in starts:
+        sub = seq[s:s + window]
+        gc = gc_content(sub)
+        tetra = tetranucleotide_deviation(sub, whole_profile_ref)
+        rows.append({'start': s + 1, 'end': s + window, 'gc': gc,
+                     'tetra_dev': tetra if tetra is not None else 0.0})
+
+    def _z(values):
+        n = len(values)
+        m = sum(values) / n
+        var = sum((v - m) ** 2 for v in values) / n
+        sd = var ** 0.5
+        return [0.0 if sd == 0 else (v - m) / sd for v in values]
+
+    gc_z = _z([r['gc'] for r in rows])
+    tetra_z = _z([r['tetra_dev'] for r in rows])
+    for r, gz, tz in zip(rows, gc_z, tetra_z):
+        r['gc_z'] = round(gz, 3)
+        r['tetra_z'] = round(tz, 3)
+        r['score'] = round(max(abs(gz), abs(tz)), 3)
+        r['anomalous'] = (abs(gz) >= z_threshold) or (abs(tz) >= z_threshold)
+    return rows
+###/
+

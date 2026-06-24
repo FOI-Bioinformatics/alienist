@@ -71,6 +71,10 @@ argparser.add_argument('--threads',required=False,default=1,type=int,help='Numbe
 argparser.add_argument('--emit_ins_regions',required=False,default=False,action='store_true',help='Write <basename>.ins_regions.tsv listing large insertions whose inserted sequence was not identified. Used by the two-pass "screen" workflow to target a sensitive re-alignment (default: off)')
 argparser.add_argument('--taxdump',required=False,default=None,help='Path to an NCBI taxdump directory (containing nodes.dmp and names.dmp). When provided, family/genus are resolved by their true taxonomic rank and a foreign insertion is graded by how far the donor and host diverge. Without it, family/genus fall back to the positional last-two lineage entries (default: off)')
 argparser.add_argument('--foreign_rank_threshold',required=False,default='family',choices=tuple(taxonomy_module.STANDARD_RANKS),help='With --taxdump, the divergence rank at or above which an insertion is called foreign. e.g. "family" calls anything that does not share a family with its host foreign (default: "family")')
+argparser.add_argument('--composition_scan',required=False,default=False,action='store_true',help='Write <basename>.composition.tsv: a sliding-window GC/tetranucleotide anomaly scan of each contig (requires --query). Flags compositionally atypical regions independent of protein hits, complementing the protein-family foreign detection (default: off)')
+argparser.add_argument('--composition_window',required=False,default=5000,type=int,help='Window size in bp for --composition_scan (default: 5000)')
+argparser.add_argument('--composition_step',required=False,default=2500,type=int,help='Step size in bp between windows for --composition_scan (default: 2500)')
+argparser.add_argument('--composition_zthreshold',required=False,default=2.5,type=float,help='Absolute z-score (GC or tetranucleotide) at which a window is flagged anomalous in --composition_scan (default: 2.5)')
 
 ##/
 ## parse input
@@ -95,6 +99,10 @@ num_threads = args.threads
 emit_ins_regions = args.emit_ins_regions
 taxdump_dir = args.taxdump
 foreign_rank_threshold = args.foreign_rank_threshold
+composition_scan = args.composition_scan
+composition_window = args.composition_window
+composition_step = args.composition_step
+composition_zthreshold = args.composition_zthreshold
 ##/
 ## Load optional NCBI taxonomy for rank-aware family/genus and graded foreign calls
 taxonomy_db = None
@@ -1347,10 +1355,46 @@ with (open(output_path+'/'+output_basename+'.query.tsv','w') as nf_ctg,
                 #/
                 # accumulate for run-summary insertion ranking
                 summary_insertions.append({'contig':qname,'ins_name':insertion_name,'ins_site':insertion_site_name,
+                                           'coords':(qcoords[0],qcoords[-1]),
                                            'confidence':confidence,'call':call,'foreign':ins_and_target_different_family})
                 #/
         #/
     #/
+##/
+
+## Standalone compositional anomaly scan (independent of protein hits)
+if composition_scan:
+    if not query_sequences:
+        print('WARNING: --composition_scan requires --query FASTA; skipping composition scan')
+    else:
+        print('Running compositional anomaly scan...',flush=True)
+        # foreign insertion loci per contig, for cross-referencing protein signal
+        foreign_loci = {}
+        for ins in summary_insertions:
+            if ins['foreign']:
+                foreign_loci.setdefault(ins['contig'], []).append(ins['coords'])
+        n_anom = 0
+        with open(output_path+'/'+output_basename+'.composition.tsv','w') as nf_comp:
+            header = ['contig','start','end','gc','gc_z','tetra_dev','tetra_z','score','anomalous','overlaps_foreign_ins','tier']
+            nf_comp.write('\t'.join(header)+'\n')
+            for ctg, seq in query_sequences.items():
+                windows = global_functions.composition_anomalies(
+                    seq, window=composition_window, step=composition_step,
+                    z_threshold=composition_zthreshold)
+                loci = foreign_loci.get(ctg, [])
+                for w in windows:
+                    overlaps = any(not (w['end'] < a or w['start'] > b) for (a,b) in loci)
+                    if not w['anomalous']:
+                        tier = 'background'
+                    elif overlaps:
+                        tier = 'strong'        # compositionally anomalous AND a foreign protein hit
+                    else:
+                        tier = 'candidate'     # anomalous with no protein signal (possible non-coding/HGT island)
+                    if w['anomalous']: n_anom += 1
+                    row = [ctg, w['start'], w['end'], w['gc'], w['gc_z'], w['tetra_dev'],
+                           w['tetra_z'], w['score'], w['anomalous'], overlaps, tier]
+                    nf_comp.write('\t'.join(map(str,row))+'\n')
+        print(f'... done! Flagged {n_anom} anomalous window(s) -> {output_basename}.composition.tsv')
 ##/
 
 ## Write calls (INS/DEL; large identified insertions are reported separately in .ins.tsv)
