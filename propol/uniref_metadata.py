@@ -33,6 +33,11 @@ import re
 
 from Bio import SeqIO
 
+try:
+    from propol import taxonomy as taxonomy_module
+except ImportError:
+    import taxonomy as taxonomy_module
+
 software_description = '''
                         Convert a UniRef FASTA into ProPol TSV metadata, resolving
                         lineage from an NCBI taxonomy dump (nodes.dmp + names.dmp).
@@ -74,45 +79,17 @@ def parse_uniref_header(description):
 
 
 def load_taxonomy(taxdump_dir):
-    """Load NCBI nodes.dmp + names.dmp into (parent: {taxid:parent}, names: {taxid:scientific_name})."""
-    nodes_path = os.path.join(taxdump_dir, 'nodes.dmp')
-    names_path = os.path.join(taxdump_dir, 'names.dmp')
-    if not (os.path.exists(nodes_path) and os.path.exists(names_path)):
-        raise FileNotFoundError(f'Expected nodes.dmp and names.dmp in {taxdump_dir}')
+    """Load NCBI nodes.dmp + names.dmp into (parent: {taxid:parent}, names: {taxid:scientific_name}).
 
-    parent = {}
-    with open(nodes_path) as fo:
-        for line in fo:
-            fields = [f.strip() for f in line.split('|')]
-            taxid = int(fields[0])
-            parent[taxid] = int(fields[1])
-
-    names = {}
-    with open(names_path) as fo:
-        for line in fo:
-            fields = [f.strip() for f in line.split('|')]
-            # fields: tax_id, name_txt, unique_name, name_class
-            if len(fields) >= 4 and fields[3] == 'scientific name':
-                names[int(fields[0])] = fields[1]
-    return parent, names
+    Thin wrapper over propol.taxonomy.Taxonomy.load (shared with parse) kept for
+    backward compatibility; returns just the parent/names maps this builder uses."""
+    tax = taxonomy_module.Taxonomy.load(taxdump_dir)
+    return tax.parent, tax.names
 
 
 def lineage_for(taxid, parent, names):
     """Return the scientific-name lineage root->leaf (including the leaf taxon)."""
-    chain = []
-    seen = set()
-    current = taxid
-    while current and current not in seen:
-        seen.add(current)
-        name = names.get(current)
-        if name and name not in _TRIM_NAMES:
-            chain.append(name)
-        nxt = parent.get(current)
-        if nxt is None or nxt == current:  # reached root (root's parent is itself)
-            break
-        current = nxt
-    chain.reverse()  # root -> leaf
-    return chain
+    return taxonomy_module.Taxonomy(parent, {}, names).lineage_names(taxid, trim=_TRIM_NAMES)
 
 
 def main(argv=None):

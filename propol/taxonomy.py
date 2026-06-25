@@ -20,6 +20,9 @@ import os
 STANDARD_RANKS = ['species', 'genus', 'family', 'order', 'class', 'phylum',
                   'kingdom', 'superkingdom']
 
+# high-level NCBI nodes that UniProt-style lineages omit
+DEFAULT_TRIM_NAMES = {'root', 'cellular organisms'}
+
 
 class Taxonomy:
     """In-memory NCBI taxonomy: parent links, ranks and scientific names."""
@@ -71,6 +74,19 @@ class Taxonomy:
             if nxt is None or nxt == current:
                 break
             current = nxt
+
+    def lineage_names(self, taxid, trim=DEFAULT_TRIM_NAMES):
+        """Scientific-name lineage root->leaf (including the leaf taxon).
+
+        High-level placeholder nodes in `trim` (root, cellular organisms) are
+        dropped. Returns [] if the taxid is unknown."""
+        chain = []
+        for tid, _rk in self._ancestors(taxid):
+            name = self.names.get(tid)
+            if name and name not in trim:
+                chain.append(name)
+        chain.reverse()
+        return chain
 
     def rank_ancestor(self, taxid, want_rank):
         """Return the ancestor taxid at want_rank, or None if absent."""
