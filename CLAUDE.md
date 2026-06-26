@@ -35,6 +35,9 @@ propol screen    # Two-pass workflow: fast align over the whole assembly (option
                  # against a reduced --fast_database), then a sensitive re-alignment
                  # restricted to unidentified insertion regions (much faster against
                  # large databases like TrEMBL)
+propol calibrate # Tune the insertion-confidence high/medium thresholds against a
+                 # labelled benchmark (parse outputs + per-case truth.json). Reports
+                 # precision/recall + ROC/PR and can write propol/_calibration.json
 ```
 
 ## Architecture
@@ -64,8 +67,12 @@ is unavailable (Windows, unreliable on macOS) it falls back to sequential proces
 5. Compute overlap ranges to detect organism conflicts
 6. Detect insertions/deletions through alignment gap analysis
 7. Score each identified insertion (`.ins.tsv` `confidence`/`call` columns) by
-   combining taxonomic distance, compositional deviation (GC + tetranucleotide), and
-   identification quality (identity + donor coverage)
+   combining taxonomic distance, compositional deviation (GC + tetranucleotide-usage
+   deviation z-score), and identification quality (identity + donor coverage). The
+   score is a heuristic evidence index in [0,1] (NOT a probability); missing signals
+   are dropped and weights renormalised over what is present (`n_signals`/`evidence`
+   columns record this). Weights/thresholds live in `global_functions.STAT_PARAMS`
+   and are calibratable via `propol/_calibration.json` (see `propol calibrate`).
 
 **Database flexibility**: Supports raw UniProt `.dat.gz`, pre-built SQLite (`.sql`), and generic TSV metadata (`--metadata_format tsv`). For custom (non-UniProt) databases whose sequence headers contain `|` characters, use the `--do_not_split_id` flag to skip UniProt-style entry-name splitting.
 
@@ -87,8 +94,9 @@ specific, UniRef50 is coarser.
 Per run, written to `<output>/<basename>.*`:
 - `.query.tsv` - per-contig organism assignments (incl. `lca`, `num_tied_candidates`,
   and `resolved_rank`/`assignment_confidence` signalling reference-bias limits)
-- `.ins.tsv` - identified foreign insertions with GC/tetranucleotide deviation, a
-  `confidence`/`call`, and a `divergence_rank`/`foreign_call` (foreign/suspect/native)
+- `.ins.tsv` - identified foreign insertions with GC deviation + `tetra_zscore`, a
+  `confidence`/`call` plus `n_signals`/`evidence` (which signals contributed), and a
+  `divergence_rank`/`foreign_call` (foreign/suspect/native)
 - `.query_conflicts.tsv` - contigs assigned to more than one family/genus
 - `.calls.tsv` - INS/DEL calls (short/large) sorted by coordinate
 - `.calls_overview.tsv` - call counts
@@ -96,7 +104,12 @@ Per run, written to `<output>/<basename>.*`:
 - `.run_info.json` - provenance manifest (version, command, inputs, parameters, counts)
 - `.ins_regions.tsv` - only with `--emit_ins_regions` (ROIs for the two-pass `screen`)
 - `.composition.tsv` - only with `--composition_scan` (sliding-window GC/tetranucleotide
-  anomaly scan, independent of protein hits)
+  anomaly scan, independent of protein hits). Robust z (median/MAD, leave-one-out) per
+  window with a `p_value` and a genome-wide Benjamini-Hochberg `q_value`; a window is
+  `anomalous` at `q_value <= --composition_fdr` (default 0.05). Contigs too short to
+  estimate a background are emitted with `reason=too_short`/`too_few_windows` and
+  `tier=untestable` rather than silently dropped. The overlapping windows are
+  autocorrelated, so the FDR is approximate.
 
 **Optional rank-aware / composition inputs**: `parse --taxdump <dir>` (NCBI
 `nodes.dmp`/`names.dmp`) resolves family/genus by true rank and grades the foreign
@@ -135,3 +148,11 @@ which is why insertion-detection cases hand-build the alignment.
   unless `PROPOL_REALDATA=1` and `swissprot.dmnd`/`swissprot.sql` are present in
   `PROPOL_SWISSPROT_DIR` (default `~/Desktop/UniProt`). Caches the exhaustive
   alignment as `example_query.blast` so reruns only re-parse.
+- `tests/test_composition.py` (no DIAMOND) - sliding-window scan: island flagged at
+  FDR, background not, p/q-values present, short contigs reported untestable.
+- `tests/test_calibrate.py` (no DIAMOND) - the calibration harness: insertion
+  matching (foreign/negative/unlabelled), precision/recall + ROC, threshold choice,
+  and an end-to-end evaluate() over a synthetic on-disk benchmark case.
+- `tests/test_global_functions.py` - the pure stats: robust leave-one-out z,
+  Benjamini-Hochberg q-values, tetranucleotide length gate, and the
+  evidence/weight-renormalisation behaviour of `insertion_confidence`.

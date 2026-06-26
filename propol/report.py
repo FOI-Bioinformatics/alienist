@@ -228,6 +228,10 @@ def _composition_track_figure(go, comp_rows):
     they coincide with a protein-detected foreign insertion, amber otherwise)."""
     def _mid(r):
         return (float(r['start']) + float(r['end'])) / 2.0
+    # drop untestable / non-numeric rows (too-short contigs carry empty stats)
+    comp_rows = [r for r in comp_rows if str(r.get('score', '')).strip() not in ('', 'None')]
+    if not comp_rows:
+        return None
     contigs = sorted({r['contig'] for r in comp_rows})
     fig = go.Figure()
     # faint background line per contig
@@ -341,16 +345,47 @@ def _legend():
     return f'<div class="legend">confidence call: {chips}</div>'
 
 
-def _foreign_table(ins_rows):
+def _composition_qlookup(comp_rows):
+    """Build {contig: [(start, end, q_value), ...]} from the composition scan rows."""
+    lookup = {}
+    for r in comp_rows:
+        try:
+            start = int(r['start']); end = int(r['end']); q = float(r['q_value'])
+        except (KeyError, ValueError):
+            continue
+        lookup.setdefault(r.get('contig', ''), []).append((start, end, q))
+    return lookup
+
+
+def _min_overlapping_q(contig, coords_text, qlookup):
+    """Smallest composition-scan q-value among windows overlapping an insertion, or None.
+    This is independent compositional support for the protein-based foreign call."""
+    coords = coords_text.split('-') if coords_text else []
+    try:
+        a = int(coords[0]); b = int(coords[-1])
+    except (ValueError, IndexError):
+        return None
+    lo, hi = min(a, b), max(a, b)
+    qs = [q for (s, e, q) in qlookup.get(contig, []) if not (e < lo or s > hi)]
+    return min(qs) if qs else None
+
+
+def _foreign_table(ins_rows, comp_rows=None):
     foreign = sorted([r for r in ins_rows if r.get('foreign_insertion') == 'True'],
                      key=lambda r: float(r.get('confidence') or 0), reverse=True)
     if not foreign:
         return '<p class="empty">No foreign insertions detected.</p>'
+    qlookup = _composition_qlookup(comp_rows or [])
     cols = ['call', 'insertion', 'in protein', 'contig', 'position', 'donor organism',
-            'confidence', 'GC dev', 'tax dist']
+            'confidence', 'evidence', 'GC dev', 'tax dist', 'comp. q']
     head = ''.join(f'<th>{_esc(c)}</th>' for c in cols)
     body = ''
     for r in foreign:
+        q = _min_overlapping_q(r.get('ins_loci_name', ''), r.get('ins_loci_coordinates', ''), qlookup)
+        q_cell = '<span class="muted">&ndash;</span>' if q is None else (
+            f'<span class="qsig">{q:.3f}</span>' if q <= 0.05 else f'{q:.3f}')
+        evidence = _esc(r.get('evidence', '')).replace(',', ', ')
+        n_sig = _esc(r.get('n_signals', ''))
         cells = [
             _badge(r.get('call', '')),
             f'<span class="mono">{_esc(r.get("ins_name", ""))}</span>',
@@ -359,8 +394,10 @@ def _foreign_table(ins_rows):
             f'<span class="mono">{_esc(r.get("ins_loci_coordinates", ""))}</span>',
             _esc(r.get('ins_organism', '')),
             f'<b>{_fmt_pct(r.get("confidence"))}</b>',
+            f'<span class="evidence">{evidence}</span> <span class="muted">({n_sig})</span>' if evidence else '<span class="muted">&ndash;</span>',
             _esc(r.get('gc_deviation', '')),
             _esc(r.get('taxonomic_distance', '')),
+            q_cell,
         ]
         body += '<tr>' + ''.join(f'<td>{c}</td>' for c in cells) + '</tr>'
     return (f'<div class="legend-wrap">{_legend()}</div>'
@@ -377,6 +414,48 @@ def _conflicts_table(conflict_rows):
                  f'<td>{_esc(r.get("genuses_numBPs_uniq", ""))}</td></tr>')
     return ('<div class="tablewrap"><table><thead><tr><th>contig</th><th>families (bp)</th>'
             f'<th>genera (bp)</th></tr></thead><tbody>{body}</tbody></table></div>')
+
+
+def _methods_panel():
+    """Methods, glossary and caveats, so the report's numbers are read in context."""
+    from . import global_functions as gf
+    P = gf.STAT_PARAMS
+    glossary = [
+        ('Confidence',
+         f'A heuristic evidence index in 0&ndash;1 (NOT a probability) blending taxonomic '
+         f'distance, compositional deviation, and identification quality over the signals '
+         f'actually available for an insertion. Calls: <b>high</b> &ge; {P["confidence_high"]}, '
+         f'<b>medium</b> &ge; {P["confidence_medium"]}, else <b>low</b>.'),
+        ('Evidence / signals',
+         'Which of the three components contributed to an insertion\'s score, and how many. '
+         'Missing signals are dropped and the remaining weights renormalised &mdash; a sparse-evidence '
+         'insertion is never silently imputed toward a favourable value.'),
+        ('Taxonomic distance',
+         'Separation of the host and the inserted protein\'s lineages (0 = same lineage, '
+         '~1 = divergent at the root).'),
+        ('Compositional anomaly score / q-value',
+         f'The sliding-window scan robustly z-scores GC and tetranucleotide usage (median/MAD, '
+         f'leave-one-out) against each contig\'s own background. A window is flagged when its '
+         f'Benjamini&ndash;Hochberg <b>q-value &le; {P["composition_fdr"]}</b> (false-discovery-rate '
+         f'controlled). The "comp. q" column is the smallest q among windows overlapping an insertion '
+         f'&mdash; independent compositional support for a protein-based call.'),
+    ]
+    caveats = [
+        'Confidence is a heuristic ranking aid, not a calibrated probability; thresholds are '
+        'tunable (<span class="mono">propol calibrate</span>) against a labelled benchmark.',
+        'Calls depend on the reference database: a low organism-assignment confidence flags a '
+        'likely reference-bias limit (the nearest relative present, not necessarily the true taxon).',
+        f'Tetranucleotide signals are gated to inserts &ge; {P["tetra_min_length"]} bp; shorter '
+        'inserts rely on taxonomy and identity only.',
+        'Scan windows overlap (autocorrelated), so the FDR is approximate, not exact; contigs too '
+        'short to estimate a background are reported as <b>untestable</b>, not clean.',
+    ]
+    gloss_html = ''.join(f'<dt>{t}</dt><dd>{d}</dd>' for t, d in glossary)
+    cav_html = ''.join(f'<li>{c}</li>' for c in caveats)
+    return (f'<details class="methods"><summary>Methods, glossary &amp; caveats</summary>'
+            f'<div class="methods-body"><dl class="glossary">{gloss_html}</dl>'
+            f'<div class="caveats"><div class="caveats-h">Caveats</div><ul>{cav_html}</ul></div>'
+            f'</div></details>')
 
 
 def _footer(run_info):
@@ -402,7 +481,12 @@ _FAVICON = ('data:image/svg+xml,'
 _CSS = f"""
 :root{{--accent:{_ACCENT};--accent-dark:{_ACCENT_DARK};--ink:{_INK};--muted:{_MUTED};
   --border:#e2e8f0;--bg:#f8fafc;--surface:#fff;--high:{_CALL_COLORS['high']};
-  --med:{_CALL_COLORS['medium']};--low:{_CALL_COLORS['low']}}}
+  --med:{_CALL_COLORS['medium']};--low:{_CALL_COLORS['low']};
+  /* AA-contrast badge fill for the amber "medium" call (white text needs >=4.5:1) */
+  --med-badge:#b45309;
+  /* type + spacing scale for consistent vertical rhythm */
+  --fs-xs:11px;--fs-sm:12px;--fs-md:13px;--fs-base:15px;--fs-lg:21px;--fs-xl:27px;--fs-xxl:38px;
+  --sp-1:4px;--sp-2:8px;--sp-3:12px;--sp-4:16px;--sp-5:24px;--sp-6:32px}}
 *{{box-sizing:border-box}}
 body{{font-family:{_FONT};margin:0;background:var(--bg);color:var(--ink);
   -webkit-font-smoothing:antialiased;line-height:1.5}}
@@ -464,21 +548,51 @@ tbody tr:hover{{background:#f5f7ff}}
 td:last-child,th:last-child{{padding-right:14px}}
 .badge{{display:inline-block;padding:2px 9px;border-radius:999px;font-size:11px;font-weight:700;
   letter-spacing:.03em;color:#fff}}
-.badge-high{{background:var(--high)}} .badge-medium{{background:var(--med)}}
+.badge-high{{background:var(--high)}} .badge-medium{{background:var(--med-badge)}}
 .badge-low{{background:var(--low)}}
+.muted{{color:var(--muted)}}
+.evidence{{font-size:var(--fs-sm)}}
+.qsig{{color:#15803d;font-weight:700}}
 .empty{{color:var(--muted);background:var(--surface);border:1px dashed var(--border);
-  border-radius:12px;padding:18px;text-align:center;font-size:13px}}
-.foot{{margin-top:40px;padding-top:18px;border-top:1px solid var(--border);
-  color:var(--muted);font-size:12px}}
+  border-radius:12px;padding:18px;text-align:center;font-size:var(--fs-md)}}
+.methods{{background:var(--surface);border:1px solid var(--border);border-radius:12px;
+  padding:var(--sp-3) var(--sp-4);box-shadow:0 1px 2px rgba(15,23,42,.04)}}
+.methods summary{{cursor:pointer;font-weight:600;color:var(--ink);font-size:var(--fs-base)}}
+.methods-body{{margin-top:var(--sp-3)}}
+.glossary{{margin:0;display:grid;grid-template-columns:160px 1fr;gap:var(--sp-2) var(--sp-4)}}
+.glossary dt{{font-weight:700;color:var(--ink);font-size:var(--fs-md)}}
+.glossary dd{{margin:0;color:#334155;font-size:var(--fs-md);line-height:1.5}}
+.caveats{{margin-top:var(--sp-4);border-top:1px solid var(--border);padding-top:var(--sp-3)}}
+.caveats-h{{text-transform:uppercase;letter-spacing:.06em;font-size:var(--fs-xs);font-weight:700;
+  color:var(--muted);margin-bottom:var(--sp-2)}}
+.caveats ul{{margin:0;padding-left:18px;color:#334155;font-size:var(--fs-md);line-height:1.55}}
+.caveats li{{margin-bottom:var(--sp-1)}}
+.foot{{margin-top:var(--sp-6);padding-top:18px;border-top:1px solid var(--border);
+  color:var(--muted);font-size:var(--fs-sm)}}
 .runinfo{{margin-bottom:10px}} .runinfo summary{{cursor:pointer;color:var(--accent)}}
 .runinfo pre{{background:#0f172a;color:#e2e8f0;padding:12px 14px;border-radius:10px;
-  overflow-x:auto;font-size:12px;margin:8px 0 0}}
-@media(max-width:640px){{.hero{{grid-template-columns:1fr}}}}
+  overflow-x:auto;font-size:var(--fs-sm);margin:8px 0 0}}
+@media(max-width:640px){{.hero{{grid-template-columns:1fr}}
+  .glossary{{grid-template-columns:1fr;gap:2px var(--sp-2)}}
+  .glossary dt{{margin-top:var(--sp-2)}}}}
+@media print{{
+  body{{background:#fff}}
+  .wrap{{max-width:none;padding:0 12px}}
+  .band{{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+  .panel,.card,.hero-primary,.hero-foreign,.tablewrap,.methods{{box-shadow:none;
+    break-inside:avoid;page-break-inside:avoid}}
+  .methods[open],details{{break-inside:avoid}}
+  .methods,.runinfo{{border:1px solid var(--border)}}
+  details:not([open]) > *:not(summary){{display:revert}}
+  h2{{break-after:avoid}}
+  tbody tr:hover{{background:none}}
+}}
 """
 
 
-def build_report(input_dir, basename, output_path, offline=False):
-    """Build the HTML report. Returns the output path. Raises ImportError if plotly is missing."""
+def build_report(input_dir, basename, output_path, offline=True):
+    """Build the HTML report. Returns the output path. Raises ImportError if plotly is missing.
+    offline=True (default) embeds plotly.js for a fully self-contained, network-free file."""
     try:
         import plotly.graph_objects as go
     except ImportError as e:
@@ -515,6 +629,7 @@ def build_report(input_dir, basename, output_path, offline=False):
                        'highlighted windows deviate from the contig background, independent of protein hits.',
                        _composition_track_figure(go, comp_rows)))
 
+    charts = [c for c in charts if c[2] is not None]
     panels = ''
     for i, (caption, desc, fig) in enumerate(charts):
         include = (True if offline else 'cdn') if i == 0 else False
@@ -535,9 +650,11 @@ def build_report(input_dir, basename, output_path, offline=False):
 {_stat_cards(run_info, num_foreign)}
 {panels}
 <h2>Foreign insertions</h2>
-{_foreign_table(ins_rows)}
+{_foreign_table(ins_rows, comp_rows)}
 <h2>Organism conflicts</h2>
 {_conflicts_table(conflict_rows)}
+<h2>Methods &amp; interpretation</h2>
+{_methods_panel()}
 {_footer(run_info)}
 </div></body></html>
 """
@@ -553,7 +670,7 @@ def main(argv=None):
     argparser.add_argument('-i', '--input', required=True, help='Path to the parse output directory')
     argparser.add_argument('-b', '--basename', required=False, default='out', help='Basename of the parse outputs (default: "out")')
     argparser.add_argument('-o', '--output', required=False, default=None, help='Output HTML path (default: <input>/<basename>.report.html)')
-    argparser.add_argument('--offline', required=False, default=False, action='store_true', help='Embed plotly.js for a fully self-contained file (larger). Default: load plotly.js from CDN')
+    argparser.add_argument('--cdn', required=False, default=False, action='store_true', help='Load plotly.js from a CDN instead of embedding it (smaller file, requires network to view). Default: fully self-contained, offline')
     args = argparser.parse_args(argv)
 
     if not os.path.isdir(args.input):
@@ -562,7 +679,7 @@ def main(argv=None):
     output_path = args.output or os.path.join(args.input, args.basename + '.report.html')
 
     try:
-        build_report(args.input, args.basename, output_path, offline=args.offline)
+        build_report(args.input, args.basename, output_path, offline=not args.cdn)
     except ImportError as e:
         log.error(str(e))
         return 1

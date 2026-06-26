@@ -74,7 +74,8 @@ argparser.add_argument('--foreign_rank_threshold',required=False,default='family
 argparser.add_argument('--composition_scan',required=False,default=False,action='store_true',help='Write <basename>.composition.tsv: a sliding-window GC/tetranucleotide anomaly scan of each contig (requires --query). Flags compositionally atypical regions independent of protein hits, complementing the protein-family foreign detection (default: off)')
 argparser.add_argument('--composition_window',required=False,default=5000,type=int,help='Window size in bp for --composition_scan (default: 5000)')
 argparser.add_argument('--composition_step',required=False,default=2500,type=int,help='Step size in bp between windows for --composition_scan (default: 2500)')
-argparser.add_argument('--composition_zthreshold',required=False,default=2.5,type=float,help='Absolute z-score (GC or tetranucleotide) at which a window is flagged anomalous in --composition_scan (default: 2.5)')
+argparser.add_argument('--composition_fdr',required=False,default=0.05,type=float,help='Benjamini-Hochberg false-discovery-rate q-value cutoff for flagging a window anomalous in --composition_scan. This is the primary significance gate (default: 0.05)')
+argparser.add_argument('--composition_zthreshold',required=False,default=2.5,type=float,help='Optional secondary |z| gate (GC or tetranucleotide) for --composition_scan: a window also counts as anomalous if its score reaches this, regardless of FDR. Heuristic; set high to disable (default: 2.5)')
 
 ##/
 ## parse input
@@ -102,6 +103,7 @@ foreign_rank_threshold = args.foreign_rank_threshold
 composition_scan = args.composition_scan
 composition_window = args.composition_window
 composition_step = args.composition_step
+composition_fdr = args.composition_fdr
 composition_zthreshold = args.composition_zthreshold
 ##/
 ## Load optional NCBI taxonomy for rank-aware family/genus and graded foreign calls
@@ -667,11 +669,13 @@ def get_winner(input_diamond_idxs,expected_ident=90,ident_ignore_thresh=0,exclud
     # get best candidate
     candidate_winner = candidates_sorted[0][0]
     #/
-    # compute the LCA over candidates whose mean identity ties with the winner (within lca_margin).
+    # compute the LCA over candidates whose median identity ties with the winner (within lca_margin).
     # This exposes taxonomic ambiguity instead of silently committing to one best hit.
-    winner_mean_ident = mean(taxids_hits_idents_filt[candidate_winner])
+    # Median (not mean) for consistency with assignment_confidence, which grades the
+    # same identity signal, and for robustness to a few outlier hits.
+    winner_median_ident = median(taxids_hits_idents_filt[candidate_winner])
     tied_taxids = [taxid for taxid,idents in taxids_hits_idents_filt.items()
-                   if mean(idents) >= winner_mean_ident - lca_margin]
+                   if median(idents) >= winner_median_ident - lca_margin]
     tied_lineages = [taxids_sID_entry[taxid]['organism_classification'] for taxid in tied_taxids
                      if taxid in taxids_sID_entry]
     lca_lineage = global_functions.lca_of_lineages(tied_lineages)
@@ -972,7 +976,9 @@ for ctg,assignment_data in ctgs_organisms_assignments_data.items():
                         tmp_save['insertion_gc'] = global_functions.gc_content(ins_seq)
                         tmp_save['host_gc'] = global_functions.gc_content(host_seq)
                         tmp_save['gc_deviation'] = round(tmp_save['insertion_gc'] - tmp_save['host_gc'], 4)
-                        tmp_save['tetra_deviation'] = global_functions.tetranucleotide_deviation(ins_seq, host_seq)
+                        # tetranucleotide-usage-deviation z of the insert vs the host's own
+                        # variability; None when the insert is too short to trust (length gate)
+                        tmp_save['tetra_zscore'] = global_functions.tetranucleotide_zscore(ins_seq, host_seq)
                 #/
                 # if there was no info about what was inserted, then save it and move on
                 if not ins_range_enum in ins_ranges_insertions:
@@ -1126,9 +1132,9 @@ def assignment_confidence(idents_median, resolved_rank):
     database mapping to its nearest relative) shows a low median even if a few hits
     are strong. resolved_rank (the rank the tied candidates share) is reported
     alongside as the breadth of taxonomic ambiguity."""
-    if idents_median >= 95:
+    if idents_median >= global_functions.STAT_PARAMS['assignment_high_identity']:
         return 'high'
-    if idents_median >= 85:
+    if idents_median >= global_functions.STAT_PARAMS['assignment_medium_identity']:
         return 'medium'
     return 'low'
 
@@ -1211,8 +1217,8 @@ with (open(output_path+'/'+output_basename+'.query.tsv','w') as nf_ctg,
               'target_family','target_genus','target_lineage','target_name','target_taxid','foreign_insertion',
               'divergence_rank','foreign_call',
               'identity_global','alen_AA','alen_nucl',
-              'insertion_gc','host_gc','gc_deviation','tetra_deviation',
-              'taxonomic_distance','confidence','call']
+              'insertion_gc','host_gc','gc_deviation','tetra_zscore',
+              'taxonomic_distance','confidence','call','n_signals','evidence']
 
     nf_ins.write('\t'.join(map(str,header))+'\n')
     
@@ -1362,36 +1368,37 @@ with (open(output_path+'/'+output_basename+'.query.tsv','w') as nf_ctg,
                 ins_gc = INS.get('insertion_gc','')
                 host_gc = INS.get('host_gc','')
                 gc_dev = INS.get('gc_deviation','')
-                tetra_dev = INS.get('tetra_deviation', None)
+                tetra_z = INS.get('tetra_zscore', None)
                 #/
                 # confidence score combining taxonomy, composition and identification quality
                 ins_lineage_list = taxids_sID_entry[ins_taxid]['organism_classification']
                 target_lineage_list = taxids_sID_entry[target_taxid]['organism_classification']
                 tax_distance = global_functions.taxonomic_distance(target_lineage_list, ins_lineage_list)
-                ins_coverage = INS['insertion_data'].get('r_aln_frac', 0.0)
+                ins_coverage = INS['insertion_data'].get('r_aln_frac', None)
                 ins_identity = INS.get('insertion_ident', ident)
                 gc_dev_for_score = gc_dev if gc_dev != '' else None
-                confidence, call = global_functions.insertion_confidence(
-                    ins_identity, ins_coverage, gc_dev_for_score, tetra_dev, tax_distance)
+                confidence, call, n_signals, evidence = global_functions.insertion_confidence(
+                    ins_identity, ins_coverage, gc_dev_for_score, tetra_z, tax_distance)
                 #/
                 # graded foreign tier: "foreign" when rank-foreign; "suspect" when within the
                 # threshold but compositionally anomalous with a confident identification;
                 # otherwise "native".
+                suspect_gc = global_functions.STAT_PARAMS['gc_deviation_suspect']
                 if ins_and_target_different_family:
                     foreign_call = 'foreign'
-                elif call in ('high', 'medium') and gc_dev_for_score is not None and abs(gc_dev_for_score) >= 0.10:
+                elif call in ('high', 'medium') and gc_dev_for_score is not None and abs(gc_dev_for_score) >= suspect_gc:
                     foreign_call = 'suspect'
                 else:
                     foreign_call = 'native'
                 #/
-                tetra_out = tetra_dev if tetra_dev is not None else ''
+                tetra_out = tetra_z if tetra_z is not None else ''
                 writeArr = [ insertion_name,insertion_site_name,qname,qcoords_format,
                             ins_family,ins_genus,ins_lineage,ins_taxid_name,ins_taxid,
                             target_family,target_genus,target_lineage,target_taxid_name,target_taxid,
                             ins_and_target_different_family,divergence_rank,foreign_call,
                             ident,alen_AA,alen_nucl,
                             ins_gc,host_gc,gc_dev,tetra_out,
-                            tax_distance,confidence,call ]
+                            tax_distance,confidence,call,n_signals,evidence ]
 
                 nf_ins.write('\t'.join(map(str,writeArr))+'\n')
                 #/
@@ -1415,14 +1422,31 @@ if composition_scan:
         for ins in summary_insertions:
             if ins['foreign']:
                 foreign_loci.setdefault(ins['contig'], []).append(ins['coords'])
-        n_anom = 0
+        # First pass: per-contig window statistics; pool every window so the FDR is
+        # controlled across the whole genome rather than per contig.
+        per_contig = []      # (contig, reason, windows)
+        pooled = []
+        for ctg, seq in query_sequences.items():
+            res = global_functions.composition_anomalies(
+                seq, window=composition_window, step=composition_step)
+            per_contig.append((ctg, res['reason'], res['windows']))
+            pooled.extend(res['windows'])
+        # Benjamini-Hochberg q-values + anomalous flag across the pooled windows.
+        global_functions.fdr_label_windows(pooled, fdr=composition_fdr,
+                                           z_secondary=composition_zthreshold)
+        n_anom = sum(1 for w in pooled if w['anomalous'])
+        n_untestable = sum(1 for _, reason, _ in per_contig if reason != 'ok')
         with open(output_path+'/'+output_basename+'.composition.tsv','w') as nf_comp:
-            header = ['contig','start','end','gc','gc_z','tetra_dev','tetra_z','score','anomalous','overlaps_foreign_ins','tier']
+            header = ['contig','start','end','gc','gc_z','tetra_dev','tetra_z','score',
+                      'p_value','q_value','anomalous','overlaps_foreign_ins','tier','reason']
             nf_comp.write('\t'.join(header)+'\n')
-            for ctg, seq in query_sequences.items():
-                windows = global_functions.composition_anomalies(
-                    seq, window=composition_window, step=composition_step,
-                    z_threshold=composition_zthreshold)
+            for ctg, reason, windows in per_contig:
+                if reason != 'ok':
+                    # contig too short / too few windows to estimate a background: flag
+                    # explicitly so the report does not read it as "clean".
+                    row = [ctg,'','','','','','','','','',False,False,'untestable',reason]
+                    nf_comp.write('\t'.join(map(str,row))+'\n')
+                    continue
                 loci = foreign_loci.get(ctg, [])
                 for w in windows:
                     overlaps = any(not (w['end'] < a or w['start'] > b) for (a,b) in loci)
@@ -1432,11 +1456,13 @@ if composition_scan:
                         tier = 'strong'        # compositionally anomalous AND a foreign protein hit
                     else:
                         tier = 'candidate'     # anomalous with no protein signal (possible non-coding/HGT island)
-                    if w['anomalous']: n_anom += 1
                     row = [ctg, w['start'], w['end'], w['gc'], w['gc_z'], w['tetra_dev'],
-                           w['tetra_z'], w['score'], w['anomalous'], overlaps, tier]
+                           w['tetra_z'], w['score'], round(w['p_value'],6), w['q_value'],
+                           w['anomalous'], overlaps, tier, reason]
                     nf_comp.write('\t'.join(map(str,row))+'\n')
-        print(f'... done! Flagged {n_anom} anomalous window(s) -> {output_basename}.composition.tsv')
+        print(f'... done! Flagged {n_anom} anomalous window(s) at FDR<={composition_fdr}'
+              f'{f"; {n_untestable} contig(s) untestable" if n_untestable else ""}'
+              f' -> {output_basename}.composition.tsv')
 ##/
 
 ## Write calls (INS/DEL; large identified insertions are reported separately in .ins.tsv)

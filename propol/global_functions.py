@@ -92,6 +92,123 @@ def init(inp_dict,key,value):
     if not key in inp_dict:     inp_dict[key] = value
 ###/
 
+### Statistical constants and calibration
+# Single source of truth for the scoring thresholds and weights that were
+# previously scattered as inline magic numbers. Defaults below are the documented
+# fallbacks; `propol calibrate` may overwrite them via _calibration.json (loaded
+# once at import). Each value carries a short rationale.
+import json as _json
+import math as _math
+import os as _os
+
+_STAT_DEFAULTS = {
+    # insertion_confidence linear blend (weights renormalised over present signals)
+    'confidence_weight_taxonomy': 0.45,      # taxonomic separation of host vs donor
+    'confidence_weight_composition': 0.30,   # GC + tetranucleotide deviation
+    'confidence_weight_quality': 0.25,       # identity to + coverage of the donor
+    'confidence_high': 0.66,                 # score >= -> 'high'
+    'confidence_medium': 0.40,               # score >= -> 'medium', else 'low'
+    'gc_deviation_saturate': 0.15,           # |GC dev| at which the GC signal saturates to 1
+    'gc_deviation_suspect': 0.10,            # |GC dev| flagging a within-threshold "suspect"
+    'tetra_z_saturate': 3.0,                 # |tetra z| at which the tetranucleotide signal saturates to 1
+    # organism assignment confidence (median identity of the winning call)
+    'assignment_high_identity': 95.0,        # median identity >= -> 'high'
+    'assignment_medium_identity': 85.0,      # median identity >= -> 'medium', else 'low'
+    # composition anomaly scan
+    'composition_window': 5000,
+    'composition_step': 2500,
+    'composition_min_windows': 6,            # too few windows to estimate a background
+    'composition_fdr': 0.05,                 # Benjamini-Hochberg q-value cutoff
+    'composition_zthreshold': 2.5,           # optional secondary |z| gate (heuristic)
+    # minimum insert length (bp) below which tetranucleotide signals are too noisy
+    'tetra_min_length': 1000,
+}
+
+
+def _load_calibration():
+    """Overlay calibrated values from propol/_calibration.json onto the defaults.
+    Missing file or bad keys fall back silently to the documented defaults."""
+    values = dict(_STAT_DEFAULTS)
+    path = _os.path.join(_os.path.dirname(__file__), '_calibration.json')
+    try:
+        with open(path) as fh:
+            loaded = _json.load(fh)
+        for key, val in loaded.items():
+            if key in values and isinstance(val, (int, float)):
+                values[key] = val
+    except (OSError, ValueError):
+        pass
+    return values
+
+
+STAT_PARAMS = _load_calibration()
+
+
+def _median(values):
+    """Median of a non-empty numeric sequence."""
+    s = sorted(values)
+    n = len(s)
+    mid = n // 2
+    if n % 2:
+        return s[mid]
+    return (s[mid - 1] + s[mid]) / 2.0
+
+
+def _robust_z(values):
+    """Leave-one-out robust z-scores via median / MAD.
+
+    For each element the location (median) and scale (MAD) are estimated from the
+    *other* values, so a strong outlier cannot deflate its own score. MAD is scaled
+    by 1.4826 to be a consistent estimator of the standard deviation under
+    normality. When the MAD is exactly zero -- which happens when more than half the
+    values are identical (low-entropy/periodic windows) -- it falls back to the
+    sample standard deviation of the rest, so a genuine outlier is still detected.
+    Returns 0.0 only where both scale estimates are zero (no spread at all).
+    """
+    n = len(values)
+    if n < 2:
+        return [0.0] * n
+    zs = []
+    for i in range(n):
+        rest = values[:i] + values[i+1:]
+        med = _median(rest)
+        scale = 1.4826 * _median([abs(v - med) for v in rest])
+        if scale == 0:
+            mean_rest = sum(rest) / len(rest)
+            var = sum((v - mean_rest) ** 2 for v in rest) / (len(rest) - 1) if len(rest) > 1 else 0.0
+            scale = var ** 0.5
+            med = mean_rest
+        zs.append(0.0 if scale == 0 else (values[i] - med) / scale)
+    return zs
+
+
+def _two_sided_p(z):
+    """Two-sided p-value of a z-score under the standard normal."""
+    return _math.erfc(abs(z) / _math.sqrt(2.0))
+
+
+def benjamini_hochberg(pvalues):
+    """Benjamini-Hochberg FDR q-values for a list of p-values (input order preserved).
+
+    Standard step-up procedure with monotone enforcement; q-values are clamped to
+    [0, 1]. Note: the windows of a sliding scan overlap, so the p-values are
+    autocorrelated and the resulting FDR control is approximate, not exact.
+    """
+    n = len(pvalues)
+    if n == 0:
+        return []
+    order = sorted(range(n), key=lambda i: pvalues[i])
+    q = [0.0] * n
+    prev = 1.0
+    for rank in range(n - 1, -1, -1):
+        i = order[rank]
+        val = pvalues[i] * n / (rank + 1)
+        prev = min(prev, val)
+        q[i] = max(0.0, min(prev, 1.0))
+    return q
+###/
+
+
 ### GC content
 def gc_content(sequence):
     """Compute GC fraction of a nucleotide sequence. Ambiguous bases (N) are excluded."""
@@ -211,7 +328,9 @@ def tetranucleotide_deviation(seq1, seq2, k=4):
     (default tetranucleotide) frequency profiles. Returns a value in [0, 1]
     (Manhattan distance halved): 0 = identical composition, 1 = no shared k-mers.
     Returns None if either sequence is too short / has no valid k-mers.
-    Note: short sequences give noisy estimates; most informative for longer inserts."""
+    Note: short sequences give noisy estimates; most informative for longer inserts.
+    Retained for the sliding-window scan; insertion scoring uses
+    tetranucleotide_zscore() which standardises against the host's own variability."""
     f1 = _kmer_frequencies(seq1, k)
     f2 = _kmer_frequencies(seq2, k)
     if f1 is None or f2 is None:
@@ -219,6 +338,71 @@ def tetranucleotide_deviation(seq1, seq2, k=4):
     keys = set(f1) | set(f2)
     manhattan = sum(abs(f1.get(kmer, 0.0) - f2.get(kmer, 0.0)) for kmer in keys)
     return round(manhattan / 2.0, 4)
+
+
+def _tud_profile(sequence, k=4):
+    """Tetranucleotide usage-deviation profile: observed minus Markov-0 expected
+    k-mer frequencies (the standard, length-robust HGT compositional signature).
+    Expected frequency of a k-mer is the product of its mononucleotide frequencies.
+    Returns a dict kmer->deviation, or None if the sequence yields no valid k-mers."""
+    obs = _kmer_frequencies(sequence, k)
+    mono = _kmer_frequencies(sequence, 1)
+    if obs is None or mono is None:
+        return None
+    dev = {}
+    for kmer in obs:
+        exp = 1.0
+        for c in kmer:
+            exp *= mono.get(c, 0.0)
+        dev[kmer] = obs[kmer] - exp
+    return dev
+
+
+def _profile_distance(p1, p2):
+    """Half-Manhattan distance between two k-mer/deviation profiles (dicts)."""
+    keys = set(p1) | set(p2)
+    return sum(abs(p1.get(kmer, 0.0) - p2.get(kmer, 0.0)) for kmer in keys) / 2.0
+
+
+def tetranucleotide_zscore(insert, host, k=4, chunks_min=8):
+    """Standardised compositional atypicality of an insert versus its host contig.
+
+    Both sequences are reduced to a tetranucleotide usage-deviation (TUD) profile
+    (observed minus Markov-0 expected k-mer frequencies). The insert's TUD distance
+    to the whole-host profile is then expressed as a robust z-score against the
+    host's own internal variability: the host is split into insert-sized chunks and
+    each chunk's TUD distance to the whole host forms the null (median / MAD scaled
+    by 1.4826). Positive = compositionally atypical for this host; ~0 = typical.
+
+    Returns None when the insert is shorter than `tetra_min_length`, or the host is
+    too short to yield `chunks_min` chunks to estimate the null (signal too noisy
+    to trust). This is the length gate that keeps short inserts out of the score.
+    """
+    if len(str(insert)) < STAT_PARAMS['tetra_min_length']:
+        return None
+    host_s = str(host).upper()
+    host_prof = _tud_profile(host_s, k)
+    ins_prof = _tud_profile(insert, k)
+    if host_prof is None or ins_prof is None:
+        return None
+    win = len(str(insert))
+    starts = list(range(0, len(host_s) - win + 1, win))
+    if len(starts) < chunks_min:
+        return None
+    dists = []
+    for s in starts:
+        cp = _tud_profile(host_s[s:s + win], k)
+        if cp is not None:
+            dists.append(_profile_distance(cp, host_prof))
+    if len(dists) < chunks_min:
+        return None
+    med = _median(dists)
+    mad = _median([abs(d - med) for d in dists])
+    scale = 1.4826 * mad
+    ins_dist = _profile_distance(ins_prof, host_prof)
+    if scale == 0:
+        return 0.0
+    return round((ins_dist - med) / scale, 3)
 
 
 def lca_of_lineages(lineages):
@@ -255,96 +439,128 @@ def taxonomic_distance(lineage_a, lineage_b):
     return round(1.0 - shared / max(len(lineage_a), len(lineage_b)), 4)
 
 
-def insertion_confidence(identity, coverage, gc_deviation, tetra_deviation, tax_distance):
-    """Combine evidence into a foreign-insertion confidence score in [0, 1] and a
-    label ('high'/'medium'/'low').
+def insertion_confidence(identity, coverage, gc_deviation, tetra_zscore, tax_distance):
+    """Combine the available evidence into a foreign-insertion *heuristic evidence
+    index* in [0, 1] (NOT a probability) plus a label, the number of contributing
+    signals, and which signals contributed.
 
-    Signals (each higher = more confidently a genuine, recent foreign insertion):
-      - tax_distance:    taxonomic separation of host and inserted protein (0..1)
-      - compositional:   GC and tetranucleotide deviation of the insert vs host
-      - quality:         identification quality (identity to + coverage of the donor)
+    Three top-level components, each in [0, 1]:
+      - taxonomy:    taxonomic separation of host and inserted protein (tax_distance)
+      - composition: GC and tetranucleotide-usage-deviation z of the insert vs host
+      - quality:     identification quality (identity to + coverage of the donor)
 
-    gc_deviation may be signed (only magnitude matters) or None; tetra_deviation in
-    [0,1] or None; if both compositional signals are unavailable a neutral 0.5 is used.
-    Weights: 0.45 taxonomy, 0.30 compositional, 0.25 identification quality."""
-    ident_norm = max(0.0, min(identity / 100.0, 1.0))
-    cov_norm = max(0.0, min(coverage, 1.0))
-    quality = (ident_norm + cov_norm) / 2.0
+    Missing data is handled explicitly rather than imputed: any component whose
+    inputs are all None is dropped and the remaining weights are renormalised, so a
+    sparse-evidence insert is never silently pushed toward a favourable 0.5. Pass
+    None for an unavailable input. Returns (score, label, n_signals, evidence) where
+    evidence is a comma-joined list of the contributing component names.
 
-    components = []
+    Weights and thresholds come from STAT_PARAMS (calibratable via _calibration.json).
+    """
+    P = STAT_PARAMS
+    components = []  # (weight, value, name)
+
+    if tax_distance is not None:
+        components.append((P['confidence_weight_taxonomy'],
+                           max(0.0, min(tax_distance, 1.0)), 'taxonomy'))
+
+    comp_sub = []
     if gc_deviation is not None:
-        components.append(min(abs(gc_deviation) / 0.15, 1.0))   # >=15% GC deviation saturates
-    if tetra_deviation is not None:
-        components.append(min(max(tetra_deviation, 0.0), 1.0))
-    compositional = sum(components) / len(components) if components else 0.5
+        comp_sub.append(min(abs(gc_deviation) / P['gc_deviation_saturate'], 1.0))
+    if tetra_zscore is not None:
+        comp_sub.append(min(abs(tetra_zscore) / P['tetra_z_saturate'], 1.0))
+    if comp_sub:
+        components.append((P['confidence_weight_composition'],
+                           sum(comp_sub) / len(comp_sub), 'composition'))
 
-    score = 0.45 * tax_distance + 0.30 * compositional + 0.25 * quality
+    if identity is not None:
+        ident_norm = max(0.0, min(identity / 100.0, 1.0))
+        cov_norm = max(0.0, min(coverage, 1.0)) if coverage is not None else 0.0
+        components.append((P['confidence_weight_quality'],
+                           (ident_norm + cov_norm) / 2.0, 'quality'))
+
+    if not components:
+        return 0.0, 'low', 0, ''
+
+    wsum = sum(w for w, _, _ in components)
+    score = sum(w * v for w, v, _ in components) / wsum
     score = round(max(0.0, min(score, 1.0)), 4)
-    if score >= 0.66:
+    if score >= P['confidence_high']:
         label = 'high'
-    elif score >= 0.40:
+    elif score >= P['confidence_medium']:
         label = 'medium'
     else:
         label = 'low'
-    return score, label
+    evidence = ','.join(name for _, _, name in components)
+    return score, label, len(components), evidence
 ###/
 
 
 ### Standalone sliding-window compositional anomaly scan
-def composition_anomalies(sequence, window=5000, step=2500, z_threshold=2.5, min_windows=6):
-    """Flag compositionally anomalous windows of a single contig.
+def composition_anomalies(sequence, window=None, step=None, min_windows=None):
+    """Compute compositional statistics for the sliding windows of a single contig.
 
     Independent of any protein alignment: slides a window along the contig and
     compares each window's nucleotide composition to the contig's own background.
-    Two signals are used and each is z-scored across all windows of the contig:
+    Two signals are robustly z-scored (median / MAD, leave-one-out so an outlier
+    window cannot deflate its own score) across all windows of the contig:
       - GC fraction (gc_z)
       - tetranucleotide deviation vs the whole-contig profile (tetra_z)
-    A window is flagged anomalous when either |z| reaches z_threshold; score is the
-    larger of the two magnitudes. This complements the protein-family approach by
-    catching horizontally transferred / non-coding islands that carry no usable
-    protein hit.
+    Each window gets a two-sided p-value combining the two tests (the smaller tail,
+    Bonferroni-corrected for the two signals), so the larger of two correlated
+    z-scores does not silently inflate significance. The anomalous/q_value decision
+    is NOT made here -- pass the pooled windows of every contig to
+    fdr_label_windows() so multiple-testing is controlled across the whole genome.
 
-    Coordinates are 1-based inclusive. The last window is anchored to the contig
-    end so the tail is covered. Returns [] when the contig is shorter than one
-    window or yields fewer than min_windows windows (too few to estimate a
-    background). Each entry:
-      {start, end, gc, gc_z, tetra_dev, tetra_z, score, anomalous}
+    Window/step/min_windows default to STAT_PARAMS. Coordinates are 1-based
+    inclusive; the final window is anchored to the contig end. Returns a dict:
+      {'reason': 'ok'|'too_short'|'too_few_windows', 'windows': [...]}
+    Each window: {start, end, gc, gc_z, tetra_dev, tetra_z, score, p_value}.
+    Overlapping windows are autocorrelated, so downstream FDR control is approximate.
     """
+    window = STAT_PARAMS['composition_window'] if window is None else window
+    step = STAT_PARAMS['composition_step'] if step is None else step
+    min_windows = STAT_PARAMS['composition_min_windows'] if min_windows is None else min_windows
+
     seq = str(sequence).upper()
     L = len(seq)
     if L < window:
-        return []
+        return {'reason': 'too_short', 'windows': []}
 
-    # window start offsets (0-based), with the final window anchored to the end
     starts = list(range(0, L - window + 1, step))
     if starts[-1] != L - window:
         starts.append(L - window)
     if len(starts) < min_windows:
-        return []
+        return {'reason': 'too_few_windows', 'windows': []}
 
-    whole_profile_ref = seq  # tetranucleotide deviation is measured against the whole contig
     rows = []
     for s in starts:
         sub = seq[s:s + window]
-        gc = gc_content(sub)
-        tetra = tetranucleotide_deviation(sub, whole_profile_ref)
-        rows.append({'start': s + 1, 'end': s + window, 'gc': gc,
+        tetra = tetranucleotide_deviation(sub, seq)  # vs whole-contig profile
+        rows.append({'start': s + 1, 'end': s + window, 'gc': gc_content(sub),
                      'tetra_dev': tetra if tetra is not None else 0.0})
 
-    def _z(values):
-        n = len(values)
-        m = sum(values) / n
-        var = sum((v - m) ** 2 for v in values) / n
-        sd = var ** 0.5
-        return [0.0 if sd == 0 else (v - m) / sd for v in values]
-
-    gc_z = _z([r['gc'] for r in rows])
-    tetra_z = _z([r['tetra_dev'] for r in rows])
+    gc_z = _robust_z([r['gc'] for r in rows])
+    tetra_z = _robust_z([r['tetra_dev'] for r in rows])
     for r, gz, tz in zip(rows, gc_z, tetra_z):
         r['gc_z'] = round(gz, 3)
         r['tetra_z'] = round(tz, 3)
         r['score'] = round(max(abs(gz), abs(tz)), 3)
-        r['anomalous'] = (abs(gz) >= z_threshold) or (abs(tz) >= z_threshold)
-    return rows
+        # combine the two correlated one-window tests: smaller tail, x2 (Bonferroni)
+        r['p_value'] = min(1.0, 2.0 * min(_two_sided_p(gz), _two_sided_p(tz)))
+    return {'reason': 'ok', 'windows': rows}
+
+
+def fdr_label_windows(windows, fdr=None, z_secondary=None):
+    """Add q_value and anomalous to pooled composition windows (in place) and return
+    them. q_value is Benjamini-Hochberg over every window's p_value; a window is
+    anomalous when q_value <= fdr (primary) or, if z_secondary is given, when its
+    score reaches that |z| gate (heuristic fallback). Defaults from STAT_PARAMS."""
+    fdr = STAT_PARAMS['composition_fdr'] if fdr is None else fdr
+    qvals = benjamini_hochberg([w['p_value'] for w in windows])
+    for w, q in zip(windows, qvals):
+        w['q_value'] = round(q, 4)
+        w['anomalous'] = (q <= fdr) or (z_secondary is not None and w['score'] >= z_secondary)
+    return windows
 ###/
 

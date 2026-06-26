@@ -73,11 +73,11 @@ INS_HEADER = ['ins_name', 'ins_site', 'ins_loci_name', 'ins_loci_coordinates', '
               'ins_genus', 'ins_lineage', 'ins_organism', 'ins_taxid', 'target_family', 'target_genus',
               'target_lineage', 'target_name', 'target_taxid', 'foreign_insertion',
               'divergence_rank', 'foreign_call', 'identity_global',
-              'alen_AA', 'alen_nucl', 'insertion_gc', 'host_gc', 'gc_deviation', 'tetra_deviation',
-              'taxonomic_distance', 'confidence', 'call']
+              'alen_AA', 'alen_nucl', 'insertion_gc', 'host_gc', 'gc_deviation', 'tetra_zscore',
+              'taxonomic_distance', 'confidence', 'call', 'n_signals', 'evidence']
 
 COMP_HEADER = ['contig', 'start', 'end', 'gc', 'gc_z', 'tetra_dev', 'tetra_z', 'score',
-               'anomalous', 'overlaps_foreign_ins', 'tier']
+               'p_value', 'q_value', 'anomalous', 'overlaps_foreign_ins', 'tier', 'reason']
 
 
 def _write_outputs(d):
@@ -92,7 +92,8 @@ def _write_outputs(d):
         f.write('\t'.join(['FOREIGNP', 'HOSTP', 'ctg1', '121-240', 'Bacillaceae', 'Bacillus', 'Bacteria',
                            'Foreign organism', '200', 'Enterobacteriaceae', 'Escherichia', 'Bacteria',
                            'Host organism', '100', 'True', 'order', 'foreign', '98.0', '40', '120',
-                           '1.0', '0.34', '0.66', '0.5', '0.83', '0.88', 'high']) + '\n')
+                           '1.0', '0.34', '0.66', '3.2', '0.83', '0.88', 'high', '3',
+                           'taxonomy,composition,quality']) + '\n')
     with open(os.path.join(d, 'syn.run_info.json'), 'w') as f:
         json.dump({'propol_version': '1.0.0', 'timestamp': '2026-06-22T00:00:00',
                    'command': ['parse', '-i', 'x.blast', '-s', 'm.tsv', '-o', 'out', '-b', 'syn'],
@@ -125,6 +126,13 @@ def test_build_report_end_to_end(tmp_path):
     assert 'Run details' in page                         # provenance command block
     assert 'hash(' not in page                           # no leftover debug
     assert '359' in page  # bp value present (formatted)
+    # rigor content: methods/glossary + per-insertion evidence breakdown
+    assert 'Methods, glossary' in page                   # methods & caveats panel
+    assert 'heuristic evidence index' in page            # honest definition of confidence
+    assert 'taxonomy, composition, quality' in page      # evidence signals surfaced
+    assert 'comp. q' in page                              # composition q-value column
+    # offline by default: plotly.js embedded, not a CDN <script src>
+    assert '<script src="https://cdn.plot.ly' not in page
 
 
 def test_report_includes_composition_track(tmp_path):
@@ -134,12 +142,25 @@ def test_report_includes_composition_track(tmp_path):
     # add a composition scan with one anomalous window
     with open(os.path.join(d, 'syn.composition.tsv'), 'w') as f:
         f.write('\t'.join(COMP_HEADER) + '\n')
-        f.write('\t'.join(['ctg1', '1', '5000', '0.40', '0.1', '0.02', '0.1', '0.1', 'False', 'False', 'background']) + '\n')
-        f.write('\t'.join(['ctg1', '20001', '25000', '0.72', '3.4', '0.18', '3.1', '3.4', 'True', 'False', 'candidate']) + '\n')
+        f.write('\t'.join(['ctg1', '1', '5000', '0.40', '0.1', '0.02', '0.1', '0.1', '0.9', '0.95', 'False', 'False', 'background', 'ok']) + '\n')
+        f.write('\t'.join(['ctg1', '20001', '25000', '0.72', '3.4', '0.18', '3.1', '3.4', '0.0007', '0.01', 'True', 'False', 'candidate', 'ok']) + '\n')
     out = os.path.join(d, 'syn.report.html')
     report.build_report(d, 'syn', out)
     page = open(out).read()
     assert 'Compositional anomaly scan' in page
+
+
+def test_report_untestable_contig_does_not_crash(tmp_path):
+    pytest.importorskip('plotly')
+    d = str(tmp_path)
+    _write_outputs(d)
+    # an untestable contig carries empty stats; the track must skip it cleanly
+    with open(os.path.join(d, 'syn.composition.tsv'), 'w') as f:
+        f.write('\t'.join(COMP_HEADER) + '\n')
+        f.write('\t'.join(['ctg2', '', '', '', '', '', '', '', '', '', 'False', 'False', 'untestable', 'too_short']) + '\n')
+    out = os.path.join(d, 'syn.report.html')
+    report.build_report(d, 'syn', out)
+    assert os.path.exists(out)
 
 
 def test_report_handles_no_insertions(tmp_path):

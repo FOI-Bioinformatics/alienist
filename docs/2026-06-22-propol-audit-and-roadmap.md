@@ -225,6 +225,15 @@ All additive; keeps DIAMOND and the existing winner pipeline.
 5. Validation harness. Extend the golden test into a small labelled benchmark
    (the two known inserts plus a couple of negative controls) reporting
    precision/recall, so methodology changes are measured, not asserted.
+   [DONE 2026-06-26] Implemented as `propol calibrate` (`propol/calibrate.py`):
+   pairs parse `*.ins.tsv` outputs with per-case `truth.json`, reports
+   precision/recall + ROC/PR over the confidence threshold, and writes the chosen
+   high/medium cut-offs to `propol/_calibration.json`. A follow-up statistical pass
+   also put the composition scan on a robust-z + Benjamini-Hochberg FDR footing,
+   replaced the raw tetranucleotide metric with a usage-deviation z-score (length
+   gated), and made `insertion_confidence` drop missing signals instead of imputing
+   a favourable default (the score is documented as a heuristic index, not a
+   probability).
 
 ### Track 4 -- UX and outputs (P1/P2)
 1. Finish the stubbed outputs: implement `.calls.tsv` (merge INS/DEL sorted by

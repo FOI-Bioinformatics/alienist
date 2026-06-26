@@ -145,12 +145,13 @@ class Taxonomy:
         return None
 
     def divergence_rank(self, taxid_a, taxid_b):
-        """Finest standard rank at which a and b diverge.
+        """Coarsest standard rank at which a and b diverge.
 
-        Returns one of STANDARD_RANKS (the finest rank where their ancestors
-        differ), 'same' if they share an ancestor at every standard rank they
-        both define, or None if either taxid is unknown. A larger rank means a
-        more distant pair (e.g. 'superkingdom' = cross-kingdom).
+        Returns one of STANDARD_RANKS (the coarsest rank where their ancestors
+        differ, i.e. how far apart the pair is), 'same' if they share an ancestor
+        at every standard rank they both define, or None if either taxid is
+        unknown. A coarser rank means a more distant pair (e.g. 'superkingdom' =
+        cross-kingdom; 'genus' = two genera in one family).
         """
         if taxid_a not in self.parent or taxid_b not in self.parent:
             return None

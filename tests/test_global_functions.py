@@ -205,27 +205,53 @@ def test_taxdistance_empty_is_one():
 
 def test_confidence_foreign_high():
     # cross-superkingdom, strong GC + tetra deviation, high identity & coverage
-    score, label = gf.insertion_confidence(identity=95, coverage=1.0,
-                                           gc_deviation=0.25, tetra_deviation=0.6,
-                                           tax_distance=0.9)
+    score, label, n, ev = gf.insertion_confidence(identity=95, coverage=1.0,
+                                                  gc_deviation=0.25, tetra_zscore=4.0,
+                                                  tax_distance=0.9)
     assert label == 'high' and score >= 0.66
+    assert n == 3 and ev == 'taxonomy,composition,quality'
 
 
 def test_confidence_native_low():
     # same family, negligible composition deviation, modest identity
-    score, label = gf.insertion_confidence(identity=60, coverage=0.5,
-                                           gc_deviation=0.01, tetra_deviation=0.05,
-                                           tax_distance=0.1)
+    score, label, _, _ = gf.insertion_confidence(identity=60, coverage=0.5,
+                                                 gc_deviation=0.01, tetra_zscore=0.2,
+                                                 tax_distance=0.1)
     assert label == 'low' and score < 0.40
 
 
 def test_confidence_ranks_foreign_above_native():
-    foreign, _ = gf.insertion_confidence(95, 1.0, 0.25, 0.6, 0.9)
-    native, _ = gf.insertion_confidence(95, 1.0, 0.01, 0.05, 0.1)
+    foreign = gf.insertion_confidence(95, 1.0, 0.25, 4.0, 0.9)[0]
+    native = gf.insertion_confidence(95, 1.0, 0.01, 0.2, 0.1)[0]
     assert foreign > native
 
 
-def test_confidence_neutral_when_no_composition():
-    # missing GC and tetra -> compositional term is neutral, score still computed
-    score, label = gf.insertion_confidence(90, 1.0, None, None, 0.8)
+def test_confidence_missing_composition_renormalises():
+    # missing GC and tetra -> compositional component dropped, weights renormalised
+    # over taxonomy + quality only; no silent favourable 0.5 imputation.
+    score, label, n, ev = gf.insertion_confidence(90, 1.0, None, None, 0.8)
     assert 0.0 <= score <= 1.0
+    assert n == 2 and 'composition' not in ev
+
+
+def test_confidence_only_identity_signal():
+    score, label, n, ev = gf.insertion_confidence(95, None, None, None, None)
+    assert n == 1 and ev == 'quality'
+
+
+def test_robust_z_leave_one_out_outlier():
+    # a strong outlier should score high without deflating its own z (leave-one-out)
+    vals = [0.3, 0.31, 0.29, 0.30, 0.32, 0.28, 0.9]
+    zs = gf._robust_z(vals)
+    assert abs(zs[-1]) > 5
+    assert all(abs(z) < 3 for z in zs[:-1])
+
+
+def test_benjamini_hochberg_monotone_and_bounds():
+    q = gf.benjamini_hochberg([0.001, 0.2, 0.5, 0.04, 0.9])
+    assert all(0.0 <= v <= 1.0 for v in q)
+    assert q[0] <= q[3] <= q[1]  # smaller p -> smaller-or-equal q
+
+
+def test_tetra_zscore_length_gate():
+    assert gf.tetranucleotide_zscore('ACGT' * 10, 'ACGT' * 5000) is None
