@@ -154,12 +154,73 @@ engineered (GFP) or genomic-island (Sakai) cases — GFP and the host paralogs c
 mobility signal and are unchanged. **The mobility feature's reach therefore scales with
 database completeness — the same reference-bias axis measured above.**
 
-## Recommendation
+## Implemented: non-coding detection (two complementary tracks)
 
-1. **Next track (highest value): a nucleotide/k-mer layer** (Kraken2 or sourmash) to
-   classify composition windows with no protein hit — directly addresses the
-   non-coding blind spot that the Sakai result quantifies (only 8/21 GIs recovered).
-2. **Adopt FCS-GX-style low-complexity/repeat masking** in the composition scan to
-   raise window precision.
-3. **Calibrate** the thresholds against a larger labelled GI set (the 104-genome
-   IslandViewer/Langille benchmark in dataset 2) once per-genome alignments are run.
+A key distinction drove the design: **SigHunt** (Jaron et al. 2014) and **Alien_hunter**
+(Vernikos & Parkhill 2006) are database-free *compositional anomaly* detectors — the
+same category as ProPol's scan; they improve **detection**. **sourmash / Kraken2 /
+MMseqs2** are nucleotide k-mer *taxonomic classifiers* — they improve **identification**.
+Both were implemented (the SigHunt/Alien_hunter *ideas* reimplemented in pure Python; the
+classifier as an optional sourmash layer).
+
+### Track A — sharpened composition scan (pure Python)
+
+`composition_anomalies` gained, behind flags (defaults unchanged): a SigHunt-style
+**local-density background** (`--composition_background local`, an "eye-of-the-storm"
+flank excluding the scored window), **informative-k-mer weighting** (TES-lite,
+`--composition_informative`), and a **DIAS accumulative score** (`--composition_score
+dias`). Evaluated on the Sakai 21-GI truth (`evaluate.composition_config_sweep`):
+
+| config | islands recovered | window precision |
+|---|---|---|
+| contig (baseline) | 4/21 | 0.727 |
+| **contig + informative** | **5/21** | **0.750** |
+| local (any span) | 2–4/21 | 0.50–0.70 |
+
+Honest result: informative-k-mer weighting gives a small, clean gain; the **local
+background hurts on Sakai** because the islands are large and clustered, so the flank
+is contaminated by adjacent islands. Local background is therefore kept optional (it
+helps on genomes with small, sparse islands and drifting composition), not made default.
+
+### Track B — nucleotide taxonomic layer (`propol classify`, sourmash)
+
+`sourmash` was chosen over Kraken2/MMseqs2 because the layer runs only on a few small
+regions of interest, so dependency footprint outweighs throughput: sourmash is
+pure-Python, pip-installable as the optional `classify` extra, and light on memory
+(Kraken2 needs a ~30–50 GB DB; MMseqs2 is heaviest and overlaps DIAMOND). A thin
+backend wrapper leaves room to add Kraken2 later.
+
+The layer collects ROIs (unidentified insertions + anomalous composition windows),
+merges adjacent spans (short windows are hash-poor), classifies each with `sourmash
+gather` against a reference DB, and writes `.region_taxonomy.tsv` naming the best-match
+organism and flagging it foreign when it shares no taxon with the host. Validated
+end-to-end (gated test): a planted 6 kb foreign island with no protein signal is
+correctly named as its donor and flagged foreign to the host.
+
+> Production DB: a GTDB sourmash database (k=31). Not bundled (multi-GB); supply via
+> `--sourmash_db`. Tests use a tiny in-test fixture DB so they need no download. On very
+> short regions sourmash is hash-poor — merge ROIs and read containment with care.
+
+## Recommendation (updated)
+
+1. **Run Track B against a full GTDB sourmash DB** on the Sakai/dataset-2 islands to
+   quantify how much of the protein blind spot the nucleotide layer closes (the fixture
+   test proves the mechanism; the production number needs the GTDB download).
+2. **Adopt FCS-GX-style low-complexity/repeat masking** in the composition scan to raise
+   window precision further.
+3. **Calibrate** thresholds against the 104-genome IslandViewer/Langille benchmark
+   (dataset 2) once per-genome alignments are run.
+
+## References
+
+- Jaron, Moravec & Martínková (2014) *SigHunt: horizontal gene transfer finder optimized
+  for eukaryotic genomes.* Bioinformatics 30(8):1081–1086.
+- Vernikos & Parkhill (2006) *Interpolated variable order motifs for identification of
+  horizontally acquired DNA: revisiting the Salmonella pathogenicity islands.*
+  Bioinformatics 22(18):2196–2203. (Alien_hunter)
+- Bertelli & Brinkman (2018) *Improved genomic island predictions with IslandPath-DIMOB.*
+  Bioinformatics 34(13):2161–2167.
+- Irber et al. (2024) *sourmash.* JOSS; Brown & Irber (2016) *sourmash: a library for
+  MinHash sketching of DNA.* JOSS.
+- Astashyn et al. (2024) *Rapid and sensitive detection of genome contamination at scale
+  with FCS-GX.* Genome Biology 25:60.

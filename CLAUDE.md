@@ -41,6 +41,10 @@ propol calibrate # Tune the insertion-confidence high/medium thresholds against 
 propol evaluate  # Quantify performance against a labelled benchmark: FN-aware
                  # insertion precision/recall/F1, organism-assignment accuracy, and
                  # composition-scan recall vs genomic-island truth (markdown + JSON)
+propol classify  # Nucleotide/k-mer taxonomic layer (optional "classify" extra:
+                 # sourmash). Names foreign DNA with no protein hit by classifying the
+                 # flagged regions (unidentified insertions + anomalous composition
+                 # windows) against a sourmash reference DB -> <basename>.region_taxonomy.tsv
 ```
 
 ## Architecture
@@ -114,7 +118,12 @@ Per run, written to `<output>/<basename>.*`:
   `anomalous` at `q_value <= --composition_fdr` (default 0.05). Contigs too short to
   estimate a background are emitted with `reason=too_short`/`too_few_windows` and
   `tier=untestable` rather than silently dropped. The overlapping windows are
-  autocorrelated, so the FDR is approximate.
+  autocorrelated, so the FDR is approximate. SigHunt/Alien_hunter-inspired tuning
+  (`--composition_background local`, `--composition_informative`, `--composition_score
+  dias`) is available; defaults reproduce the whole-contig behaviour.
+- `.region_taxonomy.tsv` - only with `propol classify` (or `screen --sourmash_db`):
+  per-flagged-region sourmash best-match organism, containment, and a `host_relation`
+  (foreign/host) flag - the nucleotide identity for foreign DNA with no protein hit.
 
 **Optional rank-aware / composition inputs**: `parse --taxdump <dir>` (NCBI
 `nodes.dmp`/`names.dmp`) resolves family/genus by true rank and grades the foreign
@@ -160,8 +169,12 @@ which is why insertion-detection cases hand-build the alignment.
   and an end-to-end evaluate() over a synthetic on-disk benchmark case.
 - `tests/test_evaluate.py` (no DIAMOND) - the performance-evaluation harness: truth
   normalisation (GFP/genomic-island shapes), FN-aware detection precision/recall,
-  organism-assignment accuracy, composition-scan island recall, mobility classifier.
-  `tests/eval/build_benchmark.py` assembles cases from the cached test-data outputs.
+  organism-assignment accuracy, composition-scan island recall, region-taxonomy metric,
+  mobility classifier. `tests/eval/build_benchmark.py` assembles cases from the cached
+  test-data outputs.
+- `tests/test_classify.py` (sourmash-gated) - the nucleotide layer: ROI reading/merging,
+  foreign-vs-host token logic, and an end-to-end sourmash run that names a planted
+  foreign donor and flags it foreign (skipped when the sourmash CLI is absent).
 - `tests/test_global_functions.py` - the pure stats: robust leave-one-out z,
   Benjamini-Hochberg q-values, tetranucleotide length gate, and the
   evidence/weight-renormalisation behaviour of `insertion_confidence`.
