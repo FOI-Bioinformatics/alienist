@@ -120,6 +120,7 @@ _STAT_DEFAULTS = {
     'composition_min_windows': 6,            # too few windows to estimate a background
     'composition_fdr': 0.05,                 # Benjamini-Hochberg q-value cutoff
     'composition_zthreshold': 2.5,           # optional secondary |z| gate (heuristic)
+    'composition_local_span': 50000,         # +/- flank (bp) for background='local' (SigHunt-style)
     # minimum insert length (bp) below which tetranucleotide signals are too noisy
     'tetra_min_length': 1000,
 }
@@ -533,30 +534,85 @@ def insertion_confidence(identity, coverage, gc_deviation, tetra_zscore, tax_dis
 
 
 ### Standalone sliding-window compositional anomaly scan
-def composition_anomalies(sequence, window=None, step=None, min_windows=None):
+def _weighted_profile_distance(p1, p2, weights):
+    """Half-Manhattan distance between two k-mer profiles, weighted per k-mer.
+    weights is a dict kmer->weight (missing -> 1.0). Renormalised so the metric
+    stays in [0, 1] when all weights equal 1."""
+    keys = set(p1) | set(p2)
+    num = sum(weights.get(k, 1.0) * abs(p1.get(k, 0.0) - p2.get(k, 0.0)) for k in keys)
+    den = sum(weights.get(k, 1.0) for k in keys) or 1.0
+    mean_w = den / len(keys) if keys else 1.0
+    return num / (2.0 * mean_w)
+
+
+def _informative_kmers(profiles):
+    """Data-driven TES-lite weights: up-weight k-mers whose frequency varies most
+    across the contig's own windows (the discriminative ones), down-weight flat ones.
+    Inspired by SigHunt's tetranucleotide quality score but trained on the contig
+    itself (no external reference set). Returns dict kmer->weight (mean ~1)."""
+    if not profiles:
+        return {}
+    keys = set()
+    for p in profiles:
+        keys |= set(p)
+    var = {}
+    n = len(profiles)
+    for k in keys:
+        vals = [p.get(k, 0.0) for p in profiles]
+        m = sum(vals) / n
+        var[k] = sum((v - m) ** 2 for v in vals) / n
+    vmax = max(var.values()) if var else 0.0
+    if vmax == 0:
+        return {k: 1.0 for k in keys}
+    # scale variances to a [0.5, 1.5]-ish weight band, mean ~1
+    raw = {k: 0.5 + var[k] / vmax for k in keys}
+    mean_raw = sum(raw.values()) / len(raw)
+    return {k: w / mean_raw for k, w in raw.items()}
+
+
+def _dias_score(z):
+    """SigHunt DIAS-style graded accumulation of one signed z: bins the deviation
+    magnitude into +1/+2/+3 bands. A diffuse anomaly accumulates more than max|z|
+    captures. Returned signed so direction is preserved for the p-value."""
+    a = abs(z)
+    pts = (1 if a >= 1.0 else 0) + (1 if a >= 2.0 else 0) + (1 if a >= 3.0 else 0)
+    return pts if z >= 0 else -pts
+
+
+def composition_anomalies(sequence, window=None, step=None, min_windows=None,
+                          background='contig', local_span=None, informative=False,
+                          score='robust_z'):
     """Compute compositional statistics for the sliding windows of a single contig.
 
     Independent of any protein alignment: slides a window along the contig and
-    compares each window's nucleotide composition to the contig's own background.
-    Two signals are robustly z-scored (median / MAD, leave-one-out so an outlier
-    window cannot deflate its own score) across all windows of the contig:
+    compares each window's nucleotide composition to a background, robustly z-scoring
+    (median / MAD, leave-one-out) two signals across all windows:
       - GC fraction (gc_z)
-      - tetranucleotide deviation vs the whole-contig profile (tetra_z)
-    Each window gets a two-sided p-value combining the two tests (the smaller tail,
-    Bonferroni-corrected for the two signals), so the larger of two correlated
-    z-scores does not silently inflate significance. The anomalous/q_value decision
-    is NOT made here -- pass the pooled windows of every contig to
-    fdr_label_windows() so multiple-testing is controlled across the whole genome.
+      - tetranucleotide deviation vs the background profile (tetra_z)
+    Each window gets a two-sided p-value combining the two tests (smaller tail,
+    Bonferroni x2). The anomalous/q_value decision is made later by fdr_label_windows()
+    over the pooled windows of every contig (genome-wide multiple-testing control).
 
-    Window/step/min_windows default to STAT_PARAMS. Coordinates are 1-based
-    inclusive; the final window is anchored to the contig end. Returns a dict:
-      {'reason': 'ok'|'too_short'|'too_few_windows', 'windows': [...]}
+    SigHunt/Alien_hunter-inspired options (all backward compatible; defaults reproduce
+    the original whole-contig behaviour):
+      - background='local': compare each window to a LOCAL flank of +/-local_span bp
+        (default 10x window), excluding the window's own span ("eye-of-the-storm") so
+        composition drift along a large chromosome does not wash out local islands.
+      - informative=True: weight k-mers by their across-window variance (TES-lite),
+        sharpening the signal vs treating all 256 equally.
+      - score='dias': use SigHunt's graded accumulative score instead of max|z|.
+
+    Window/step/min_windows default to STAT_PARAMS. Coordinates are 1-based inclusive;
+    the final window is anchored to the contig end. Returns a dict:
+      {'reason': 'ok'|'too_short'|'too_few_windows', 'windows': [...]}.
     Each window: {start, end, gc, gc_z, tetra_dev, tetra_z, score, p_value}.
     Overlapping windows are autocorrelated, so downstream FDR control is approximate.
     """
     window = STAT_PARAMS['composition_window'] if window is None else window
     step = STAT_PARAMS['composition_step'] if step is None else step
     min_windows = STAT_PARAMS['composition_min_windows'] if min_windows is None else min_windows
+    if local_span is None:
+        local_span = STAT_PARAMS.get('composition_local_span', window * 10)
 
     seq = str(sequence).upper()
     L = len(seq)
@@ -569,28 +625,49 @@ def composition_anomalies(sequence, window=None, step=None, min_windows=None):
     if len(starts) < min_windows:
         return {'reason': 'too_few_windows', 'windows': []}
 
-    # precompute the whole-contig k-mer profile ONCE (not per window) -- on a
-    # multi-Mb contig recomputing it per window is billions of ops.
-    whole_profile = _kmer_frequencies(seq, 4)
+    # per-window profiles (computed once)
+    win_profiles = [_kmer_frequencies(seq[s:s + window], 4) for s in starts]
+    weights = _informative_kmers([p for p in win_profiles if p]) if informative else {}
+
+    def _dist(win_profile, ref_profile):
+        if win_profile is None or ref_profile is None:
+            return 0.0
+        if weights:
+            return round(_weighted_profile_distance(win_profile, ref_profile, weights), 4)
+        return round(_profile_distance(win_profile, ref_profile), 4)
+
     rows = []
-    for s in starts:
-        sub = seq[s:s + window]
-        win_profile = _kmer_frequencies(sub, 4)
-        if win_profile is None or whole_profile is None:
-            tetra = 0.0
-        else:
-            tetra = round(_profile_distance(win_profile, whole_profile), 4)
-        rows.append({'start': s + 1, 'end': s + window, 'gc': gc_content(sub),
-                     'tetra_dev': tetra})
+    if background == 'local':
+        # local flank profile per window, excluding the window itself (eye-of-the-storm)
+        for i, s in enumerate(starts):
+            lo = max(0, s - local_span)
+            hi = min(L, s + window + local_span)
+            flank = seq[lo:s] + seq[s + window:hi]   # exclude the scored window
+            ref = _kmer_frequencies(flank, 4)
+            tetra = _dist(win_profiles[i], ref)
+            rows.append({'start': s + 1, 'end': s + window,
+                         'gc': gc_content(seq[s:s + window]), 'tetra_dev': tetra})
+    else:
+        whole_profile = _kmer_frequencies(seq, 4)
+        for i, s in enumerate(starts):
+            tetra = _dist(win_profiles[i], whole_profile)
+            rows.append({'start': s + 1, 'end': s + window,
+                         'gc': gc_content(seq[s:s + window]), 'tetra_dev': tetra})
 
     gc_z = _robust_z([r['gc'] for r in rows])
     tetra_z = _robust_z([r['tetra_dev'] for r in rows])
     for r, gz, tz in zip(rows, gc_z, tetra_z):
         r['gc_z'] = round(gz, 3)
         r['tetra_z'] = round(tz, 3)
-        r['score'] = round(max(abs(gz), abs(tz)), 3)
-        # combine the two correlated one-window tests: smaller tail, x2 (Bonferroni)
-        r['p_value'] = min(1.0, 2.0 * min(_two_sided_p(gz), _two_sided_p(tz)))
+        if score == 'dias':
+            # accumulative score; p-value from the equivalent z (score/3 * max|z| band)
+            sc = max(abs(_dias_score(gz)), abs(_dias_score(tz)))
+            r['score'] = round(float(sc), 3)
+            eff_z = max(abs(gz), abs(tz))
+            r['p_value'] = min(1.0, 2.0 * min(_two_sided_p(gz), _two_sided_p(tz))) if sc else 1.0
+        else:
+            r['score'] = round(max(abs(gz), abs(tz)), 3)
+            r['p_value'] = min(1.0, 2.0 * min(_two_sided_p(gz), _two_sided_p(tz)))
     return {'reason': 'ok', 'windows': rows}
 
 

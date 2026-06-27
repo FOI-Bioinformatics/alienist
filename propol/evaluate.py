@@ -260,6 +260,36 @@ def render_markdown(results):
     return '\n'.join(lines) + '\n'
 
 
+def composition_config_sweep(sequence, gi_loci, configs=None):
+    """Compare composition-scan configs (Track A: SigHunt/Alien_hunter-inspired) on one
+    contig against genomic-island truth. gi_loci is a list of (start, end). Returns a
+    list of {config, islands_recovered, n_islands, window_precision, n_anomalous},
+    reusing the same window/island overlap rule as composition_metrics."""
+    from . import global_functions as gf
+    if configs is None:
+        configs = [
+            ('contig', {}),
+            ('contig+informative', {'informative': True}),
+            ('local', {'background': 'local'}),
+            ('local+informative', {'background': 'local', 'informative': True}),
+            ('contig+dias', {'score': 'dias'}),
+        ]
+    out = []
+    for name, kw in configs:
+        res = gf.composition_anomalies(str(sequence), **kw)
+        gf.fdr_label_windows(res['windows'])
+        anomalous = [w for w in res['windows'] if w['anomalous']]
+        recovered, on = set(), 0
+        for w in anomalous:
+            for i, (a, b) in enumerate(gi_loci):
+                if not (w['end'] < a or w['start'] > b):
+                    recovered.add(i); on += 1; break
+        out.append({'config': name, 'islands_recovered': len(recovered),
+                    'n_islands': len(gi_loci), 'n_anomalous': len(anomalous),
+                    'window_precision': round(on / len(anomalous), 4) if anomalous else 0.0})
+    return out
+
+
 def discover_cases(benchmark_dir, truth_name='truth.json'):
     cases = []
     for root, _dirs, files in os.walk(benchmark_dir):

@@ -75,6 +75,10 @@ argparser.add_argument('--composition_scan',required=False,default=False,action=
 argparser.add_argument('--composition_window',required=False,default=5000,type=int,help='Window size in bp for --composition_scan (default: 5000)')
 argparser.add_argument('--composition_step',required=False,default=2500,type=int,help='Step size in bp between windows for --composition_scan (default: 2500)')
 argparser.add_argument('--composition_fdr',required=False,default=0.05,type=float,help='Benjamini-Hochberg false-discovery-rate q-value cutoff for flagging a window anomalous in --composition_scan. This is the primary significance gate (default: 0.05)')
+argparser.add_argument('--composition_background',required=False,default='contig',choices=('contig','local'),help='Background for the composition scan: "contig" (whole-contig profile) or "local" (a local flank around each window, SigHunt-style, excluding the window itself; better on large/variable genomes) (default: "contig")')
+argparser.add_argument('--composition_local_span',required=False,default=50000,type=int,help='Flank size in bp on each side for --composition_background local (default: 50000)')
+argparser.add_argument('--composition_informative',required=False,default=False,action='store_true',help='Weight tetranucleotides by their across-window variance (SigHunt TES-lite) to sharpen the composition signal (default: off)')
+argparser.add_argument('--composition_score',required=False,default='robust_z',choices=('robust_z','dias'),help='Per-window composition score: "robust_z" (max |z|) or "dias" (SigHunt graded accumulative score) (default: "robust_z")')
 argparser.add_argument('--composition_zthreshold',required=False,default=2.5,type=float,help='Optional secondary |z| gate (GC or tetranucleotide) for --composition_scan: a window also counts as anomalous if its score reaches this, regardless of FDR. Heuristic; set high to disable (default: 2.5)')
 
 ##/
@@ -105,6 +109,10 @@ composition_window = args.composition_window
 composition_step = args.composition_step
 composition_fdr = args.composition_fdr
 composition_zthreshold = args.composition_zthreshold
+composition_background = args.composition_background
+composition_local_span = args.composition_local_span
+composition_informative = args.composition_informative
+composition_score = args.composition_score
 ##/
 ## Load optional NCBI taxonomy for rank-aware family/genus and graded foreign calls
 taxonomy_db = None
@@ -1462,7 +1470,9 @@ if composition_scan:
         pooled = []
         for ctg, seq in query_sequences.items():
             res = global_functions.composition_anomalies(
-                seq, window=composition_window, step=composition_step)
+                seq, window=composition_window, step=composition_step,
+                background=composition_background, local_span=composition_local_span,
+                informative=composition_informative, score=composition_score)
             per_contig.append((ctg, res['reason'], res['windows']))
             pooled.extend(res['windows'])
         # Benjamini-Hochberg q-values + anomalous flag across the pooled windows.

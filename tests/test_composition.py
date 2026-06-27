@@ -62,3 +62,50 @@ def test_short_contig_is_untestable():
     # too few windows to estimate a background
     res2 = gf.composition_anomalies(BG * 2000, window=5000, step=2500, min_windows=99)
     assert res2['reason'] == 'too_few_windows' and res2['windows'] == []
+
+
+# ---- Track A: SigHunt/Alien_hunter-inspired options -------------------------
+
+import random
+
+
+def _block(n, gc, seed):
+    rng = random.Random(seed)
+    return ''.join(rng.choice('GC') if rng.random() < gc else rng.choice('AT') for _ in range(n))
+
+
+def test_default_is_unchanged_contig_background():
+    # the new options must not change the default (whole-contig) behaviour
+    a = gf.composition_anomalies(SEQ, window=5000, step=2500)
+    b = gf.composition_anomalies(SEQ, window=5000, step=2500, background='contig')
+    assert [w['score'] for w in a['windows']] == [w['score'] for w in b['windows']]
+
+
+def test_local_background_sharpens_a_local_island():
+    # bimodal genome: 40% then 70% GC; a 40% island in the 70% half is a clear LOCAL
+    # outlier but blends with the other half globally. Local background scores it higher.
+    left = _block(100000, 0.40, 1)
+    right = _block(100000, 0.70, 2)
+    island = _block(6000, 0.40, 3)
+    genome = left + right[:50000] + island + right[50000:]
+    isl = lambda res: [w for w in res['windows'] if not (w['end'] < 150001 or w['start'] > 156000)]
+    contig = gf.composition_anomalies(genome, local_span=30000, background='contig')
+    local = gf.composition_anomalies(genome, local_span=30000, background='local')
+    assert max(w['score'] for w in isl(local)) > max(w['score'] for w in isl(contig))
+
+
+def test_dias_score_grades_and_accumulates():
+    assert gf._dias_score(0.5) == 0
+    assert gf._dias_score(1.5) == 1
+    assert gf._dias_score(2.5) == 2
+    assert gf._dias_score(3.5) == 3
+    assert gf._dias_score(-3.5) == -3
+    # the scan accepts score='dias' and yields integer-band scores
+    res = gf.composition_anomalies(SEQ, window=5000, step=2500, score='dias')
+    assert all(float(w['score']).is_integer() for w in res['windows'])
+
+
+def test_informative_kmer_weights_mean_about_one():
+    profiles = [gf._kmer_frequencies(_block(5000, 0.5, s), 4) for s in range(8)]
+    w = gf._informative_kmers([p for p in profiles if p])
+    assert w and abs(sum(w.values()) / len(w) - 1.0) < 1e-6
