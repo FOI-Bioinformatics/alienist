@@ -419,6 +419,35 @@ def _conflicts_table(conflict_rows):
             f'<th>genera (bp)</th></tr></thead><tbody>{body}</tbody></table></div>')
 
 
+def _region_taxonomy_table(region_rows):
+    """Nucleotide-layer (sourmash) classification of flagged regions."""
+    classified = [r for r in region_rows if r.get('reason') == 'ok' and r.get('assigned_taxon')]
+    if not classified:
+        return ''
+    classified.sort(key=lambda r: r.get('host_relation') != 'foreign')  # foreign first
+    cols = ['contig', 'region', 'length', 'source', 'assigned organism', 'containment', 'vs host']
+    head = ''.join(f'<th>{_esc(c)}</th>' for c in cols)
+    body = ''
+    for r in classified:
+        rel = r.get('host_relation', '')
+        rel_cell = (f'<span class="badge badge-high">FOREIGN</span>' if rel == 'foreign'
+                    else f'<span class="muted">{_esc(rel)}</span>')
+        cells = [
+            f'<span class="mono">{_esc(r.get("contig",""))}</span>',
+            f'<span class="mono">{_esc(r.get("start",""))}&ndash;{_esc(r.get("end",""))}</span>',
+            _esc(r.get('length', '')),
+            f'<span class="muted">{_esc(r.get("sources",""))}</span>',
+            _esc(r.get('assigned_taxon', '')),
+            _esc(r.get('f_match', '')),
+            rel_cell,
+        ]
+        body += '<tr>' + ''.join(f'<td>{c}</td>' for c in cells) + '</tr>'
+    return (f'<h2>Foreign DNA by nucleotide layer</h2>'
+            f'<p class="cap-sub">Regions with no usable protein hit, named by sourmash k-mer matching '
+            f'against the nucleotide reference — the non-coding blind spot.</p>'
+            f'<div class="tablewrap"><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>')
+
+
 def _methods_panel():
     """Methods, glossary and caveats, so the report's numbers are read in context."""
     from . import global_functions as gf
@@ -441,6 +470,11 @@ def _methods_panel():
          'phage or conjugation). After IslandPath-DIMOB/GIHunter, a compositional or positional '
          'anomaly that also carries a mobility gene is a far stronger genomic-island call, so it '
          'promotes the foreign call even within the host family.'),
+        ('Nucleotide layer',
+         'Optional sourmash (k-mer MinHash) classification of flagged regions that have no usable '
+         'protein hit — the non-coding blind spot. Names the best-matching organism per region '
+         'and flags it foreign when it shares no taxon with the host. Database-bound (it can only '
+         'name what the reference contains) and weaker on very short regions.'),
         ('Compositional anomaly score / q-value',
          f'The sliding-window scan robustly z-scores GC and tetranucleotide usage (median/MAD, '
          f'leave-one-out) against each contig\'s own background. A window is flagged when its '
@@ -615,6 +649,9 @@ def build_report(input_dir, basename, output_path, offline=True):
     # optional: composition anomaly scan (only present when parse was run with --composition_scan)
     comp_path = os.path.join(input_dir, basename + '.composition.tsv')
     comp_rows = read_tsv(comp_path) if os.path.exists(comp_path) else []
+    # optional: nucleotide-layer region taxonomy (only with `propol classify`)
+    rtax_path = os.path.join(input_dir, basename + '.region_taxonomy.tsv')
+    rtax_rows = read_tsv(rtax_path) if os.path.exists(rtax_path) else []
 
     num_foreign = sum(1 for r in ins_rows if r.get('foreign_insertion') == 'True')
 
@@ -663,6 +700,7 @@ def build_report(input_dir, basename, output_path, offline=True):
 {_foreign_table(ins_rows, comp_rows)}
 <h2>Organism conflicts</h2>
 {_conflicts_table(conflict_rows)}
+{_region_taxonomy_table(rtax_rows)}
 <h2>Methods &amp; interpretation</h2>
 {_methods_panel()}
 {_footer(run_info)}

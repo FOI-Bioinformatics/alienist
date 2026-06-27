@@ -163,6 +163,21 @@ def test_report_untestable_contig_does_not_crash(tmp_path):
     assert os.path.exists(out)
 
 
+def test_report_includes_region_taxonomy(tmp_path):
+    pytest.importorskip('plotly')
+    d = str(tmp_path)
+    _write_outputs(d)
+    with open(os.path.join(d, 'syn.region_taxonomy.tsv'), 'w') as f:
+        f.write('contig\tstart\tend\tlength\tsources\tassigned_taxon\tf_match\thost_relation\treason\n')
+        f.write('ctg1\t60001\t66000\t6000\tins\tBacillus subtilis DONOR\t0.06\tforeign\tok\n')
+    out = os.path.join(d, 'syn.report.html')
+    report.build_report(d, 'syn', out)
+    page = open(out).read()
+    assert 'Foreign DNA by nucleotide layer' in page
+    assert 'Bacillus subtilis DONOR' in page
+    assert 'Nucleotide layer' in page  # glossary entry
+
+
 def test_report_handles_no_insertions(tmp_path):
     pytest.importorskip('plotly')
     d = str(tmp_path)

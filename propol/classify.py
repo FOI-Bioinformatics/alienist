@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+"""Nucleotide taxonomic layer: name the foreign DNA the protein path cannot see.
+
+ProPol's blastx layer is blind to insertions that are not a recognisable protein
+(non-coding islands, IS elements, prophage). The composition scan FLAGS such regions
+as anomalous but cannot say WHAT they are. This module classifies those regions of
+interest (ROIs) with sourmash (k-mer MinHash) against a nucleotide reference database
+and reports the best-matching organism per region -- the database-dependent identity
+the protein path missed.
+
+It runs only on ROIs, so the input is small (a handful of short sequences):
+  - unidentified large insertions   (<basename>.ins_regions.tsv, from parse
+    --emit_ins_regions)
+  - anomalous composition windows    (<basename>.composition.tsv, anomalous == True)
+Adjacent/overlapping ROIs are merged into larger spans (a 5 kb window is hash-poor;
+merging raises k-mer support and classification confidence).
+
+sourmash is an optional dependency: install with `pip install "propol[classify]"`.
+A reference database is supplied with --sourmash_db (e.g. a GTDB sourmash zip/sbt).
+The output is <basename>.region_taxonomy.tsv. A region matched to a non-host taxon is
+flagged as a nucleotide-evidence foreign call.
+"""
+
+import argparse
+import csv
+import logging
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+log = logging.getLogger('propol.classify')
+
+software_description = 'ProPol classify: name flagged foreign regions with sourmash (nucleotide k-mer layer).'
+
+
+# ---- ROI collection (pure) -------------------------------------------------
+
+def read_ins_regions(path):
+    """Read a parse .ins_regions.tsv into [(contig, start, end, 'ins'), ...]."""
+    out = []
+    if not os.path.exists(path):
+        return out
+    with open(path) as fo:
+        header = fo.readline()
+        for line in fo:
+            f = line.rstrip('\n').split('\t')
+            if len(f) >= 3:
+                out.append((f[0], int(f[1]), int(f[2]), 'ins'))
+    return out
+
+
+def read_anomalous_windows(path):
+    """Read anomalous windows from a .composition.tsv into [(contig, start, end, 'comp'), ...]."""
+    out = []
+    if not os.path.exists(path):
+        return out
+    with open(path) as fo:
+        rows = list(csv.DictReader(fo, delimiter='\t'))
+    for r in rows:
+        if str(r.get('anomalous', '')).strip() == 'True':
+            try:
+                out.append((r['contig'], int(r['start']), int(r['end']), 'comp'))
+            except (KeyError, ValueError):
+                continue
+    return out
+
+
+def merge_regions(regions, gap=0):
+    """Merge overlapping/adjacent ROIs per contig. regions: (contig,start,end,source).
+    Two regions merge when they overlap or sit within `gap` bp. Sources are unioned.
+    Returns sorted [(contig, start, end, sources_csv), ...]."""
+    by_contig = {}
+    for contig, s, e, src in regions:
+        by_contig.setdefault(contig, []).append((min(s, e), max(s, e), src))
+    merged = []
+    for contig in sorted(by_contig):
+        spans = sorted(by_contig[contig])
+        cur_s, cur_e, srcs = spans[0][0], spans[0][1], {spans[0][2]}
+        for s, e, src in spans[1:]:
+            if s <= cur_e + gap:
+                cur_e = max(cur_e, e)
+                srcs.add(src)
+            else:
+                merged.append((contig, cur_s, cur_e, ','.join(sorted(srcs))))
+                cur_s, cur_e, srcs = s, e, {src}
+        merged.append((contig, cur_s, cur_e, ','.join(sorted(srcs))))
+    return merged
+
+
+# ---- sourmash backend ------------------------------------------------------
+
+def sourmash_available():
+    return shutil.which('sourmash') is not None
+
+
+def _gather_best(region_fasta, db, ksize, scaled, workdir):
+    """Sketch one region FASTA and gather it against the db; return the best match
+    {name, f_match, intersect_bp} or None. Uses the sourmash CLI (version-stable,
+    consistent with the DIAMOND integration pattern)."""
+    sig = os.path.join(workdir, 'region.sig')
+    out = os.path.join(workdir, 'gather.csv')
+    sketch = subprocess.run(['sourmash', 'sketch', 'dna', '-p', f'k={ksize},scaled={scaled}',
+                             region_fasta, '-o', sig],
+                            capture_output=True, text=True)
+    if sketch.returncode != 0:
+        return None
+    gather = subprocess.run(['sourmash', 'gather', sig, db, '-o', out,
+                             '--threshold-bp', '0'],
+                            capture_output=True, text=True)
+    if gather.returncode != 0 or not os.path.exists(out):
+        return None
+    with open(out) as fo:
+        rows = list(csv.DictReader(fo))
+    if not rows:
+        return None
+    best = rows[0]
+    # GTDB signatures are named with the genome/lineage; fall back to the source
+    # filename when a database ships unnamed signatures.
+    name = best.get('name', '').strip()
+    if not name:
+        fn = best.get('filename', '').strip()
+        name = os.path.splitext(os.path.basename(fn))[0] if fn else ''
+    return {'name': name,
+            'f_match': float(best.get('f_match', 0) or 0),
+            'intersect_bp': int(float(best.get('intersect_bp', 0) or 0))}
+
+
+# ---- orchestration ---------------------------------------------------------
+
+def classify_regions(regions, query_index, db, ksize=31, scaled=200, min_len=0):
+    """Classify each merged ROI; return a list of result dicts. query_index maps
+    contig -> sequence (str). Regions shorter than min_len are reported untested."""
+    results = []
+    workdir = tempfile.mkdtemp(prefix='propol_classify_')
+    try:
+        for contig, s, e, sources in regions:
+            seq = query_index.get(contig)
+            length = e - s + 1
+            rec = {'contig': contig, 'start': s, 'end': e, 'sources': sources, 'length': length}
+            if seq is None or length < min_len:
+                rec.update({'assigned_taxon': '', 'f_match': '', 'reason': 'too_short_or_missing'})
+                results.append(rec)
+                continue
+            sub = seq[max(0, s - 1):e]
+            rfa = os.path.join(workdir, 'region.fasta')
+            with open(rfa, 'w') as fo:
+                fo.write(f'>{contig}:{s}-{e}\n{sub}\n')
+            best = _gather_best(rfa, db, ksize, scaled, workdir)
+            if best and best['name']:
+                rec.update({'assigned_taxon': best['name'], 'f_match': round(best['f_match'], 4),
+                            'reason': 'ok'})
+            else:
+                rec.update({'assigned_taxon': '', 'f_match': '', 'reason': 'no_match'})
+            results.append(rec)
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+    return results
+
+
+def _host_tokens(query_tsv):
+    """Lower-case name tokens of the dominant host organism (from .query.tsv), for the
+    foreign cross-reference. Empty when the file is absent."""
+    if not os.path.exists(query_tsv):
+        return set()
+    bp_by_name = {}
+    with open(query_tsv) as fo:
+        for r in csv.DictReader(fo, delimiter='\t'):
+            try:
+                bp_by_name[r.get('name', '')] = bp_by_name.get(r.get('name', ''), 0) + int(r.get('numBP_uniq', 0) or 0)
+            except ValueError:
+                continue
+    if not bp_by_name:
+        return set()
+    host = max(bp_by_name, key=bp_by_name.get)
+    return {t for t in host.lower().replace('(', ' ').replace(')', ' ').split() if len(t) > 3}
+
+
+def is_foreign_to_host(taxon, host_tokens):
+    """A region taxon is foreign when its name shares no genus/species token with the host."""
+    if not taxon or not host_tokens:
+        return ''
+    toks = {t for t in taxon.lower().replace('(', ' ').replace(')', ' ').split() if len(t) > 3}
+    return 'foreign' if toks.isdisjoint(host_tokens) else 'host'
+
+
+def write_results(results, host_tokens, out_path):
+    cols = ['contig', 'start', 'end', 'length', 'sources', 'assigned_taxon', 'f_match',
+            'host_relation', 'reason']
+    with open(out_path, 'w') as fo:
+        fo.write('\t'.join(cols) + '\n')
+        for r in results:
+            rel = is_foreign_to_host(r.get('assigned_taxon', ''), host_tokens)
+            fo.write('\t'.join(str(r.get(c, '')) if c != 'host_relation' else rel for c in cols) + '\n')
+
+
+def main(argv=None):
+    logging.basicConfig(level=logging.INFO, format='[%(levelname)s] %(message)s')
+    ap = argparse.ArgumentParser(description=software_description)
+    ap.add_argument('-i', '--input', required=True, help='Parse output directory')
+    ap.add_argument('-b', '--basename', default='out', help='Basename of the parse outputs (default: out)')
+    ap.add_argument('-q', '--query', required=True, help='Query FASTA (the assembly)')
+    ap.add_argument('--sourmash_db', required=True, help='sourmash reference database (e.g. a GTDB .zip/.sbt.zip/.lca.json)')
+    ap.add_argument('-o', '--output', default=None, help='Output TSV (default: <input>/<basename>.region_taxonomy.tsv)')
+    ap.add_argument('--ksize', default=31, type=int, help='sourmash k-mer size (default: 31)')
+    ap.add_argument('--scaled', default=200, type=int, help='sourmash scaled factor; lower = more sensitive on short regions (default: 200)')
+    ap.add_argument('--merge_gap', default=5000, type=int, help='Merge ROIs within this many bp (default: 5000)')
+    ap.add_argument('--min_region_len', default=2000, type=int, help='Skip merged regions shorter than this (too hash-poor to classify) (default: 2000)')
+    args = ap.parse_args(argv)
+
+    if not sourmash_available():
+        log.error('sourmash not found on PATH. Install with: pip install "propol[classify]"')
+        return 1
+    if not os.path.exists(args.sourmash_db):
+        log.error(f'sourmash database not found: {args.sourmash_db}')
+        return 1
+
+    base = os.path.join(args.input, args.basename)
+    regions = read_ins_regions(base + '.ins_regions.tsv') + read_anomalous_windows(base + '.composition.tsv')
+    if not regions:
+        log.warning('No regions of interest found (.ins_regions.tsv / anomalous .composition.tsv). '
+                    'Run parse with --emit_ins_regions and/or --composition_scan first.')
+        return 0
+    merged = merge_regions(regions, gap=args.merge_gap)
+    log.info(f'{len(regions)} ROI(s) -> {len(merged)} merged region(s) to classify')
+
+    from Bio import SeqIO
+    query_index = {rec.id: str(rec.seq) for rec in SeqIO.parse(args.query, 'fasta')}
+
+    results = classify_regions(merged, query_index, args.sourmash_db,
+                               ksize=args.ksize, scaled=args.scaled, min_len=args.min_region_len)
+    host_tokens = _host_tokens(base + '.query.tsv')
+    out_path = args.output or (base + '.region_taxonomy.tsv')
+    write_results(results, host_tokens, out_path)
+    n_class = sum(1 for r in results if r.get('reason') == 'ok')
+    n_foreign = sum(1 for r in results if is_foreign_to_host(r.get('assigned_taxon', ''), host_tokens) == 'foreign')
+    log.info(f'Classified {n_class}/{len(results)} region(s); {n_foreign} foreign to host -> {out_path}')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

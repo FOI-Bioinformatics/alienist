@@ -91,6 +91,20 @@ def test_composition_recall_vs_islands():
 
 # ---- end to end ------------------------------------------------------------
 
+def test_region_taxonomy_metrics():
+    truth = {'c1': [(60000, 66000, True)]}
+    rows = [
+        {'contig': 'c1', 'start': '60001', 'end': '66000', 'assigned_taxon': 'Bacillus subtilis',
+         'host_relation': 'foreign', 'reason': 'ok'},               # on truth, foreign -> identified
+        {'contig': 'c1', 'start': '1', 'end': '5000', 'assigned_taxon': 'Escherichia coli',
+         'host_relation': 'host', 'reason': 'ok'},                  # off truth, host
+    ]
+    m = ev.region_taxonomy_metrics(rows, truth)
+    assert m['n_classified'] == 2
+    assert m['regions_on_truth'] == 1 and m['foreign_identified_on_truth'] == 1
+    assert m['island_identification_rate'] == 1.0
+
+
 def test_evaluate_case_end_to_end(tmp_path):
     case = tmp_path / 'gfp'
     case.mkdir()

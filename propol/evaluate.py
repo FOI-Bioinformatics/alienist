@@ -218,6 +218,10 @@ def evaluate_case(case_dir, basename=None, truth_name='truth.json'):
     cpath = os.path.join(case_dir, basename + '.composition.tsv')
     if os.path.exists(cpath):
         result['composition'] = composition_metrics(read_tsv(cpath), truth)
+
+    rpath = os.path.join(case_dir, basename + '.region_taxonomy.tsv')
+    if os.path.exists(rpath):
+        result['region_taxonomy'] = region_taxonomy_metrics(read_tsv(rpath), truth)
     return result
 
 
@@ -256,8 +260,38 @@ def render_markdown(results):
             lines.append(f"- Composition scan: {c['islands_recovered']}/{c['n_truth_islands']} "
                          f"islands recovered, window precision {c['window_precision']} "
                          f"({c['windows_on_truth']}/{c['n_anomalous_windows']} on truth)")
+        if 'region_taxonomy' in r:
+            t = r['region_taxonomy']
+            lines.append(f"- Nucleotide layer: {t['n_classified']}/{t['n_regions']} regions classified; "
+                         f"foreign identified on truth {t['foreign_identified_on_truth']}/{t['regions_on_truth']} "
+                         f"(rate {t['island_identification_rate']})")
         lines.append('')
     return '\n'.join(lines) + '\n'
+
+
+def region_taxonomy_metrics(region_rows, truth, min_overlap=1):
+    """Score the nucleotide layer (.region_taxonomy.tsv) against foreign truth loci:
+    of the regions that overlap a foreign truth locus, how many did the classifier
+    assign a foreign-to-host taxon (recall of 'identified the foreign region'). Also
+    reports overall classification rate. region_rows are dicts from read_tsv."""
+    foreign_loci = [(c, s, e) for c, loci in truth.items() for (s, e, f) in loci if f]
+    on_truth = identified = classified = 0
+    for r in region_rows:
+        coords = _parse_coords(f"{r.get('start','')}-{r.get('end','')}")
+        if r.get('reason') == 'ok' and r.get('assigned_taxon'):
+            classified += 1
+        if coords is None:
+            continue
+        contig = r.get('contig', '')
+        hit = any(tc == contig and not (coords[1] < ts or coords[0] > te)
+                  for (tc, ts, te) in foreign_loci)
+        if hit:
+            on_truth += 1
+            if r.get('host_relation') == 'foreign' and r.get('assigned_taxon'):
+                identified += 1
+    return {'n_regions': len(region_rows), 'n_classified': classified,
+            'regions_on_truth': on_truth, 'foreign_identified_on_truth': identified,
+            'island_identification_rate': round(identified / on_truth, 4) if on_truth else None}
 
 
 def composition_config_sweep(sequence, gi_loci, configs=None):

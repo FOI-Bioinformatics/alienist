@@ -8,7 +8,7 @@ import time
 import logging
 
 
-submodules_available = ('build', 'metadata', 'uniref_metadata', 'cluster', 'align', 'parse', 'screen', 'report', 'calibrate', 'evaluate',)
+submodules_available = ('build', 'metadata', 'uniref_metadata', 'cluster', 'align', 'parse', 'screen', 'report', 'calibrate', 'evaluate', 'classify',)
 software_description = '''
                         ProPol:
                             ProPol (Protein Police) determines the organism of a sequence input, genome or contigs, and detects foreign insertions.

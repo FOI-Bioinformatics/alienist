@@ -20,6 +20,7 @@ dependencies = [
 
 [project.optional-dependencies]
 report = ["plotly>=5.18,<7"]
+classify = ["sourmash>=4.8"]
 test = ["pytest", "plotly>=5.18,<7"]
 
 [project.scripts]
