@@ -197,9 +197,15 @@ organism and flagging it foreign when it shares no taxon with the host. Validate
 end-to-end (gated test): a planted 6 kb foreign island with no protein signal is
 correctly named as its donor and flagged foreign to the host.
 
-> Production DB: a GTDB sourmash database (k=31). Not bundled (multi-GB); supply via
-> `--sourmash_db`. Tests use a tiny in-test fixture DB so they need no download. On very
-> short regions sourmash is hash-poor — merge ROIs and read containment with care.
+> Production databases (k=31; supply one or more via `--sourmash_db`, gather searches
+> them together). Genomic islands are frequently prophage, so the viral DB matters as
+> much as GTDB:
+>   - **GTDB R226** (bacteria/archaea), scaled=1000, ~3.7 GB reps / ~21 GB full.
+>   - **NCBI viruses 2025.01** (phage/viral), scaled=50, ~1.4 GB.
+> Because the query sketch scaled must be <= a DB's scaled to keep its resolution, pass
+> `--scaled 50` when including the viral DB so short prophage regions retain hashes.
+> Tests use a tiny in-test fixture DB so they need no download. On very short regions
+> sourmash is hash-poor — merge ROIs and read containment with care.
 
 ## Recommendation (updated)
 

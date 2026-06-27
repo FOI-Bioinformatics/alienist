@@ -16,9 +16,19 @@ Adjacent/overlapping ROIs are merged into larger spans (a 5 kb window is hash-po
 merging raises k-mer support and classification confidence).
 
 sourmash is an optional dependency: install with `pip install "propol[classify]"`.
-A reference database is supplied with --sourmash_db (e.g. a GTDB sourmash zip/sbt).
-The output is <basename>.region_taxonomy.tsv. A region matched to a non-host taxon is
-flagged as a nucleotide-evidence foreign call.
+One or more reference databases are supplied with --sourmash_db; gather searches them
+together and picks the best match. The output is <basename>.region_taxonomy.tsv. A
+region matched to a non-host taxon is flagged as a nucleotide-evidence foreign call.
+
+Reference databases (k=31; download once, supply both for the best coverage -- genomic
+islands are frequently prophage, so the viral DB matters as much as GTDB):
+  - GTDB R226 (bacteria/archaea), scaled=1000, ~3.7 GB (reps) / ~21 GB (full):
+    https://farm.cse.ucdavis.edu/~ctbrown/sourmash-db.new/gtdb-rs226/gtdb-reps-rs226-k31.dna.zip
+  - NCBI viruses 2025.01 (phage/viral), scaled=50, ~1.4 GB:
+    https://farm.cse.ucdavis.edu/~ctbrown/sourmash-db.new/ncbi-viruses-2025.01/ncbi-viruses-2025.01.dna.k=31.sig.zip
+  Lineage CSVs (for sourmash tax) live alongside each. NOTE on --scaled: the query
+  sketch scaled must be <= a database's scaled to keep its resolution, so pass
+  --scaled 50 when including the viral DB (otherwise short prophage regions lose hashes).
 """
 
 import argparse
@@ -95,10 +105,11 @@ def sourmash_available():
     return shutil.which('sourmash') is not None
 
 
-def _gather_best(region_fasta, db, ksize, scaled, workdir):
-    """Sketch one region FASTA and gather it against the db; return the best match
-    {name, f_match, intersect_bp} or None. Uses the sourmash CLI (version-stable,
-    consistent with the DIAMOND integration pattern)."""
+def _gather_best(region_fasta, dbs, ksize, scaled, workdir):
+    """Sketch one region FASTA and gather it against one or more databases; return the
+    best match {name, f_match, intersect_bp} or None. Searching several DBs at once
+    (e.g. GTDB for bacterial donors AND NCBI-viruses for prophage) lets gather pick the
+    best across them. Uses the sourmash CLI (version-stable, like the DIAMOND pattern)."""
     sig = os.path.join(workdir, 'region.sig')
     out = os.path.join(workdir, 'gather.csv')
     sketch = subprocess.run(['sourmash', 'sketch', 'dna', '-p', f'k={ksize},scaled={scaled}',
@@ -106,7 +117,8 @@ def _gather_best(region_fasta, db, ksize, scaled, workdir):
                             capture_output=True, text=True)
     if sketch.returncode != 0:
         return None
-    gather = subprocess.run(['sourmash', 'gather', sig, db, '-o', out,
+    dbs = [dbs] if isinstance(dbs, str) else list(dbs)
+    gather = subprocess.run(['sourmash', 'gather', sig] + dbs + ['-o', out,
                              '--threshold-bp', '0'],
                             capture_output=True, text=True)
     if gather.returncode != 0 or not os.path.exists(out):
@@ -129,9 +141,10 @@ def _gather_best(region_fasta, db, ksize, scaled, workdir):
 
 # ---- orchestration ---------------------------------------------------------
 
-def classify_regions(regions, query_index, db, ksize=31, scaled=200, min_len=0):
+def classify_regions(regions, query_index, dbs, ksize=31, scaled=200, min_len=0):
     """Classify each merged ROI; return a list of result dicts. query_index maps
-    contig -> sequence (str). Regions shorter than min_len are reported untested."""
+    contig -> sequence (str). `dbs` is one or more sourmash databases. Regions shorter
+    than min_len are reported untested."""
     results = []
     workdir = tempfile.mkdtemp(prefix='propol_classify_')
     try:
@@ -147,7 +160,7 @@ def classify_regions(regions, query_index, db, ksize=31, scaled=200, min_len=0):
             rfa = os.path.join(workdir, 'region.fasta')
             with open(rfa, 'w') as fo:
                 fo.write(f'>{contig}:{s}-{e}\n{sub}\n')
-            best = _gather_best(rfa, db, ksize, scaled, workdir)
+            best = _gather_best(rfa, dbs, ksize, scaled, workdir)
             if best and best['name']:
                 rec.update({'assigned_taxon': best['name'], 'f_match': round(best['f_match'], 4),
                             'reason': 'ok'})
@@ -201,10 +214,10 @@ def main(argv=None):
     ap.add_argument('-i', '--input', required=True, help='Parse output directory')
     ap.add_argument('-b', '--basename', default='out', help='Basename of the parse outputs (default: out)')
     ap.add_argument('-q', '--query', required=True, help='Query FASTA (the assembly)')
-    ap.add_argument('--sourmash_db', required=True, help='sourmash reference database (e.g. a GTDB .zip/.sbt.zip/.lca.json)')
+    ap.add_argument('--sourmash_db', required=True, nargs='+', help='One or more sourmash reference databases (.zip/.sbt.zip/.lca.json). Search several at once, e.g. GTDB R226 (bacteria/archaea, k=31 scaled=1000) AND NCBI-viruses 2025.01 (phage, k=31 scaled=50) -- prophage islands are the common blind spot. See the module docstring for download URLs')
     ap.add_argument('-o', '--output', default=None, help='Output TSV (default: <input>/<basename>.region_taxonomy.tsv)')
-    ap.add_argument('--ksize', default=31, type=int, help='sourmash k-mer size (default: 31)')
-    ap.add_argument('--scaled', default=200, type=int, help='sourmash scaled factor; lower = more sensitive on short regions (default: 200)')
+    ap.add_argument('--ksize', default=31, type=int, help='sourmash k-mer size; must match the database (GTDB/NCBI-viruses offer k=21/31/51) (default: 31)')
+    ap.add_argument('--scaled', default=200, type=int, help='Query sketch scaled factor. Keep it <= the smallest database scaled to preserve that DB\'s resolution: use 1000 for GTDB-only, but 50 when searching the NCBI-viruses DB so short prophage regions keep enough hashes (default: 200)')
     ap.add_argument('--merge_gap', default=5000, type=int, help='Merge ROIs within this many bp (default: 5000)')
     ap.add_argument('--min_region_len', default=2000, type=int, help='Skip merged regions shorter than this (too hash-poor to classify) (default: 2000)')
     args = ap.parse_args(argv)
@@ -212,8 +225,9 @@ def main(argv=None):
     if not sourmash_available():
         log.error('sourmash not found on PATH. Install with: pip install "propol[classify]"')
         return 1
-    if not os.path.exists(args.sourmash_db):
-        log.error(f'sourmash database not found: {args.sourmash_db}')
+    missing = [d for d in args.sourmash_db if not os.path.exists(d)]
+    if missing:
+        log.error(f'sourmash database(s) not found: {missing}')
         return 1
 
     base = os.path.join(args.input, args.basename)

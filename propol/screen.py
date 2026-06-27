@@ -102,7 +102,7 @@ def main(argv=None):
     argparser.add_argument('--metadata_format', required=False, default='auto', choices=('auto', 'uniprot_dat', 'uniprot_sql', 'tsv'), help='Metadata format passed to parse (default: auto)')
     argparser.add_argument('--do_not_split_id', required=False, default=False, action='store_true', help='Passed through to parse (see parse --help)')
     argparser.add_argument('--keep_intermediate', required=False, default=False, action='store_true', help='Keep the intermediate work directory (default: remove it)')
-    argparser.add_argument('--sourmash_db', required=False, default=None, help='Optional: after the final parse, run "propol classify" on the flagged regions against this sourmash nucleotide database to name foreign DNA with no protein hit (requires the "classify" extra)')
+    argparser.add_argument('--sourmash_db', required=False, default=None, nargs='+', help='Optional: after the final parse, run "propol classify" on the flagged regions against one or more sourmash nucleotide databases (e.g. GTDB + NCBI-viruses) to name foreign DNA with no protein hit (requires the "classify" extra)')
 
     args = argparser.parse_args(argv)
 
@@ -201,7 +201,7 @@ def main(argv=None):
     if args.sourmash_db:
         log.info('Classifying flagged regions with the nucleotide layer (sourmash)')
         rc = _run_module('classify', ['-i', args.output, '-b', args.basename, '-q', args.query,
-                                      '--sourmash_db', args.sourmash_db]).returncode
+                                      '--sourmash_db'] + list(args.sourmash_db)).returncode
         if rc != 0:
             log.warning('Nucleotide-layer classification failed (continuing); see messages above')
     ###/

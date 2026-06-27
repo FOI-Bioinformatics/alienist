@@ -88,3 +88,22 @@ def test_classify_names_foreign_donor(tmp_path):
     assert r['reason'] == 'ok'
     assert 'Bacillus' in r['assigned_taxon']                 # correct donor named
     assert classify.is_foreign_to_host(r['assigned_taxon'], {'escherichia', 'coli'}) == 'foreign'
+
+
+@pytest.mark.skipif(not classify.sourmash_available(), reason='requires the sourmash CLI')
+def test_classify_searches_multiple_databases(tmp_path):
+    # the donor lives in a SECOND database (e.g. GTDB + NCBI-viruses); gather must find
+    # it across both. Mirrors searching a bacterial and a viral DB together.
+    host = _dna(120000, 5)
+    donor = _dna(80000, 6)
+    asm = host[:60000] + donor[10000:16000] + host[60000:]
+    db_host, db_donor = tmp_path / 'host.zip', tmp_path / 'donor.zip'
+    for ref, name, out in ((host, 'Host sp', db_host), (donor, 'Donor sp', db_donor)):
+        fa = tmp_path / (name.replace(' ', '_') + '.fa'); fa.write_text(f'>x\n{ref}\n')
+        sig = str(fa) + '.sig'
+        subprocess.run(['sourmash', 'sketch', 'dna', '-p', 'k=31,scaled=200', str(fa),
+                        '--name', name, '-o', sig], check=True, capture_output=True)
+        subprocess.run(['sourmash', 'sig', 'cat', sig, '-o', str(out)], check=True, capture_output=True)
+    results = classify.classify_regions([('ctg1', 60001, 66000, 'ins')], {'ctg1': asm},
+                                        [str(db_host), str(db_donor)], scaled=200, min_len=2000)
+    assert results[0]['reason'] == 'ok' and 'Donor' in results[0]['assigned_taxon']

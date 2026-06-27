@@ -124,6 +124,10 @@ Per run, written to `<output>/<basename>.*`:
 - `.region_taxonomy.tsv` - only with `propol classify` (or `screen --sourmash_db`):
   per-flagged-region sourmash best-match organism, containment, and a `host_relation`
   (foreign/host) flag - the nucleotide identity for foreign DNA with no protein hit.
+  `--sourmash_db` accepts several databases at once; the recommended pair is GTDB R226
+  (bacteria/archaea, scaled=1000) + NCBI-viruses 2025.01 (phage, scaled=50, use
+  `--scaled 50`), since islands are often prophage. Download URLs are in
+  `propol/classify.py`'s module docstring.
 
 **Optional rank-aware / composition inputs**: `parse --taxdump <dir>` (NCBI
 `nodes.dmp`/`names.dmp`) resolves family/genus by true rank and grades the foreign
