@@ -221,20 +221,24 @@ if database_format == 'uniprot_sql':
     # SQL query using temp table + JOIN (avoids parameter count limits and batching overhead)
     cursor.execute('CREATE TEMP TABLE tmp_ids (entry_name TEXT PRIMARY KEY)')
     cursor.executemany('INSERT INTO tmp_ids VALUES (?)', [(sid,) for sid in swissprot_ids_to_import])
-    cursor.execute('''
-        SELECT u.entry_name, u.taxonomy_id, u.organism, u.organism_classification, u.sequence_length
+    # 'description' (protein name) is optional: older databases were built without it.
+    has_description = any(row[1] == 'description' for row in cursor.execute('PRAGMA table_info(uniprot)').fetchall())
+    desc_col = 'u.description' if has_description else "'' AS description"
+    cursor.execute(f'''
+        SELECT u.entry_name, u.taxonomy_id, u.organism, u.organism_classification, u.sequence_length, {desc_col}
         FROM uniprot u
         INNER JOIN tmp_ids t ON u.entry_name = t.entry_name
     ''')
     results = cursor.fetchall()
     for result in results:
-        entry_name, taxonomy_id, organism, organism_classification, sequence_length = result
+        entry_name, taxonomy_id, organism, organism_classification, sequence_length, description = result
         swissprot_data[entry_name] = {
             'entry_name': entry_name,
             'taxonomy_id': int(taxonomy_id),
             'organism': organism,
             'organism_classification': json.loads(organism_classification) if organism_classification.startswith('[') else ast.literal_eval(organism_classification),
-            'sequence_length': sequence_length
+            'sequence_length': sequence_length,
+            'description': description or ''
         }
     cursor.execute('DROP TABLE tmp_ids')
     #/
@@ -283,6 +287,7 @@ elif database_format == 'uniprot_dat':
             'organism': entry.organism,
             'organism_classification': entry.organism_classification,
             'sequence_length': entry.sequence_length,
+            'description': getattr(entry, 'description', '') or '',
         }
         #/
     #/
@@ -337,13 +342,21 @@ elif database_format == 'tsv':
         org_class_raw = fields[col_idx['organism_classification']]
         org_class = [x.strip() for x in org_class_raw.split(';') if x.strip()]
         #/
+        # optional protein name/description (for mobility-element corroboration)
+        desc = ''
+        for desc_col in ('protein_name', 'description'):
+            if desc_col in col_idx and col_idx[desc_col] < len(fields):
+                desc = fields[col_idx[desc_col]]
+                break
+        #/
         # save
         swissprot_data[sID] = {
             'entry_name': sID,
             'taxonomy_id': int(fields[col_idx['taxonomy_id']]),
             'organism': fields[col_idx['organism']],
             'organism_classification': org_class,
-            'sequence_length': int(fields[col_idx['sequence_length']])
+            'sequence_length': int(fields[col_idx['sequence_length']]),
+            'description': desc
         }
         #/
     #/
@@ -1218,7 +1231,7 @@ with (open(output_path+'/'+output_basename+'.query.tsv','w') as nf_ctg,
               'divergence_rank','foreign_call',
               'identity_global','alen_AA','alen_nucl',
               'insertion_gc','host_gc','gc_deviation','tetra_zscore',
-              'taxonomic_distance','confidence','call','n_signals','evidence']
+              'taxonomic_distance','confidence','call','n_signals','evidence','mobility_evidence']
 
     nf_ins.write('\t'.join(map(str,header))+'\n')
     
@@ -1380,13 +1393,21 @@ with (open(output_path+'/'+output_basename+'.query.tsv','w') as nf_ctg,
                 confidence, call, n_signals, evidence = global_functions.insertion_confidence(
                     ins_identity, ins_coverage, gc_dev_for_score, tetra_z, tax_distance)
                 #/
+                # mobility-element corroboration (IslandPath-DIMOB / GIHunter signal):
+                # is the inserted protein itself HGT machinery (integrase/transposase/
+                # recombinase/phage/conjugation)? Such an insert is the classic genomic
+                # island even when it stays within the host family.
+                mobility = global_functions.mobility_evidence(
+                    swissprot_data.get(insertion_name, {}).get('description', ''))
+                #/
                 # graded foreign tier: "foreign" when rank-foreign; "suspect" when within the
-                # threshold but compositionally anomalous with a confident identification;
-                # otherwise "native".
+                # threshold but compositionally anomalous OR carrying mobility machinery, with a
+                # confident identification; otherwise "native".
                 suspect_gc = global_functions.STAT_PARAMS['gc_deviation_suspect']
+                gc_anomalous = gc_dev_for_score is not None and abs(gc_dev_for_score) >= suspect_gc
                 if ins_and_target_different_family:
                     foreign_call = 'foreign'
-                elif call in ('high', 'medium') and gc_dev_for_score is not None and abs(gc_dev_for_score) >= suspect_gc:
+                elif call in ('high', 'medium') and (gc_anomalous or mobility):
                     foreign_call = 'suspect'
                 else:
                     foreign_call = 'native'
@@ -1398,14 +1419,15 @@ with (open(output_path+'/'+output_basename+'.query.tsv','w') as nf_ctg,
                             ins_and_target_different_family,divergence_rank,foreign_call,
                             ident,alen_AA,alen_nucl,
                             ins_gc,host_gc,gc_dev,tetra_out,
-                            tax_distance,confidence,call,n_signals,evidence ]
+                            tax_distance,confidence,call,n_signals,evidence,mobility ]
 
                 nf_ins.write('\t'.join(map(str,writeArr))+'\n')
                 #/
                 # accumulate for run-summary insertion ranking
                 summary_insertions.append({'contig':qname,'ins_name':insertion_name,'ins_site':insertion_site_name,
                                            'coords':(qcoords[0],qcoords[-1]),
-                                           'confidence':confidence,'call':call,'foreign':ins_and_target_different_family})
+                                           'confidence':confidence,'call':call,'foreign':ins_and_target_different_family,
+                                           'mobility':mobility})
                 #/
         #/
     #/
@@ -1419,9 +1441,12 @@ if composition_scan:
         print('Running compositional anomaly scan...',flush=True)
         # foreign insertion loci per contig, for cross-referencing protein signal
         foreign_loci = {}
+        mobility_loci = {}   # loci carrying HGT machinery (integrase/transposase/...)
         for ins in summary_insertions:
             if ins['foreign']:
                 foreign_loci.setdefault(ins['contig'], []).append(ins['coords'])
+            if ins.get('mobility'):
+                mobility_loci.setdefault(ins['contig'], []).append(ins['coords'])
         # First pass: per-contig window statistics; pool every window so the FDR is
         # controlled across the whole genome rather than per contig.
         per_contig = []      # (contig, reason, windows)
@@ -1438,27 +1463,29 @@ if composition_scan:
         n_untestable = sum(1 for _, reason, _ in per_contig if reason != 'ok')
         with open(output_path+'/'+output_basename+'.composition.tsv','w') as nf_comp:
             header = ['contig','start','end','gc','gc_z','tetra_dev','tetra_z','score',
-                      'p_value','q_value','anomalous','overlaps_foreign_ins','tier','reason']
+                      'p_value','q_value','anomalous','overlaps_foreign_ins','overlaps_mobility','tier','reason']
             nf_comp.write('\t'.join(header)+'\n')
             for ctg, reason, windows in per_contig:
                 if reason != 'ok':
                     # contig too short / too few windows to estimate a background: flag
                     # explicitly so the report does not read it as "clean".
-                    row = [ctg,'','','','','','','','','',False,False,'untestable',reason]
+                    row = [ctg,'','','','','','','','','',False,False,False,'untestable',reason]
                     nf_comp.write('\t'.join(map(str,row))+'\n')
                     continue
                 loci = foreign_loci.get(ctg, [])
+                mob_loci = mobility_loci.get(ctg, [])
                 for w in windows:
                     overlaps = any(not (w['end'] < a or w['start'] > b) for (a,b) in loci)
+                    mob = any(not (w['end'] < a or w['start'] > b) for (a,b) in mob_loci)
                     if not w['anomalous']:
                         tier = 'background'
-                    elif overlaps:
-                        tier = 'strong'        # compositionally anomalous AND a foreign protein hit
+                    elif overlaps or mob:
+                        tier = 'strong'        # anomalous AND a foreign/mobility protein hit
                     else:
                         tier = 'candidate'     # anomalous with no protein signal (possible non-coding/HGT island)
                     row = [ctg, w['start'], w['end'], w['gc'], w['gc_z'], w['tetra_dev'],
                            w['tetra_z'], w['score'], round(w['p_value'],6), w['q_value'],
-                           w['anomalous'], overlaps, tier, reason]
+                           w['anomalous'], overlaps, mob, tier, reason]
                     nf_comp.write('\t'.join(map(str,row))+'\n')
         print(f'... done! Flagged {n_anom} anomalous window(s) at FDR<={composition_fdr}'
               f'{f"; {n_untestable} contig(s) untestable" if n_untestable else ""}'

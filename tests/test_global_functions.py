@@ -255,3 +255,19 @@ def test_benjamini_hochberg_monotone_and_bounds():
 
 def test_tetra_zscore_length_gate():
     assert gf.tetranucleotide_zscore('ACGT' * 10, 'ACGT' * 5000) is None
+
+
+# ---- mobility_evidence -----------------------------------------------------
+
+def test_mobility_evidence_categories():
+    assert gf.mobility_evidence('Integrase core domain protein') == 'integrase'
+    assert gf.mobility_evidence('IS3 family transposase') == 'transposase'
+    assert gf.mobility_evidence('Site-specific recombinase') == 'recombinase'
+    assert gf.mobility_evidence('Phage major capsid protein') == 'phage'
+    assert gf.mobility_evidence('Conjugal transfer relaxase TraI') == 'conjugation'
+
+
+def test_mobility_evidence_none_for_housekeeping():
+    assert gf.mobility_evidence('RecName: Full=Beta-lactamase') == ''
+    assert gf.mobility_evidence('') == ''
+    assert gf.mobility_evidence(None) == ''

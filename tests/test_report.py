@@ -74,10 +74,10 @@ INS_HEADER = ['ins_name', 'ins_site', 'ins_loci_name', 'ins_loci_coordinates', '
               'target_lineage', 'target_name', 'target_taxid', 'foreign_insertion',
               'divergence_rank', 'foreign_call', 'identity_global',
               'alen_AA', 'alen_nucl', 'insertion_gc', 'host_gc', 'gc_deviation', 'tetra_zscore',
-              'taxonomic_distance', 'confidence', 'call', 'n_signals', 'evidence']
+              'taxonomic_distance', 'confidence', 'call', 'n_signals', 'evidence', 'mobility_evidence']
 
 COMP_HEADER = ['contig', 'start', 'end', 'gc', 'gc_z', 'tetra_dev', 'tetra_z', 'score',
-               'p_value', 'q_value', 'anomalous', 'overlaps_foreign_ins', 'tier', 'reason']
+               'p_value', 'q_value', 'anomalous', 'overlaps_foreign_ins', 'overlaps_mobility', 'tier', 'reason']
 
 
 def _write_outputs(d):
@@ -93,7 +93,7 @@ def _write_outputs(d):
                            'Foreign organism', '200', 'Enterobacteriaceae', 'Escherichia', 'Bacteria',
                            'Host organism', '100', 'True', 'order', 'foreign', '98.0', '40', '120',
                            '1.0', '0.34', '0.66', '3.2', '0.83', '0.88', 'high', '3',
-                           'taxonomy,composition,quality']) + '\n')
+                           'taxonomy,composition,quality', '']) + '\n')
     with open(os.path.join(d, 'syn.run_info.json'), 'w') as f:
         json.dump({'propol_version': '1.0.0', 'timestamp': '2026-06-22T00:00:00',
                    'command': ['parse', '-i', 'x.blast', '-s', 'm.tsv', '-o', 'out', '-b', 'syn'],
@@ -142,8 +142,8 @@ def test_report_includes_composition_track(tmp_path):
     # add a composition scan with one anomalous window
     with open(os.path.join(d, 'syn.composition.tsv'), 'w') as f:
         f.write('\t'.join(COMP_HEADER) + '\n')
-        f.write('\t'.join(['ctg1', '1', '5000', '0.40', '0.1', '0.02', '0.1', '0.1', '0.9', '0.95', 'False', 'False', 'background', 'ok']) + '\n')
-        f.write('\t'.join(['ctg1', '20001', '25000', '0.72', '3.4', '0.18', '3.1', '3.4', '0.0007', '0.01', 'True', 'False', 'candidate', 'ok']) + '\n')
+        f.write('\t'.join(['ctg1', '1', '5000', '0.40', '0.1', '0.02', '0.1', '0.1', '0.9', '0.95', 'False', 'False', 'False', 'background', 'ok']) + '\n')
+        f.write('\t'.join(['ctg1', '20001', '25000', '0.72', '3.4', '0.18', '3.1', '3.4', '0.0007', '0.01', 'True', 'False', 'False', 'candidate', 'ok']) + '\n')
     out = os.path.join(d, 'syn.report.html')
     report.build_report(d, 'syn', out)
     page = open(out).read()
@@ -157,7 +157,7 @@ def test_report_untestable_contig_does_not_crash(tmp_path):
     # an untestable contig carries empty stats; the track must skip it cleanly
     with open(os.path.join(d, 'syn.composition.tsv'), 'w') as f:
         f.write('\t'.join(COMP_HEADER) + '\n')
-        f.write('\t'.join(['ctg2', '', '', '', '', '', '', '', '', '', 'False', 'False', 'untestable', 'too_short']) + '\n')
+        f.write('\t'.join(['ctg2', '', '', '', '', '', '', '', '', '', 'False', 'False', 'False', 'untestable', 'too_short']) + '\n')
     out = os.path.join(d, 'syn.report.html')
     report.build_report(d, 'syn', out)
     assert os.path.exists(out)

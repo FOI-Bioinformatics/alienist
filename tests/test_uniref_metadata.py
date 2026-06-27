@@ -56,7 +56,8 @@ def _write_uniref(path):
 
 def test_header_parser():
     meta = um.parse_uniref_header('UniRef90_P99999 Cytochrome c n=1322 Tax=Eukaryota TaxID=2759 RepID=CYC_HUMAN')
-    assert meta == {'id': 'UniRef90_P99999', 'organism': 'Eukaryota', 'taxid': 2759}
+    assert meta == {'id': 'UniRef90_P99999', 'organism': 'Eukaryota', 'taxid': 2759,
+                    'description': 'Cytochrome c'}
 
 
 def test_header_parser_empty_taxid():
@@ -88,7 +89,7 @@ def test_end_to_end_tsv(tmp_path):
     assert r.returncode == 0, f'failed:\n{r.stderr}'
 
     lines = open(out_tsv).read().strip().splitlines()
-    assert lines[0].split('\t') == ['id', 'taxonomy_id', 'organism', 'organism_classification', 'sequence_length']
+    assert lines[0].split('\t') == ['id', 'taxonomy_id', 'organism', 'organism_classification', 'sequence_length', 'protein_name']
     rows = {ln.split('\t')[0]: ln.split('\t') for ln in lines[1:]}
 
     t1 = rows['UniRef90_TEST1']

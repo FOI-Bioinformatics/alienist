@@ -71,10 +71,17 @@ def parse_uniref_header(description):
     if not m:
         return None
     taxid = m.group(2)
+    # the cluster name sits between the id and " n=" -> the protein name/description
+    # (carries integrase/transposase/... for mobility-element corroboration)
+    rest = description.split(None, 1)
+    cluster_name = ''
+    if len(rest) > 1:
+        cluster_name = re.split(r'\s+n=', rest[1], maxsplit=1)[0].strip()
     return {
-        'id': description.split(None, 1)[0],
+        'id': rest[0],
         'organism': m.group(1).strip(),
         'taxid': int(taxid) if taxid.isdigit() else 0,
+        'description': cluster_name,
     }
 
 
@@ -128,7 +135,7 @@ def main(argv=None):
     num_skipped = 0
     num_missing_lineage = 0
     with open(args.output, 'w') as out:
-        out.write('\t'.join(['id', 'taxonomy_id', 'organism', 'organism_classification', 'sequence_length']) + '\n')
+        out.write('\t'.join(['id', 'taxonomy_id', 'organism', 'organism_classification', 'sequence_length', 'protein_name']) + '\n')
         with _open_maybe_gzip(args.input) as fin:
             for record in SeqIO.parse(fin, 'fasta'):
                 meta = parse_uniref_header(record.description)
@@ -152,6 +159,7 @@ def main(argv=None):
                     meta['organism'],
                     ';'.join(lineage),
                     str(len(record.seq)),
+                    meta.get('description', ''),
                 ]) + '\n')
                 num_written += 1
     ##/

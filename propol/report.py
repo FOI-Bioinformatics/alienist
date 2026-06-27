@@ -377,7 +377,7 @@ def _foreign_table(ins_rows, comp_rows=None):
         return '<p class="empty">No foreign insertions detected.</p>'
     qlookup = _composition_qlookup(comp_rows or [])
     cols = ['call', 'insertion', 'in protein', 'contig', 'position', 'donor organism',
-            'confidence', 'evidence', 'GC dev', 'tax dist', 'comp. q']
+            'confidence', 'evidence', 'mobility', 'GC dev', 'tax dist', 'comp. q']
     head = ''.join(f'<th>{_esc(c)}</th>' for c in cols)
     body = ''
     for r in foreign:
@@ -386,6 +386,8 @@ def _foreign_table(ins_rows, comp_rows=None):
             f'<span class="qsig">{q:.3f}</span>' if q <= 0.05 else f'{q:.3f}')
         evidence = _esc(r.get('evidence', '')).replace(',', ', ')
         n_sig = _esc(r.get('n_signals', ''))
+        mob = _esc(r.get('mobility_evidence', ''))
+        mob_cell = f'<span class="mobility">{mob}</span>' if mob else '<span class="muted">&ndash;</span>'
         cells = [
             _badge(r.get('call', '')),
             f'<span class="mono">{_esc(r.get("ins_name", ""))}</span>',
@@ -395,6 +397,7 @@ def _foreign_table(ins_rows, comp_rows=None):
             _esc(r.get('ins_organism', '')),
             f'<b>{_fmt_pct(r.get("confidence"))}</b>',
             f'<span class="evidence">{evidence}</span> <span class="muted">({n_sig})</span>' if evidence else '<span class="muted">&ndash;</span>',
+            mob_cell,
             _esc(r.get('gc_deviation', '')),
             _esc(r.get('taxonomic_distance', '')),
             q_cell,
@@ -433,6 +436,11 @@ def _methods_panel():
         ('Taxonomic distance',
          'Separation of the host and the inserted protein\'s lineages (0 = same lineage, '
          '~1 = divergent at the root).'),
+        ('Mobility evidence',
+         'Set when the inserted protein is HGT machinery (integrase, transposase, recombinase, '
+         'phage or conjugation). After IslandPath-DIMOB/GIHunter, a compositional or positional '
+         'anomaly that also carries a mobility gene is a far stronger genomic-island call, so it '
+         'promotes the foreign call even within the host family.'),
         ('Compositional anomaly score / q-value',
          f'The sliding-window scan robustly z-scores GC and tetranucleotide usage (median/MAD, '
          f'leave-one-out) against each contig\'s own background. A window is flagged when its '
@@ -552,6 +560,8 @@ td:last-child,th:last-child{{padding-right:14px}}
 .badge-low{{background:var(--low)}}
 .muted{{color:var(--muted)}}
 .evidence{{font-size:var(--fs-sm)}}
+.mobility{{display:inline-block;padding:1px 7px;border-radius:999px;font-size:var(--fs-xs);
+  font-weight:700;background:#ede9fe;color:#5b21b6}}
 .qsig{{color:#15803d;font-weight:700}}
 .empty{{color:var(--muted);background:var(--surface);border:1px dashed var(--border);
   border-radius:12px;padding:18px;text-align:center;font-size:var(--fs-md)}}

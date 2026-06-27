@@ -38,6 +38,9 @@ propol screen    # Two-pass workflow: fast align over the whole assembly (option
 propol calibrate # Tune the insertion-confidence high/medium thresholds against a
                  # labelled benchmark (parse outputs + per-case truth.json). Reports
                  # precision/recall + ROC/PR and can write propol/_calibration.json
+propol evaluate  # Quantify performance against a labelled benchmark: FN-aware
+                 # insertion precision/recall/F1, organism-assignment accuracy, and
+                 # composition-scan recall vs genomic-island truth (markdown + JSON)
 ```
 
 ## Architecture
@@ -95,8 +98,10 @@ Per run, written to `<output>/<basename>.*`:
 - `.query.tsv` - per-contig organism assignments (incl. `lca`, `num_tied_candidates`,
   and `resolved_rank`/`assignment_confidence` signalling reference-bias limits)
 - `.ins.tsv` - identified foreign insertions with GC deviation + `tetra_zscore`, a
-  `confidence`/`call` plus `n_signals`/`evidence` (which signals contributed), and a
-  `divergence_rank`/`foreign_call` (foreign/suspect/native)
+  `confidence`/`call` plus `n_signals`/`evidence` (which signals contributed), a
+  `mobility_evidence` tag (integrase/transposase/recombinase/phage/conjugation, from
+  the donor protein description; after IslandPath-DIMOB it promotes a within-family
+  insert toward foreign), and a `divergence_rank`/`foreign_call` (foreign/suspect/native)
 - `.query_conflicts.tsv` - contigs assigned to more than one family/genus
 - `.calls.tsv` - INS/DEL calls (short/large) sorted by coordinate
 - `.calls_overview.tsv` - call counts

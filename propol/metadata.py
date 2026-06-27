@@ -36,7 +36,7 @@ def main(argv=None):
     cmd_uniprot_to_sqlite = [sys.executable, '-m', 'propol.uniprot_to_sqlite',
                              '--input',uniprot_data_file_path,
                              '--output',metadata_output_path,
-                             '--keys_to_parse','entry_name,taxonomy_id,organism,organism_classification,sequence_length'] # keys to extract from uniprot db into the SQLite database
+                             '--keys_to_parse','entry_name,taxonomy_id,organism,organism_classification,sequence_length,description'] # keys to extract from uniprot db into the SQLite database (description carries the protein name, used for mobility-element corroboration)
     completed = subprocess.run(cmd_uniprot_to_sqlite)
     if completed.returncode != 0:
         log.error(f'uniprot_to_sqlite failed (exit code {completed.returncode}). Attempted command: {cmd_uniprot_to_sqlite}')

@@ -1,0 +1,105 @@
+"""Unit tests for the performance-evaluation harness (propol/evaluate.py).
+
+Pure functions only: no DIAMOND, no network.
+"""
+
+import json
+
+from propol import evaluate as ev
+
+
+# ---- truth normalisation ---------------------------------------------------
+
+def test_normalise_gfp_form():
+    raw = {'insertion': {'insert_at': 206867, 'insert_len': 714,
+                         'expected_coords_approx': [206867, 207581],
+                         'expected_family_foreign': True}}
+    norm = ev.normalise_truth(raw, contig='ctgX')
+    assert norm['insertions'] == [{'contig': 'ctgX', 'start': 206867, 'end': 207581, 'foreign': True}]
+
+
+def test_normalise_gi_form():
+    raw = {'gis': [{'id': 'GI_5', 'region': [67198, 75767]},
+                   {'id': 'GI_6', 'genome': [1175952, 1200440]}]}
+    norm = ev.normalise_truth(raw, contig='sakai')
+    assert len(norm['insertions']) == 2
+    assert norm['insertions'][0]['start'] == 67198 and norm['insertions'][0]['foreign'] is True
+
+
+def test_normalise_passthrough_sets_contig():
+    raw = {'insertions': [{'start': 10, 'end': 20, 'foreign': True}]}
+    norm = ev.normalise_truth(raw, contig='c1')
+    assert norm['insertions'][0]['contig'] == 'c1'
+
+
+# ---- detection (FN-aware) --------------------------------------------------
+
+def _ins(contig, coords, conf='0.9'):
+    return {'ins_loci_name': contig, 'ins_loci_coordinates': coords, 'confidence': conf,
+            'foreign_insertion': 'True'}
+
+
+def test_detection_counts_false_negative():
+    truth = {'c1': [(1000, 2000, True), (5000, 6000, True)]}  # two foreign loci
+    rows = [_ins('c1', '1000-1900')]                          # only one detected
+    m = ev.detection_metrics(rows, truth)
+    assert m['tp'] == 1 and m['fn'] == 1 and m['fp'] == 0
+    assert m['recall'] == 0.5 and m['precision'] == 1.0
+
+
+def test_detection_counts_false_positive():
+    truth = {'c1': [(1000, 2000, True)]}
+    rows = [_ins('c1', '1000-1900'), _ins('c1', '8000-8500')]  # second overlaps nothing
+    m = ev.detection_metrics(rows, truth)
+    assert m['tp'] == 1 and m['fp'] == 1 and m['fn'] == 0
+
+
+def test_detection_boundary_jaccard():
+    truth = {'c1': [(1000, 2000, True)]}
+    rows = [_ins('c1', '1000-2000')]  # exact match -> Jaccard 1.0
+    m = ev.detection_metrics(rows, truth)
+    assert m['mean_overlap_jaccard'] == 1.0
+
+
+# ---- assignment ------------------------------------------------------------
+
+def test_assignment_accuracy_and_distribution():
+    rows = [{'genus': 'Escherichia', 'family': 'Enterobacteriaceae',
+             'assignment_confidence': 'high', 'resolved_rank': 'genus'},
+            {'genus': 'Klebsiella', 'family': 'Enterobacteriaceae',
+             'assignment_confidence': 'low', 'resolved_rank': 'family'}]
+    m = ev.assignment_metrics(rows, expected_genus='Escherichia', expected_family='Enterobacteriaceae')
+    assert m['genus_accuracy'] == 0.5 and m['family_accuracy'] == 1.0
+    assert m['confidence_distribution'] == {'high': 1, 'low': 1}
+
+
+# ---- composition scan ------------------------------------------------------
+
+def test_composition_recall_vs_islands():
+    truth = {'sk': [(1000, 5000, True), (20000, 25000, True), (40000, 45000, True)]}
+    comp = [
+        {'contig': 'sk', 'start': '1500', 'end': '6500', 'anomalous': 'True'},   # hits island 1
+        {'contig': 'sk', 'start': '21000', 'end': '26000', 'anomalous': 'True'}, # hits island 2
+        {'contig': 'sk', 'start': '90000', 'end': '95000', 'anomalous': 'True'}, # off-target
+        {'contig': 'sk', 'start': '2000', 'end': '3000', 'anomalous': 'False'},  # not flagged
+    ]
+    m = ev.composition_metrics(comp, truth)
+    assert m['islands_recovered'] == 2 and m['n_truth_islands'] == 3
+    assert m['windows_on_truth'] == 2 and m['windows_off_truth'] == 1
+    assert m['window_precision'] == round(2 / 3, 4)
+
+
+# ---- end to end ------------------------------------------------------------
+
+def test_evaluate_case_end_to_end(tmp_path):
+    case = tmp_path / 'gfp'
+    case.mkdir()
+    (case / 'g.ins.tsv').write_text(
+        'ins_loci_name\tins_loci_coordinates\tconfidence\tforeign_insertion\n'
+        'spike\t206868-207581\t0.99\tTrue\n')
+    (case / 'truth.json').write_text(json.dumps(
+        {'insertion': {'expected_coords_approx': [206867, 207581], 'expected_family_foreign': True}}))
+    res = ev.evaluate_case(str(case))
+    assert res['detection']['recall'] == 1.0 and res['detection']['tp'] == 1
+    md = ev.render_markdown([res])
+    assert 'Detection: precision' in md

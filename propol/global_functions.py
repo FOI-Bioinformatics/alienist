@@ -209,6 +209,42 @@ def benjamini_hochberg(pvalues):
 ###/
 
 
+### Mobility-element (HGT machinery) classifier
+# Genomic islands and other horizontally transferred elements carry the machinery
+# that mobilised them -- integrases, transposases, recombinases, IS elements, phage
+# and conjugation genes. IslandPath-DIMOB and GIHunter use exactly this signal:
+# a compositional/positional anomaly that ALSO contains a mobility gene is a far
+# stronger genomic-island call (IslandPath-DIMOB reaches ~87% precision this way).
+# We match the donor/host protein description (UniProt DE / UniRef cluster name).
+_MOBILITY_PATTERNS = [
+    ('integrase',    ('integrase', 'tyrosine recombinase', 'serine recombinase', 'xerc', 'xerd')),
+    ('transposase',  ('transposase', 'transposon', 'is element', 'insertion sequence', 'is3 ', 'is5 ', 'is30')),
+    ('recombinase',  ('recombinase', 'resolvase', 'invertase')),
+    ('phage',        ('phage', 'prophage', 'capsid', 'tail fiber', 'portal protein', 'terminase')),
+    ('conjugation',  ('conjugal', 'conjugative', 'relaxase', 'mobilization', 'mobilisation',
+                      'type iv secretion', 'tra protein', 'pilus assembly')),
+]
+
+
+def mobility_evidence(text):
+    """Classify a protein description as mobility/HGT machinery.
+
+    Returns the first matching category in {'integrase','transposase','recombinase',
+    'phage','conjugation'} or '' when the text shows no mobility signal. Matching is
+    case-insensitive substring over a curated vocabulary (the kind of element that
+    mobilises genomic islands). Empty/None input -> ''.
+    """
+    if not text:
+        return ''
+    low = str(text).lower()
+    for category, needles in _MOBILITY_PATTERNS:
+        for needle in needles:
+            if needle in low:
+                return category
+    return ''
+###/
+
+
 ### GC content
 def gc_content(sequence):
     """Compute GC fraction of a nucleotide sequence. Ambiguous bases (N) are excluded."""
