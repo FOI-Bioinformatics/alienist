@@ -569,12 +569,19 @@ def composition_anomalies(sequence, window=None, step=None, min_windows=None):
     if len(starts) < min_windows:
         return {'reason': 'too_few_windows', 'windows': []}
 
+    # precompute the whole-contig k-mer profile ONCE (not per window) -- on a
+    # multi-Mb contig recomputing it per window is billions of ops.
+    whole_profile = _kmer_frequencies(seq, 4)
     rows = []
     for s in starts:
         sub = seq[s:s + window]
-        tetra = tetranucleotide_deviation(sub, seq)  # vs whole-contig profile
+        win_profile = _kmer_frequencies(sub, 4)
+        if win_profile is None or whole_profile is None:
+            tetra = 0.0
+        else:
+            tetra = round(_profile_distance(win_profile, whole_profile), 4)
         rows.append({'start': s + 1, 'end': s + window, 'gc': gc_content(sub),
-                     'tetra_dev': tetra if tetra is not None else 0.0})
+                     'tetra_dev': tetra})
 
     gc_z = _robust_z([r['gc'] for r in rows])
     tetra_z = _robust_z([r['tetra_dev'] for r in rows])

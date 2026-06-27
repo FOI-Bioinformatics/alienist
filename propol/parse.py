@@ -1447,6 +1447,15 @@ if composition_scan:
                 foreign_loci.setdefault(ins['contig'], []).append(ins['coords'])
             if ins.get('mobility'):
                 mobility_loci.setdefault(ins['contig'], []).append(ins['coords'])
+        # mobility-gene PROTEIN HITS (not only identified insertions): an anomalous
+        # window that contains an integrase/transposase/recombinase/phage gene is the
+        # IslandPath-DIMOB "compositional anomaly + mobility gene" rule. This fires far
+        # more broadly than insertion-only corroboration.
+        for didx, dentry in diamond_idx_hits.items():
+            desc = swissprot_data.get(dentry['sID'], {}).get('description', '')
+            if global_functions.mobility_evidence(desc):
+                qc = dentry['qcoords']
+                mobility_loci.setdefault(dentry['qname'], []).append((qc[0], qc[-1]))
         # First pass: per-contig window statistics; pool every window so the FDR is
         # controlled across the whole genome rather than per contig.
         per_contig = []      # (contig, reason, windows)

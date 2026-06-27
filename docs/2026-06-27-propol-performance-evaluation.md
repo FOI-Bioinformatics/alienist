@@ -81,7 +81,24 @@ rather than asserting it — the documented Swiss-Prot bias is surfaced, not hid
 
 ### Prophage / mobility elements (E. coli MG1655 whole genome)
 
-<!-- MG1655_RESULTS -->
+Whole-genome tiled alignment (`align --tile 50000 --sensitivity mid-sensitive`),
+then parse with `--composition_scan`.
+
+| metric | value |
+|---|---|
+| Large protein insertions detected | 0 (K-12 aligns cleanly to its own Swiss-Prot proteins) |
+| Composition windows flagged anomalous (q ≤ 0.05) | 157 |
+| Windows containing a mobility-gene protein hit | 28 |
+| Anomalous windows promoted to `strong` by mobility | 2 |
+
+The protein insertion path finds nothing — a genome aligned against its own proteins
+has no insertion gaps. But the mobility cross-reference works as intended: of the 157
+FDR-flagged anomalous windows, two coincide with a mobility-gene protein hit and are
+promoted to the `strong` tier. One of them, `NC_000913.3:292501-297500` (q = 0.0006),
+falls inside the **cryptic prophage CP4-6** (NCBI annotation 262,898–297,205) — a
+genuine compositional-anomaly + mobility-gene genomic island, the IslandPath-DIMOB rule
+firing on real data. This is the demonstration that mobility corroboration adds signal
+the protein-insertion path alone cannot (0 insertions here).
 
 ## Where ProPol fails (summary)
 
