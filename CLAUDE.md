@@ -158,6 +158,10 @@ which is why insertion-detection cases hand-build the alignment.
 - `tests/test_calibrate.py` (no DIAMOND) - the calibration harness: insertion
   matching (foreign/negative/unlabelled), precision/recall + ROC, threshold choice,
   and an end-to-end evaluate() over a synthetic on-disk benchmark case.
+- `tests/test_evaluate.py` (no DIAMOND) - the performance-evaluation harness: truth
+  normalisation (GFP/genomic-island shapes), FN-aware detection precision/recall,
+  organism-assignment accuracy, composition-scan island recall, mobility classifier.
+  `tests/eval/build_benchmark.py` assembles cases from the cached test-data outputs.
 - `tests/test_global_functions.py` - the pure stats: robust leave-one-out z,
   Benjamini-Hochberg q-values, tetranucleotide length gate, and the
   evidence/weight-renormalisation behaviour of `insertion_confidence`.
