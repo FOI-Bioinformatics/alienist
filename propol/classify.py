@@ -105,38 +105,34 @@ def sourmash_available():
     return shutil.which('sourmash') is not None
 
 
-def _gather_best(region_fasta, dbs, ksize, scaled, workdir):
-    """Sketch one region FASTA and gather it against one or more databases; return the
-    best match {name, f_match, intersect_bp} or None. Searching several DBs at once
-    (e.g. GTDB for bacterial donors AND NCBI-viruses for prophage) lets gather pick the
-    best across them. Uses the sourmash CLI (version-stable, like the DIAMOND pattern)."""
-    sig = os.path.join(workdir, 'region.sig')
-    out = os.path.join(workdir, 'gather.csv')
-    sketch = subprocess.run(['sourmash', 'sketch', 'dna', '-p', f'k={ksize},scaled={scaled}',
-                             region_fasta, '-o', sig],
-                            capture_output=True, text=True)
-    if sketch.returncode != 0:
-        return None
-    dbs = [dbs] if isinstance(dbs, str) else list(dbs)
-    gather = subprocess.run(['sourmash', 'gather', sig] + dbs + ['-o', out,
-                             '--threshold-bp', '0'],
-                            capture_output=True, text=True)
-    if gather.returncode != 0 or not os.path.exists(out):
-        return None
-    with open(out) as fo:
+def _parse_best_match(csv_path):
+    """Best (top) match from a sourmash gather/multigather CSV: {name, f_match}."""
+    with open(csv_path) as fo:
         rows = list(csv.DictReader(fo))
     if not rows:
         return None
     best = rows[0]
-    # GTDB signatures are named with the genome/lineage; fall back to the source
+    # GTDB/viral signatures are named with the genome/lineage; fall back to the source
     # filename when a database ships unnamed signatures.
     name = best.get('name', '').strip()
     if not name:
         fn = best.get('filename', '').strip()
         name = os.path.splitext(os.path.basename(fn))[0] if fn else ''
-    return {'name': name,
-            'f_match': float(best.get('f_match', 0) or 0),
-            'intersect_bp': int(float(best.get('intersect_bp', 0) or 0))}
+    return {'name': name, 'f_match': float(best.get('f_match', 0) or 0)}
+
+
+def _sig_md5_to_name(sig_path):
+    """Map each signature's md5 -> its name, via `sourmash sig describe`."""
+    r = subprocess.run(['sourmash', 'sig', 'describe', sig_path], capture_output=True, text=True)
+    out, name = {}, None
+    for line in r.stdout.splitlines():
+        line = line.strip()
+        if line.startswith('signature:'):
+            name = line.split(':', 1)[1].strip()
+        elif line.startswith('md5:') and name is not None:
+            out[line.split(':', 1)[1].strip()] = name
+            name = None
+    return out
 
 
 # ---- orchestration ---------------------------------------------------------
@@ -144,29 +140,59 @@ def _gather_best(region_fasta, dbs, ksize, scaled, workdir):
 def classify_regions(regions, query_index, dbs, ksize=31, scaled=200, min_len=0):
     """Classify each merged ROI; return a list of result dicts. query_index maps
     contig -> sequence (str). `dbs` is one or more sourmash databases. Regions shorter
-    than min_len are reported untested."""
+    than min_len are reported untested.
+
+    All regions are sketched once and run through a SINGLE `sourmash multigather` call
+    so each (large) database is loaded only once -- a flat .sig.zip (e.g. the 230k-sketch
+    NCBI-viruses DB) is far too slow to reload per region."""
+    dbs = [dbs] if isinstance(dbs, str) else list(dbs)
     results = []
     workdir = tempfile.mkdtemp(prefix='propol_classify_')
     try:
-        for contig, s, e, sources in regions:
-            seq = query_index.get(contig)
-            length = e - s + 1
-            rec = {'contig': contig, 'start': s, 'end': e, 'sources': sources, 'length': length}
-            if seq is None or length < min_len:
-                rec.update({'assigned_taxon': '', 'f_match': '', 'reason': 'too_short_or_missing'})
-                results.append(rec)
-                continue
-            sub = seq[max(0, s - 1):e]
-            rfa = os.path.join(workdir, 'region.fasta')
-            with open(rfa, 'w') as fo:
-                fo.write(f'>{contig}:{s}-{e}\n{sub}\n')
-            best = _gather_best(rfa, dbs, ksize, scaled, workdir)
-            if best and best['name']:
-                rec.update({'assigned_taxon': best['name'], 'f_match': round(best['f_match'], 4),
-                            'reason': 'ok'})
-            else:
-                rec.update({'assigned_taxon': '', 'f_match': '', 'reason': 'no_match'})
-            results.append(rec)
+        # build one FASTA of testable regions (header = contig:start-end)
+        rfa = os.path.join(workdir, 'regions.fasta')
+        name_to_region = {}
+        with open(rfa, 'w') as fo:
+            for contig, s, e, sources in regions:
+                seq = query_index.get(contig)
+                length = e - s + 1
+                if seq is None or length < min_len:
+                    results.append({'contig': contig, 'start': s, 'end': e, 'sources': sources,
+                                    'length': length, 'assigned_taxon': '', 'f_match': '',
+                                    'reason': 'too_short_or_missing'})
+                    continue
+                name = f'{contig}:{s}-{e}'
+                name_to_region[name] = {'contig': contig, 'start': s, 'end': e,
+                                        'sources': sources, 'length': length}
+                fo.write(f'>{name}\n{seq[max(0, s - 1):e]}\n')
+
+        if name_to_region:
+            sig = os.path.join(workdir, 'regions.sig')
+            subprocess.run(['sourmash', 'sketch', 'dna', '-p', f'k={ksize},scaled={scaled}',
+                            rfa, '--singleton', '-o', sig], check=True, capture_output=True)
+            md5_to_name = _sig_md5_to_name(sig)
+            # one multigather: each DB loaded once; per-query CSVs as <prefix>.<md5>.csv
+            subprocess.run(['sourmash', 'multigather', '--query', sig, '--db'] + dbs +
+                           ['--threshold-bp', '0', '-U'], cwd=workdir, capture_output=True, text=True)
+            matched = {}
+            for fn in os.listdir(workdir):
+                if not fn.endswith('.csv'):
+                    continue
+                md5 = fn.split('.')[-2]
+                name = md5_to_name.get(md5)
+                if name is None:
+                    continue
+                best = _parse_best_match(os.path.join(workdir, fn))
+                if best and best['name']:
+                    matched[name] = best
+            for name, region in name_to_region.items():
+                best = matched.get(name)
+                if best:
+                    region.update({'assigned_taxon': best['name'],
+                                   'f_match': round(best['f_match'], 4), 'reason': 'ok'})
+                else:
+                    region.update({'assigned_taxon': '', 'f_match': '', 'reason': 'no_match'})
+                results.append(region)
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
     return results
