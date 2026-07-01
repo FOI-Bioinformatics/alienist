@@ -275,7 +275,7 @@ def _badge(call):
 def _header_band(basename, run_info):
     date = _esc(str(run_info.get('timestamp', '')).split('T')[0])
     meta_db = _esc(run_info.get('parameters', {}).get('metadata_format', '?'))
-    version = _esc(run_info.get('alienist_version') or run_info.get('propol_version', '?'))
+    version = _esc(run_info.get('alienist_version', '?'))
     bits = ' &middot; '.join(b for b in [_esc(basename), date, f'metadata: {meta_db}'] if b.strip())
     return f"""<header class="band">
   <div class="band-inner">
@@ -501,7 +501,7 @@ def _methods_panel():
 
 
 def _footer(run_info):
-    version = _esc(run_info.get('alienist_version') or run_info.get('propol_version', '?'))
+    version = _esc(run_info.get('alienist_version', '?'))
     ts = _esc(run_info.get('timestamp', ''))
     command = run_info.get('command')
     details = ''
