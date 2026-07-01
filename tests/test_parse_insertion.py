@@ -62,7 +62,7 @@ def test_parse_detects_foreign_insertion(tmp_path):
     outdir = tmp_path / 'out'
 
     r = subprocess.run(
-        [sys.executable, '-m', 'propol.parse',
+        [sys.executable, '-m', 'alienist.parse',
          '-i', str(blast), '-s', str(meta), '-o', str(outdir),
          '-b', 'synthetic', '--metadata_format', 'tsv'],
         capture_output=True, text=True)
@@ -121,7 +121,7 @@ def test_confidence_high_when_composition_deviates(tmp_path):
     outdir = tmp_path / 'out'
 
     r = subprocess.run(
-        [sys.executable, '-m', 'propol.parse',
+        [sys.executable, '-m', 'alienist.parse',
          '-i', str(blast), '-s', str(meta), '-o', str(outdir),
          '-b', 'synthetic', '--metadata_format', 'tsv', '--query', str(query)],
         capture_output=True, text=True)
@@ -142,7 +142,7 @@ def test_run_summary_and_provenance(tmp_path):
     blast, meta = _write_fixture(tmp_path)
     outdir = tmp_path / 'out'
     subprocess.run(
-        [sys.executable, '-m', 'propol.parse',
+        [sys.executable, '-m', 'alienist.parse',
          '-i', str(blast), '-s', str(meta), '-o', str(outdir),
          '-b', 'synthetic', '--metadata_format', 'tsv'],
         capture_output=True, text=True, check=True)
@@ -154,8 +154,8 @@ def test_run_summary_and_provenance(tmp_path):
 
     # run_info.json is valid and carries provenance
     info = json.loads((outdir / 'synthetic.run_info.json').read_text())
-    assert info['tool'] == 'propol parse'
-    assert info['propol_version']
+    assert info['tool'] == 'alienist parse'
+    assert info['alienist_version']
     assert info['parameters']['metadata_format'] == 'tsv'
     assert info['counts']['large_insertions_identified'] == 1
 
@@ -166,7 +166,7 @@ def test_parse_threads_path_matches(tmp_path):
     blast, meta = _write_fixture(tmp_path)
     outdir = tmp_path / 'out'
     r = subprocess.run(
-        [sys.executable, '-m', 'propol.parse',
+        [sys.executable, '-m', 'alienist.parse',
          '-i', str(blast), '-s', str(meta), '-o', str(outdir),
          '-b', 'synthetic', '--metadata_format', 'tsv', '--threads', '2'],
         capture_output=True, text=True)
@@ -195,7 +195,7 @@ def test_calls_tsv_reports_unidentified_insertion(tmp_path):
     blast, meta = _write_host_only_fixture(tmp_path)
     outdir = tmp_path / 'out'
     subprocess.run(
-        [sys.executable, '-m', 'propol.parse',
+        [sys.executable, '-m', 'alienist.parse',
          '-i', str(blast), '-s', str(meta), '-o', str(outdir),
          '-b', 'synthetic', '--metadata_format', 'tsv'],
         capture_output=True, text=True, check=True)
@@ -252,7 +252,7 @@ def test_insertion_donor_is_highest_identity(tmp_path):
     blast, meta = _write_donor_selection_fixture(tmp_path)
     outdir = tmp_path / 'out'
     subprocess.run(
-        [sys.executable, '-m', 'propol.parse',
+        [sys.executable, '-m', 'alienist.parse',
          '-i', str(blast), '-s', str(meta), '-o', str(outdir),
          '-b', 'donor', '--metadata_format', 'tsv'],
         capture_output=True, text=True, check=True)
@@ -301,7 +301,7 @@ def test_organism_conflict_is_reported(tmp_path):
     blast, meta = _write_conflict_fixture(tmp_path)
     outdir = tmp_path / 'out'
     subprocess.run(
-        [sys.executable, '-m', 'propol.parse',
+        [sys.executable, '-m', 'alienist.parse',
          '-i', str(blast), '-s', str(meta), '-o', str(outdir),
          '-b', 'chimera', '--metadata_format', 'tsv'],
         capture_output=True, text=True, check=True)

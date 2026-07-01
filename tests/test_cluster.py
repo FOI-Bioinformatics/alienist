@@ -1,4 +1,4 @@
-"""End-to-end tests for `propol cluster` (representative DB reduction).
+"""End-to-end tests for `alienist cluster` (representative DB reduction).
 
 Gated on a real `diamond` binary. Builds a small protein set containing
 near-duplicate sequences and checks that clustering collapses them to fewer
@@ -41,7 +41,7 @@ def test_cluster_reduces_database(tmp_path):
 
     out_db = os.path.join(work, 'rep.dmnd')
     r = subprocess.run(
-        [sys.executable, '-m', 'propol.cluster', '-i', src, '-o', out_db,
+        [sys.executable, '-m', 'alienist.cluster', '-i', src, '-o', out_db,
          '--approx_id', '90', '--threads', '2', '--memory_limit', '4G'],
         cwd=REPO_ROOT, capture_output=True, text=True)
     assert r.returncode == 0, f'cluster failed:\n{r.stderr}'

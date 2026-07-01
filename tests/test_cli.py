@@ -17,18 +17,18 @@ def _run(args):
 # ---- dispatcher -----------------------------------------------------------
 
 def test_dispatcher_no_args_prints_help_and_succeeds():
-    r = _run(['propol.propol'])
+    r = _run(['alienist.alienist'])
     assert r.returncode == 0
     assert 'submodule' in (r.stdout + r.stderr).lower()
 
 
 def test_dispatcher_invalid_submodule_fails():
-    r = _run(['propol.propol', 'not_a_submodule'])
+    r = _run(['alienist.alienist', 'not_a_submodule'])
     assert r.returncode != 0
 
 
 def test_dispatcher_rejects_duplicate_arguments():
-    r = _run(['propol.propol', 'parse', '-i', 'a', '-i', 'b'])
+    r = _run(['alienist.alienist', 'parse', '-i', 'a', '-i', 'b'])
     assert r.returncode != 0
     assert 'multiple' in (r.stdout + r.stderr).lower()
 
@@ -36,33 +36,33 @@ def test_dispatcher_rejects_duplicate_arguments():
 # ---- submodule exit codes -------------------------------------------------
 
 def test_parse_missing_input_returns_nonzero():
-    r = _run(['propol.parse', '-i', '/no/such/file', '-s', '/no/such/db',
-              '-o', '/tmp/propol_test_out'])
+    r = _run(['alienist.parse', '-i', '/no/such/file', '-s', '/no/such/db',
+              '-o', '/tmp/alienist_test_out'])
     assert r.returncode != 0
 
 
 def test_align_missing_query_returns_nonzero():
-    r = _run(['propol.align', '-q', '/no/such/query', '-d', '/no/such/db',
-              '-o', '/tmp/propol_test_aln'])
+    r = _run(['alienist.align', '-q', '/no/such/query', '-d', '/no/such/db',
+              '-o', '/tmp/alienist_test_aln'])
     assert r.returncode != 0
 
 
 def test_align_default_max_target_seqs_is_exhaustive():
     # whole-genome align must not cap hits per contig by default (regression guard:
     # the previous default of 25 dropped real hits on multi-gene contigs)
-    r = _run(['propol.align', '--help'])
+    r = _run(['alienist.align', '--help'])
     out = (r.stdout + r.stderr).lower()
     assert 'exhaustive' in out
     assert 'per query' in out
 
 
 def test_build_missing_input_returns_nonzero():
-    r = _run(['propol.build', '-i', '/no/such/fasta', '-o', '/tmp/propol_test.dmnd'])
+    r = _run(['alienist.build', '-i', '/no/such/fasta', '-o', '/tmp/alienist_test.dmnd'])
     assert r.returncode != 0
 
 
 def test_dispatcher_propagates_submodule_failure():
     # dispatching to a submodule that fails must surface a non-zero code
-    r = _run(['propol.propol', 'parse', '-i', '/no/such/file',
-              '-s', '/no/such/db', '-o', '/tmp/propol_test_out'])
+    r = _run(['alienist.alienist', 'parse', '-i', '/no/such/file',
+              '-s', '/no/such/db', '-o', '/tmp/alienist_test_out'])
     assert r.returncode != 0

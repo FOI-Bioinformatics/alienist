@@ -7,7 +7,7 @@ graded divergence used by the foreign call.
 
 import os
 
-from propol import taxonomy as tx
+from alienist import taxonomy as tx
 
 
 # taxid, parent, rank, name

@@ -3,9 +3,9 @@ requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "propol"
+name = "alienist"
 version = "1.0.0"
-description = "ProPol (Protein Police): determine the organism(s) of an assembly and detect foreign insertions"
+description = "Alienist: locate foreign insertions in a genome assembly and identify their origin"
 readme = "README.md"
 requires-python = ">=3.10"
 authors = [{ name = "jaclew" }]
@@ -15,18 +15,19 @@ dependencies = [
 ]
 
 # DIAMOND is an external system dependency (not pip-installable). Install via conda/mamba:
-#   mamba create -n propol diamond biopython
+#   mamba create -n alienist diamond biopython
 # It must be available on PATH for the build/align submodules.
 
 [project.optional-dependencies]
-report = ["plotly"]
-test = ["pytest", "plotly"]
+report = ["plotly>=5.18,<7"]
+classify = ["sourmash>=4.8"]
+test = ["pytest", "plotly>=5.18,<7"]
 
 [project.scripts]
-propol = "propol.propol:main"
+alienist = "alienist.alienist:main"
 
 [tool.setuptools]
-packages = ["propol"]
+packages = ["alienist"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

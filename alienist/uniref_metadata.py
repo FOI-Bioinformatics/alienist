@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Build a ProPol TSV metadata file from a UniRef FASTA.
+"""Build a Alienist TSV metadata file from a UniRef FASTA.
 
 UniRef (UniRef100/90/50) is pre-clustered UniProt and is a convenient ready-made
-"reduced" database for the fast pass of `propol screen`. Unlike UniProtKB it does
+"reduced" database for the fast pass of `alienist screen`. Unlike UniProtKB it does
 not ship a `.dat` file, so the SwissProt metadata builder cannot ingest it. This
 helper reads a UniRef FASTA and writes the generic TSV metadata that `parse`
 accepts (`--metadata_format tsv`):
@@ -19,7 +19,7 @@ is NOT in UniRef, so it is resolved from an NCBI taxonomy dump (nodes.dmp +
 names.dmp from taxdump.tar.gz) when one is supplied with --taxdump.
 
 Caveat: UniRef taxonomy is the *common (LCA) taxon* of the cluster, which may be
-coarser than a species. ProPol derives the genus/family labels from the tail of
+coarser than a species. Alienist derives the genus/family labels from the tail of
 the lineage, so for UniRef those labels reflect the cluster's common-taxon rank.
 UniRef90 keeps this specific; UniRef50 can be much coarser.
 """
@@ -34,16 +34,16 @@ import re
 from Bio import SeqIO
 
 try:
-    from propol import taxonomy as taxonomy_module
+    from alienist import taxonomy as taxonomy_module
 except ImportError:
     import taxonomy as taxonomy_module
 
 software_description = '''
-                        Convert a UniRef FASTA into ProPol TSV metadata, resolving
+                        Convert a UniRef FASTA into Alienist TSV metadata, resolving
                         lineage from an NCBI taxonomy dump (nodes.dmp + names.dmp).
                         '''
 
-log = logging.getLogger('propol.uniref_metadata')
+log = logging.getLogger('alienist.uniref_metadata')
 
 # UniRef header: "<id> <cluster name> n=<int> Tax=<organism> TaxID=<id> RepID=<id>"
 # Fields are matched independently so the parser is robust to header variations.
@@ -71,17 +71,24 @@ def parse_uniref_header(description):
     if not m:
         return None
     taxid = m.group(2)
+    # the cluster name sits between the id and " n=" -> the protein name/description
+    # (carries integrase/transposase/... for mobility-element corroboration)
+    rest = description.split(None, 1)
+    cluster_name = ''
+    if len(rest) > 1:
+        cluster_name = re.split(r'\s+n=', rest[1], maxsplit=1)[0].strip()
     return {
-        'id': description.split(None, 1)[0],
+        'id': rest[0],
         'organism': m.group(1).strip(),
         'taxid': int(taxid) if taxid.isdigit() else 0,
+        'description': cluster_name,
     }
 
 
 def load_taxonomy(taxdump_dir):
     """Load NCBI nodes.dmp + names.dmp into (parent: {taxid:parent}, names: {taxid:scientific_name}).
 
-    Thin wrapper over propol.taxonomy.Taxonomy.load (shared with parse) kept for
+    Thin wrapper over alienist.taxonomy.Taxonomy.load (shared with parse) kept for
     backward compatibility; returns just the parent/names maps this builder uses."""
     tax = taxonomy_module.Taxonomy.load(taxdump_dir)
     return tax.parent, tax.names
@@ -128,7 +135,7 @@ def main(argv=None):
     num_skipped = 0
     num_missing_lineage = 0
     with open(args.output, 'w') as out:
-        out.write('\t'.join(['id', 'taxonomy_id', 'organism', 'organism_classification', 'sequence_length']) + '\n')
+        out.write('\t'.join(['id', 'taxonomy_id', 'organism', 'organism_classification', 'sequence_length', 'protein_name']) + '\n')
         with _open_maybe_gzip(args.input) as fin:
             for record in SeqIO.parse(fin, 'fasta'):
                 meta = parse_uniref_header(record.description)
@@ -152,6 +159,7 @@ def main(argv=None):
                     meta['organism'],
                     ';'.join(lineage),
                     str(len(record.seq)),
+                    meta.get('description', ''),
                 ]) + '\n')
                 num_written += 1
     ##/

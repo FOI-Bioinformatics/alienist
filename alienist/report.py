@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate a self-contained HTML report from a ProPol parse run.
+"""Generate a self-contained HTML report from a Alienist parse run.
 
 Reads the per-run output files written by `parse` (`.query.tsv`, `.ins.tsv`,
 `.query_conflicts.tsv`, `.run_info.json`, `.summary.txt`) and renders an
@@ -10,7 +10,7 @@ interactive HTML report with:
   - an insertion location map per contig,
   - tables of foreign insertions and organism conflicts.
 
-Plotly is an optional dependency (install with `pip install propol[report]`).
+Plotly is an optional dependency (install with `pip install alienist[report]`).
 """
 
 import argparse
@@ -22,10 +22,10 @@ import html
 import logging
 
 software_description = '''
-                        Render an interactive HTML report from a ProPol parse output directory.
+                        Render an interactive HTML report from a Alienist parse output directory.
                         '''
 
-log = logging.getLogger('propol.report')
+log = logging.getLogger('alienist.report')
 
 # Design tokens (indigo / professional)
 _ACCENT = '#4f46e5'
@@ -228,6 +228,10 @@ def _composition_track_figure(go, comp_rows):
     they coincide with a protein-detected foreign insertion, amber otherwise)."""
     def _mid(r):
         return (float(r['start']) + float(r['end'])) / 2.0
+    # drop untestable / non-numeric rows (too-short contigs carry empty stats)
+    comp_rows = [r for r in comp_rows if str(r.get('score', '')).strip() not in ('', 'None')]
+    if not comp_rows:
+        return None
     contigs = sorted({r['contig'] for r in comp_rows})
     fig = go.Figure()
     # faint background line per contig
@@ -271,11 +275,11 @@ def _badge(call):
 def _header_band(basename, run_info):
     date = _esc(str(run_info.get('timestamp', '')).split('T')[0])
     meta_db = _esc(run_info.get('parameters', {}).get('metadata_format', '?'))
-    version = _esc(run_info.get('propol_version', '?'))
+    version = _esc(run_info.get('alienist_version', '?'))
     bits = ' &middot; '.join(b for b in [_esc(basename), date, f'metadata: {meta_db}'] if b.strip())
     return f"""<header class="band">
   <div class="band-inner">
-    <div class="brand"><span class="logo">P</span><span class="word">ProPol</span>
+    <div class="brand"><span class="logo">A</span><span class="word">Alienist</span>
       <span class="tag">Foreign-sequence report</span></div>
     <div class="band-sub">{bits} <span class="ver">v{version}</span></div>
   </div>
@@ -341,16 +345,49 @@ def _legend():
     return f'<div class="legend">confidence call: {chips}</div>'
 
 
-def _foreign_table(ins_rows):
+def _composition_qlookup(comp_rows):
+    """Build {contig: [(start, end, q_value), ...]} from the composition scan rows."""
+    lookup = {}
+    for r in comp_rows:
+        try:
+            start = int(r['start']); end = int(r['end']); q = float(r['q_value'])
+        except (KeyError, ValueError):
+            continue
+        lookup.setdefault(r.get('contig', ''), []).append((start, end, q))
+    return lookup
+
+
+def _min_overlapping_q(contig, coords_text, qlookup):
+    """Smallest composition-scan q-value among windows overlapping an insertion, or None.
+    This is independent compositional support for the protein-based foreign call."""
+    coords = coords_text.split('-') if coords_text else []
+    try:
+        a = int(coords[0]); b = int(coords[-1])
+    except (ValueError, IndexError):
+        return None
+    lo, hi = min(a, b), max(a, b)
+    qs = [q for (s, e, q) in qlookup.get(contig, []) if not (e < lo or s > hi)]
+    return min(qs) if qs else None
+
+
+def _foreign_table(ins_rows, comp_rows=None):
     foreign = sorted([r for r in ins_rows if r.get('foreign_insertion') == 'True'],
                      key=lambda r: float(r.get('confidence') or 0), reverse=True)
     if not foreign:
         return '<p class="empty">No foreign insertions detected.</p>'
+    qlookup = _composition_qlookup(comp_rows or [])
     cols = ['call', 'insertion', 'in protein', 'contig', 'position', 'donor organism',
-            'confidence', 'GC dev', 'tax dist']
+            'confidence', 'evidence', 'mobility', 'GC dev', 'tax dist', 'comp. q']
     head = ''.join(f'<th>{_esc(c)}</th>' for c in cols)
     body = ''
     for r in foreign:
+        q = _min_overlapping_q(r.get('ins_loci_name', ''), r.get('ins_loci_coordinates', ''), qlookup)
+        q_cell = '<span class="muted">&ndash;</span>' if q is None else (
+            f'<span class="qsig">{q:.3f}</span>' if q <= 0.05 else f'{q:.3f}')
+        evidence = _esc(r.get('evidence', '')).replace(',', ', ')
+        n_sig = _esc(r.get('n_signals', ''))
+        mob = _esc(r.get('mobility_evidence', ''))
+        mob_cell = f'<span class="mobility">{mob}</span>' if mob else '<span class="muted">&ndash;</span>'
         cells = [
             _badge(r.get('call', '')),
             f'<span class="mono">{_esc(r.get("ins_name", ""))}</span>',
@@ -359,8 +396,11 @@ def _foreign_table(ins_rows):
             f'<span class="mono">{_esc(r.get("ins_loci_coordinates", ""))}</span>',
             _esc(r.get('ins_organism', '')),
             f'<b>{_fmt_pct(r.get("confidence"))}</b>',
+            f'<span class="evidence">{evidence}</span> <span class="muted">({n_sig})</span>' if evidence else '<span class="muted">&ndash;</span>',
+            mob_cell,
             _esc(r.get('gc_deviation', '')),
             _esc(r.get('taxonomic_distance', '')),
+            q_cell,
         ]
         body += '<tr>' + ''.join(f'<td>{c}</td>' for c in cells) + '</tr>'
     return (f'<div class="legend-wrap">{_legend()}</div>'
@@ -379,16 +419,97 @@ def _conflicts_table(conflict_rows):
             f'<th>genera (bp)</th></tr></thead><tbody>{body}</tbody></table></div>')
 
 
+def _region_taxonomy_table(region_rows):
+    """Nucleotide-layer (sourmash) classification of flagged regions."""
+    classified = [r for r in region_rows if r.get('reason') == 'ok' and r.get('assigned_taxon')]
+    if not classified:
+        return ''
+    classified.sort(key=lambda r: r.get('host_relation') != 'foreign')  # foreign first
+    cols = ['contig', 'region', 'length', 'source', 'assigned organism', 'containment', 'vs host']
+    head = ''.join(f'<th>{_esc(c)}</th>' for c in cols)
+    body = ''
+    for r in classified:
+        rel = r.get('host_relation', '')
+        rel_cell = (f'<span class="badge badge-high">FOREIGN</span>' if rel == 'foreign'
+                    else f'<span class="muted">{_esc(rel)}</span>')
+        cells = [
+            f'<span class="mono">{_esc(r.get("contig",""))}</span>',
+            f'<span class="mono">{_esc(r.get("start",""))}&ndash;{_esc(r.get("end",""))}</span>',
+            _esc(r.get('length', '')),
+            f'<span class="muted">{_esc(r.get("sources",""))}</span>',
+            _esc(r.get('assigned_taxon', '')),
+            _esc(r.get('f_match', '')),
+            rel_cell,
+        ]
+        body += '<tr>' + ''.join(f'<td>{c}</td>' for c in cells) + '</tr>'
+    return (f'<h2>Foreign DNA by nucleotide layer</h2>'
+            f'<p class="cap-sub">Regions with no usable protein hit, named by sourmash k-mer matching '
+            f'against the nucleotide reference — the non-coding blind spot.</p>'
+            f'<div class="tablewrap"><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>')
+
+
+def _methods_panel():
+    """Methods, glossary and caveats, so the report's numbers are read in context."""
+    from . import global_functions as gf
+    P = gf.STAT_PARAMS
+    glossary = [
+        ('Confidence',
+         f'A heuristic evidence index in 0&ndash;1 (NOT a probability) blending taxonomic '
+         f'distance, compositional deviation, and identification quality over the signals '
+         f'actually available for an insertion. Calls: <b>high</b> &ge; {P["confidence_high"]}, '
+         f'<b>medium</b> &ge; {P["confidence_medium"]}, else <b>low</b>.'),
+        ('Evidence / signals',
+         'Which of the three components contributed to an insertion\'s score, and how many. '
+         'Missing signals are dropped and the remaining weights renormalised &mdash; a sparse-evidence '
+         'insertion is never silently imputed toward a favourable value.'),
+        ('Taxonomic distance',
+         'Separation of the host and the inserted protein\'s lineages (0 = same lineage, '
+         '~1 = divergent at the root).'),
+        ('Mobility evidence',
+         'Set when the inserted protein is HGT machinery (integrase, transposase, recombinase, '
+         'phage or conjugation). After IslandPath-DIMOB/GIHunter, a compositional or positional '
+         'anomaly that also carries a mobility gene is a far stronger genomic-island call, so it '
+         'promotes the foreign call even within the host family.'),
+        ('Nucleotide layer',
+         'Optional sourmash (k-mer MinHash) classification of flagged regions that have no usable '
+         'protein hit — the non-coding blind spot. Names the best-matching organism per region '
+         'and flags it foreign when it shares no taxon with the host. Database-bound (it can only '
+         'name what the reference contains) and weaker on very short regions.'),
+        ('Compositional anomaly score / q-value',
+         f'The sliding-window scan robustly z-scores GC and tetranucleotide usage (median/MAD, '
+         f'leave-one-out) against each contig\'s own background. A window is flagged when its '
+         f'Benjamini&ndash;Hochberg <b>q-value &le; {P["composition_fdr"]}</b> (false-discovery-rate '
+         f'controlled). The "comp. q" column is the smallest q among windows overlapping an insertion '
+         f'&mdash; independent compositional support for a protein-based call.'),
+    ]
+    caveats = [
+        'Confidence is a heuristic ranking aid, not a calibrated probability; thresholds are '
+        'tunable (<span class="mono">alienist calibrate</span>) against a labelled benchmark.',
+        'Calls depend on the reference database: a low organism-assignment confidence flags a '
+        'likely reference-bias limit (the nearest relative present, not necessarily the true taxon).',
+        f'Tetranucleotide signals are gated to inserts &ge; {P["tetra_min_length"]} bp; shorter '
+        'inserts rely on taxonomy and identity only.',
+        'Scan windows overlap (autocorrelated), so the FDR is approximate, not exact; contigs too '
+        'short to estimate a background are reported as <b>untestable</b>, not clean.',
+    ]
+    gloss_html = ''.join(f'<dt>{t}</dt><dd>{d}</dd>' for t, d in glossary)
+    cav_html = ''.join(f'<li>{c}</li>' for c in caveats)
+    return (f'<details class="methods"><summary>Methods, glossary &amp; caveats</summary>'
+            f'<div class="methods-body"><dl class="glossary">{gloss_html}</dl>'
+            f'<div class="caveats"><div class="caveats-h">Caveats</div><ul>{cav_html}</ul></div>'
+            f'</div></details>')
+
+
 def _footer(run_info):
-    version = _esc(run_info.get('propol_version', '?'))
+    version = _esc(run_info.get('alienist_version', '?'))
     ts = _esc(run_info.get('timestamp', ''))
     command = run_info.get('command')
     details = ''
     if command:
-        cmd = _esc(' '.join(['propol'] + [str(c) for c in command]))
+        cmd = _esc(' '.join(['alienist'] + [str(c) for c in command]))
         details = (f'<details class="runinfo"><summary>Run details</summary>'
                    f'<pre class="mono">{cmd}</pre></details>')
-    return f'<footer class="foot">{details}<div>Generated by ProPol v{version} &middot; {ts}</div></footer>'
+    return f'<footer class="foot">{details}<div>Generated by Alienist v{version} &middot; {ts}</div></footer>'
 
 
 # Inline indigo "P" shield favicon (avoids a favicon 404, keeps the file self-contained)
@@ -396,13 +517,18 @@ _FAVICON = ('data:image/svg+xml,'
             "%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E"
             "%3Crect width='64' height='64' rx='14' fill='%234f46e5'/%3E"
             "%3Ctext x='32' y='44' font-size='38' font-family='Arial' font-weight='700'"
-            " fill='white' text-anchor='middle'%3EP%3C/text%3E%3C/svg%3E")
+            " fill='white' text-anchor='middle'%3EA%3C/text%3E%3C/svg%3E")
 
 
 _CSS = f"""
 :root{{--accent:{_ACCENT};--accent-dark:{_ACCENT_DARK};--ink:{_INK};--muted:{_MUTED};
   --border:#e2e8f0;--bg:#f8fafc;--surface:#fff;--high:{_CALL_COLORS['high']};
-  --med:{_CALL_COLORS['medium']};--low:{_CALL_COLORS['low']}}}
+  --med:{_CALL_COLORS['medium']};--low:{_CALL_COLORS['low']};
+  /* AA-contrast badge fill for the amber "medium" call (white text needs >=4.5:1) */
+  --med-badge:#b45309;
+  /* type + spacing scale for consistent vertical rhythm */
+  --fs-xs:11px;--fs-sm:12px;--fs-md:13px;--fs-base:15px;--fs-lg:21px;--fs-xl:27px;--fs-xxl:38px;
+  --sp-1:4px;--sp-2:8px;--sp-3:12px;--sp-4:16px;--sp-5:24px;--sp-6:32px}}
 *{{box-sizing:border-box}}
 body{{font-family:{_FONT};margin:0;background:var(--bg);color:var(--ink);
   -webkit-font-smoothing:antialiased;line-height:1.5}}
@@ -464,25 +590,57 @@ tbody tr:hover{{background:#f5f7ff}}
 td:last-child,th:last-child{{padding-right:14px}}
 .badge{{display:inline-block;padding:2px 9px;border-radius:999px;font-size:11px;font-weight:700;
   letter-spacing:.03em;color:#fff}}
-.badge-high{{background:var(--high)}} .badge-medium{{background:var(--med)}}
+.badge-high{{background:var(--high)}} .badge-medium{{background:var(--med-badge)}}
 .badge-low{{background:var(--low)}}
+.muted{{color:var(--muted)}}
+.evidence{{font-size:var(--fs-sm)}}
+.mobility{{display:inline-block;padding:1px 7px;border-radius:999px;font-size:var(--fs-xs);
+  font-weight:700;background:#ede9fe;color:#5b21b6}}
+.qsig{{color:#15803d;font-weight:700}}
 .empty{{color:var(--muted);background:var(--surface);border:1px dashed var(--border);
-  border-radius:12px;padding:18px;text-align:center;font-size:13px}}
-.foot{{margin-top:40px;padding-top:18px;border-top:1px solid var(--border);
-  color:var(--muted);font-size:12px}}
+  border-radius:12px;padding:18px;text-align:center;font-size:var(--fs-md)}}
+.methods{{background:var(--surface);border:1px solid var(--border);border-radius:12px;
+  padding:var(--sp-3) var(--sp-4);box-shadow:0 1px 2px rgba(15,23,42,.04)}}
+.methods summary{{cursor:pointer;font-weight:600;color:var(--ink);font-size:var(--fs-base)}}
+.methods-body{{margin-top:var(--sp-3)}}
+.glossary{{margin:0;display:grid;grid-template-columns:160px 1fr;gap:var(--sp-2) var(--sp-4)}}
+.glossary dt{{font-weight:700;color:var(--ink);font-size:var(--fs-md)}}
+.glossary dd{{margin:0;color:#334155;font-size:var(--fs-md);line-height:1.5}}
+.caveats{{margin-top:var(--sp-4);border-top:1px solid var(--border);padding-top:var(--sp-3)}}
+.caveats-h{{text-transform:uppercase;letter-spacing:.06em;font-size:var(--fs-xs);font-weight:700;
+  color:var(--muted);margin-bottom:var(--sp-2)}}
+.caveats ul{{margin:0;padding-left:18px;color:#334155;font-size:var(--fs-md);line-height:1.55}}
+.caveats li{{margin-bottom:var(--sp-1)}}
+.foot{{margin-top:var(--sp-6);padding-top:18px;border-top:1px solid var(--border);
+  color:var(--muted);font-size:var(--fs-sm)}}
 .runinfo{{margin-bottom:10px}} .runinfo summary{{cursor:pointer;color:var(--accent)}}
 .runinfo pre{{background:#0f172a;color:#e2e8f0;padding:12px 14px;border-radius:10px;
-  overflow-x:auto;font-size:12px;margin:8px 0 0}}
-@media(max-width:640px){{.hero{{grid-template-columns:1fr}}}}
+  overflow-x:auto;font-size:var(--fs-sm);margin:8px 0 0}}
+@media(max-width:640px){{.hero{{grid-template-columns:1fr}}
+  .glossary{{grid-template-columns:1fr;gap:2px var(--sp-2)}}
+  .glossary dt{{margin-top:var(--sp-2)}}}}
+@media print{{
+  body{{background:#fff}}
+  .wrap{{max-width:none;padding:0 12px}}
+  .band{{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+  .panel,.card,.hero-primary,.hero-foreign,.tablewrap,.methods{{box-shadow:none;
+    break-inside:avoid;page-break-inside:avoid}}
+  .methods[open],details{{break-inside:avoid}}
+  .methods,.runinfo{{border:1px solid var(--border)}}
+  details:not([open]) > *:not(summary){{display:revert}}
+  h2{{break-after:avoid}}
+  tbody tr:hover{{background:none}}
+}}
 """
 
 
-def build_report(input_dir, basename, output_path, offline=False):
-    """Build the HTML report. Returns the output path. Raises ImportError if plotly is missing."""
+def build_report(input_dir, basename, output_path, offline=True):
+    """Build the HTML report. Returns the output path. Raises ImportError if plotly is missing.
+    offline=True (default) embeds plotly.js for a fully self-contained, network-free file."""
     try:
         import plotly.graph_objects as go
     except ImportError as e:
-        raise ImportError('plotly is required for the report (install with: pip install "propol[report]")') from e
+        raise ImportError('plotly is required for the report (install with: pip install "alienist[report]")') from e
 
     query_rows = read_tsv(os.path.join(input_dir, basename + '.query.tsv'))
     ins_rows = read_tsv(os.path.join(input_dir, basename + '.ins.tsv'))
@@ -491,6 +649,9 @@ def build_report(input_dir, basename, output_path, offline=False):
     # optional: composition anomaly scan (only present when parse was run with --composition_scan)
     comp_path = os.path.join(input_dir, basename + '.composition.tsv')
     comp_rows = read_tsv(comp_path) if os.path.exists(comp_path) else []
+    # optional: nucleotide-layer region taxonomy (only with `alienist classify`)
+    rtax_path = os.path.join(input_dir, basename + '.region_taxonomy.tsv')
+    rtax_rows = read_tsv(rtax_path) if os.path.exists(rtax_path) else []
 
     num_foreign = sum(1 for r in ins_rows if r.get('foreign_insertion') == 'True')
 
@@ -515,6 +676,7 @@ def build_report(input_dir, basename, output_path, offline=False):
                        'highlighted windows deviate from the contig background, independent of protein hits.',
                        _composition_track_figure(go, comp_rows)))
 
+    charts = [c for c in charts if c[2] is not None]
     panels = ''
     for i, (caption, desc, fig) in enumerate(charts):
         include = (True if offline else 'cdn') if i == 0 else False
@@ -526,7 +688,7 @@ def build_report(input_dir, basename, output_path, offline=False):
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="{_FAVICON}">
-<title>ProPol report &mdash; {_esc(basename)}</title>
+<title>Alienist report &mdash; {_esc(basename)}</title>
 <style>{_CSS}</style></head>
 <body>
 {_header_band(basename, run_info)}
@@ -535,9 +697,12 @@ def build_report(input_dir, basename, output_path, offline=False):
 {_stat_cards(run_info, num_foreign)}
 {panels}
 <h2>Foreign insertions</h2>
-{_foreign_table(ins_rows)}
+{_foreign_table(ins_rows, comp_rows)}
 <h2>Organism conflicts</h2>
 {_conflicts_table(conflict_rows)}
+{_region_taxonomy_table(rtax_rows)}
+<h2>Methods &amp; interpretation</h2>
+{_methods_panel()}
 {_footer(run_info)}
 </div></body></html>
 """
@@ -553,7 +718,7 @@ def main(argv=None):
     argparser.add_argument('-i', '--input', required=True, help='Path to the parse output directory')
     argparser.add_argument('-b', '--basename', required=False, default='out', help='Basename of the parse outputs (default: "out")')
     argparser.add_argument('-o', '--output', required=False, default=None, help='Output HTML path (default: <input>/<basename>.report.html)')
-    argparser.add_argument('--offline', required=False, default=False, action='store_true', help='Embed plotly.js for a fully self-contained file (larger). Default: load plotly.js from CDN')
+    argparser.add_argument('--cdn', required=False, default=False, action='store_true', help='Load plotly.js from a CDN instead of embedding it (smaller file, requires network to view). Default: fully self-contained, offline')
     args = argparser.parse_args(argv)
 
     if not os.path.isdir(args.input):
@@ -562,7 +727,7 @@ def main(argv=None):
     output_path = args.output or os.path.join(args.input, args.basename + '.report.html')
 
     try:
-        build_report(args.input, args.basename, output_path, offline=args.offline)
+        build_report(args.input, args.basename, output_path, offline=not args.cdn)
     except ImportError as e:
         log.error(str(e))
         return 1

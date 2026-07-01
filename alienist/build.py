@@ -12,7 +12,7 @@ software_description = '''
                         Wraps Diamond makedb
                         '''
 
-log = logging.getLogger('propol.build')
+log = logging.getLogger('alienist.build')
 
 
 def main(argv=None):

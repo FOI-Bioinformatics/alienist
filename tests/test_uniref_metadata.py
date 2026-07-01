@@ -9,7 +9,7 @@ import os
 import sys
 import subprocess
 
-from propol import uniref_metadata as um
+from alienist import uniref_metadata as um
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -56,7 +56,8 @@ def _write_uniref(path):
 
 def test_header_parser():
     meta = um.parse_uniref_header('UniRef90_P99999 Cytochrome c n=1322 Tax=Eukaryota TaxID=2759 RepID=CYC_HUMAN')
-    assert meta == {'id': 'UniRef90_P99999', 'organism': 'Eukaryota', 'taxid': 2759}
+    assert meta == {'id': 'UniRef90_P99999', 'organism': 'Eukaryota', 'taxid': 2759,
+                    'description': 'Cytochrome c'}
 
 
 def test_header_parser_empty_taxid():
@@ -83,12 +84,12 @@ def test_end_to_end_tsv(tmp_path):
     out_tsv = os.path.join(work, 'meta.tsv')
 
     r = subprocess.run(
-        [sys.executable, '-m', 'propol.uniref_metadata', '-i', fasta, '-o', out_tsv, '--taxdump', taxdir],
+        [sys.executable, '-m', 'alienist.uniref_metadata', '-i', fasta, '-o', out_tsv, '--taxdump', taxdir],
         cwd=REPO_ROOT, capture_output=True, text=True)
     assert r.returncode == 0, f'failed:\n{r.stderr}'
 
     lines = open(out_tsv).read().strip().splitlines()
-    assert lines[0].split('\t') == ['id', 'taxonomy_id', 'organism', 'organism_classification', 'sequence_length']
+    assert lines[0].split('\t') == ['id', 'taxonomy_id', 'organism', 'organism_classification', 'sequence_length', 'protein_name']
     rows = {ln.split('\t')[0]: ln.split('\t') for ln in lines[1:]}
 
     t1 = rows['UniRef90_TEST1']
@@ -110,7 +111,7 @@ def test_without_taxdump_degrades_to_organism(tmp_path):
     out_tsv = os.path.join(work, 'meta.tsv')
 
     r = subprocess.run(
-        [sys.executable, '-m', 'propol.uniref_metadata', '-i', fasta, '-o', out_tsv],
+        [sys.executable, '-m', 'alienist.uniref_metadata', '-i', fasta, '-o', out_tsv],
         cwd=REPO_ROOT, capture_output=True, text=True)
     assert r.returncode == 0, f'failed:\n{r.stderr}'
 

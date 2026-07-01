@@ -8,13 +8,13 @@ import time
 import logging
 
 
-submodules_available = ('build', 'metadata', 'uniref_metadata', 'cluster', 'align', 'parse', 'screen', 'report',)
+submodules_available = ('build', 'metadata', 'uniref_metadata', 'cluster', 'align', 'parse', 'screen', 'report', 'calibrate', 'evaluate', 'classify',)
 software_description = '''
-                        ProPol:
-                            ProPol (Protein Police) determines the organism of a sequence input, genome or contigs, and detects foreign insertions.
+                        Alienist:
+                            Alienist locates foreign insertions in a genome assembly and identifies their organism of origin.
                         '''
 
-log = logging.getLogger('propol')
+log = logging.getLogger('alienist')
 
 
 def _check_duplicate_arguments(submodule_args):
@@ -59,7 +59,7 @@ def main(argv=None):
     ##/
 
     ## Dispatch to the submodule as a module (no shell, propagates failures)
-    cmd = [sys.executable, '-m', 'propol.' + submodule] + submodule_args
+    cmd = [sys.executable, '-m', 'alienist.' + submodule] + submodule_args
 
     log.info(f'[TIMESTAMP][START] {time.strftime("%Y-%m-%d %H:%M:%S")}')
     time_start = time.time()

@@ -4,13 +4,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-ProPol (Protein Police) is a bioinformatics tool that determines the organism(s) present in a DNA/protein sequence assembly and detects foreign insertions. It works by aligning query sequences against UniProt protein databases using DIAMOND, then classifying organisms and identifying contamination or inserted sequences.
+Alienist is a bioinformatics tool that determines the organism(s) present in a DNA/protein sequence assembly and detects foreign insertions. It works by aligning query sequences against UniProt protein databases using DIAMOND, then classifying organisms and identifying contamination or inserted sequences.
 
 ## Installation
 
 ```bash
 # Dependencies (via conda/mamba)
-mamba create -n propol diamond biopython
+mamba create -n alienist diamond biopython
 
 # Install package
 pip install .
@@ -18,28 +18,38 @@ pip install .
 
 ## CLI Usage
 
-The `propol` command dispatches to submodules via subprocess:
+The `alienist` command dispatches to submodules via subprocess:
 
 ```bash
-propol build           # Build DIAMOND database from UniProt FASTA
-propol metadata        # Build SQLite metadata database from UniProt .dat
-propol uniref_metadata # Build TSV metadata from a UniRef FASTA (resolves lineage
+alienist build           # Build DIAMOND database from UniProt FASTA
+alienist metadata        # Build SQLite metadata database from UniProt .dat
+alienist uniref_metadata # Build TSV metadata from a UniRef FASTA (resolves lineage
                        # from an NCBI taxdump). Lets UniRef90/50 be used directly
-propol cluster         # Build a reduced "representative" DIAMOND database
+alienist cluster         # Build a reduced "representative" DIAMOND database
                        # (clustering) for use as the fast-pass database of "screen"
-propol align     # Run DIAMOND blastx alignment
-propol parse     # Classify organisms and detect foreign sequences
-propol report    # Render a self-contained HTML/Plotly report from a parse output dir
-                 # (requires the optional "report" extra: pip install "propol[report]")
-propol screen    # Two-pass workflow: fast align over the whole assembly (optionally
+alienist align     # Run DIAMOND blastx alignment
+alienist parse     # Classify organisms and detect foreign sequences
+alienist report    # Render a self-contained HTML/Plotly report from a parse output dir
+                 # (requires the optional "report" extra: pip install "alienist[report]")
+alienist screen    # Two-pass workflow: fast align over the whole assembly (optionally
                  # against a reduced --fast_database), then a sensitive re-alignment
                  # restricted to unidentified insertion regions (much faster against
                  # large databases like TrEMBL)
+alienist calibrate # Tune the insertion-confidence high/medium thresholds against a
+                 # labelled benchmark (parse outputs + per-case truth.json). Reports
+                 # precision/recall + ROC/PR and can write alienist/_calibration.json
+alienist evaluate  # Quantify performance against a labelled benchmark: FN-aware
+                 # insertion precision/recall/F1, organism-assignment accuracy, and
+                 # composition-scan recall vs genomic-island truth (markdown + JSON)
+alienist classify  # Nucleotide/k-mer taxonomic layer (optional "classify" extra:
+                 # sourmash). Names foreign DNA with no protein hit by classifying the
+                 # flagged regions (unidentified insertions + anomalous composition
+                 # windows) against a sourmash reference DB -> <basename>.region_taxonomy.tsv
 ```
 
 ## Architecture
 
-**Subprocess-based pipeline**: The main entry point (`propol/propol.py`) dispatches to submodules by running them as modules (`python -m propol.<submodule>`) via `subprocess.run()`, checking return codes so failures propagate. Each submodule exposes a `main()` and runs standalone.
+**Subprocess-based pipeline**: The main entry point (`alienist/alienist.py`) dispatches to submodules by running them as modules (`python -m alienist.<submodule>`) via `subprocess.run()`, checking return codes so failures propagate. Each submodule exposes a `main()` and runs standalone.
 
 **Pipeline flow**: `build` -> `metadata` (optional) -> `align` -> `parse`, or
 `build` -> `metadata` -> `screen` (which orchestrates a tiered two-pass `align`
@@ -64,8 +74,12 @@ is unavailable (Windows, unreliable on macOS) it falls back to sequential proces
 5. Compute overlap ranges to detect organism conflicts
 6. Detect insertions/deletions through alignment gap analysis
 7. Score each identified insertion (`.ins.tsv` `confidence`/`call` columns) by
-   combining taxonomic distance, compositional deviation (GC + tetranucleotide), and
-   identification quality (identity + donor coverage)
+   combining taxonomic distance, compositional deviation (GC + tetranucleotide-usage
+   deviation z-score), and identification quality (identity + donor coverage). The
+   score is a heuristic evidence index in [0,1] (NOT a probability); missing signals
+   are dropped and weights renormalised over what is present (`n_signals`/`evidence`
+   columns record this). Weights/thresholds live in `global_functions.STAT_PARAMS`
+   and are calibratable via `alienist/_calibration.json` (see `alienist calibrate`).
 
 **Database flexibility**: Supports raw UniProt `.dat.gz`, pre-built SQLite (`.sql`), and generic TSV metadata (`--metadata_format tsv`). For custom (non-UniProt) databases whose sequence headers contain `|` characters, use the `--do_not_split_id` flag to skip UniProt-style entry-name splitting.
 
@@ -87,8 +101,11 @@ specific, UniRef50 is coarser.
 Per run, written to `<output>/<basename>.*`:
 - `.query.tsv` - per-contig organism assignments (incl. `lca`, `num_tied_candidates`,
   and `resolved_rank`/`assignment_confidence` signalling reference-bias limits)
-- `.ins.tsv` - identified foreign insertions with GC/tetranucleotide deviation, a
-  `confidence`/`call`, and a `divergence_rank`/`foreign_call` (foreign/suspect/native)
+- `.ins.tsv` - identified foreign insertions with GC deviation + `tetra_zscore`, a
+  `confidence`/`call` plus `n_signals`/`evidence` (which signals contributed), a
+  `mobility_evidence` tag (integrase/transposase/recombinase/phage/conjugation, from
+  the donor protein description; after IslandPath-DIMOB it promotes a within-family
+  insert toward foreign), and a `divergence_rank`/`foreign_call` (foreign/suspect/native)
 - `.query_conflicts.tsv` - contigs assigned to more than one family/genus
 - `.calls.tsv` - INS/DEL calls (short/large) sorted by coordinate
 - `.calls_overview.tsv` - call counts
@@ -96,7 +113,21 @@ Per run, written to `<output>/<basename>.*`:
 - `.run_info.json` - provenance manifest (version, command, inputs, parameters, counts)
 - `.ins_regions.tsv` - only with `--emit_ins_regions` (ROIs for the two-pass `screen`)
 - `.composition.tsv` - only with `--composition_scan` (sliding-window GC/tetranucleotide
-  anomaly scan, independent of protein hits)
+  anomaly scan, independent of protein hits). Robust z (median/MAD, leave-one-out) per
+  window with a `p_value` and a genome-wide Benjamini-Hochberg `q_value`; a window is
+  `anomalous` at `q_value <= --composition_fdr` (default 0.05). Contigs too short to
+  estimate a background are emitted with `reason=too_short`/`too_few_windows` and
+  `tier=untestable` rather than silently dropped. The overlapping windows are
+  autocorrelated, so the FDR is approximate. SigHunt/Alien_hunter-inspired tuning
+  (`--composition_background local`, `--composition_informative`, `--composition_score
+  dias`) is available; defaults reproduce the whole-contig behaviour.
+- `.region_taxonomy.tsv` - only with `alienist classify` (or `screen --sourmash_db`):
+  per-flagged-region sourmash best-match organism, containment, and a `host_relation`
+  (foreign/host) flag - the nucleotide identity for foreign DNA with no protein hit.
+  `--sourmash_db` accepts several databases at once; the recommended pair is GTDB R226
+  (bacteria/archaea, scaled=1000) + NCBI-viruses 2025.01 (phage, scaled=50, use
+  `--scaled 50`), since islands are often prophage. Download URLs are in
+  `alienist/classify.py`'s module docstring.
 
 **Optional rank-aware / composition inputs**: `parse --taxdump <dir>` (NCBI
 `nodes.dmp`/`names.dmp`) resolves family/genus by true rank and grades the foreign
@@ -132,6 +163,22 @@ which is why insertion-detection cases hand-build the alignment.
   `example_data/query.fasta` against a real Swiss-Prot DIAMOND DB + SQLite metadata;
   asserts the documented ground truth (Francisella; the AMPC E. coli insertion on
   contig ...018; the Bacillus Cry recombination conflict on contig ...019). Skipped
-  unless `PROPOL_REALDATA=1` and `swissprot.dmnd`/`swissprot.sql` are present in
-  `PROPOL_SWISSPROT_DIR` (default `~/Desktop/UniProt`). Caches the exhaustive
+  unless `ALIENIST_REALDATA=1` and `swissprot.dmnd`/`swissprot.sql` are present in
+  `ALIENIST_SWISSPROT_DIR` (default `~/Desktop/UniProt`). Caches the exhaustive
   alignment as `example_query.blast` so reruns only re-parse.
+- `tests/test_composition.py` (no DIAMOND) - sliding-window scan: island flagged at
+  FDR, background not, p/q-values present, short contigs reported untestable.
+- `tests/test_calibrate.py` (no DIAMOND) - the calibration harness: insertion
+  matching (foreign/negative/unlabelled), precision/recall + ROC, threshold choice,
+  and an end-to-end evaluate() over a synthetic on-disk benchmark case.
+- `tests/test_evaluate.py` (no DIAMOND) - the performance-evaluation harness: truth
+  normalisation (GFP/genomic-island shapes), FN-aware detection precision/recall,
+  organism-assignment accuracy, composition-scan island recall, region-taxonomy metric,
+  mobility classifier. `tests/eval/build_benchmark.py` assembles cases from the cached
+  test-data outputs.
+- `tests/test_classify.py` (sourmash-gated) - the nucleotide layer: ROI reading/merging,
+  foreign-vs-host token logic, and an end-to-end sourmash run that names a planted
+  foreign donor and flags it foreign (skipped when the sourmash CLI is absent).
+- `tests/test_global_functions.py` - the pure stats: robust leave-one-out z,
+  Benjamini-Hochberg q-values, tetranucleotide length gate, and the
+  evidence/weight-renormalisation behaviour of `insertion_confidence`.
