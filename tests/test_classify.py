@@ -1,4 +1,4 @@
-"""Tests for the nucleotide taxonomic layer (propol/classify.py).
+"""Tests for the nucleotide taxonomic layer (alienist/classify.py).
 
 Pure ROI-handling functions are tested directly. The end-to-end sourmash
 classification is gated on the `sourmash` CLI being installed (skipped otherwise).
@@ -11,7 +11,7 @@ import subprocess
 
 import pytest
 
-from propol import classify
+from alienist import classify
 
 
 # ---- pure ROI functions ----------------------------------------------------

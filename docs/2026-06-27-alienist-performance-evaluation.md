@@ -1,26 +1,26 @@
-# ProPol Performance Evaluation and Improvement Roadmap
+# Alienist Performance Evaluation and Improvement Roadmap
 
 **Date:** 2026-06-27
 **Status:** Evaluation (measured); mobility-element improvement implemented
 
 ## Context
 
-ProPol detects foreign insertions and assigns per-contig organisms via DIAMOND
+Alienist detects foreign insertions and assigns per-contig organisms via DIAMOND
 blastx against UniProt, complemented by a database-independent compositional anomaly
 scan. Until now there was no quantified, end-to-end measure of how well it performs:
-the only harness (`propol calibrate`) tuned the confidence threshold but never
+the only harness (`alienist calibrate`) tuned the confidence threshold but never
 counted missed insertions, never scored organism assignment, and never evaluated the
 composition scan against genomic-island truth. This document reports a proper
-evaluation against the labelled benchmark at `~/Desktop/propol_testdata`, surveys
-published methods that map onto ProPol's gaps, and records the one improvement
+evaluation against the labelled benchmark at `~/Desktop/alienist_testdata`, surveys
+published methods that map onto Alienist's gaps, and records the one improvement
 implemented this cycle (mobility-element corroboration).
 
 ## Method
 
-A new submodule `propol evaluate` (`propol/evaluate.py`) computes, per benchmark case:
+A new submodule `alienist evaluate` (`alienist/evaluate.py`) computes, per benchmark case:
 
 - **Insertion detection (FN-aware):** coordinate-overlap precision / recall / F1
-  where a foreign truth locus with no overlapping ProPol foreign call is a false
+  where a foreign truth locus with no overlapping Alienist foreign call is a false
   negative (the metric `calibrate` lacked), plus boundary overlap (Jaccard) and the
   confidence ROC/PR AUC.
 - **Organism-assignment accuracy:** per-contig genus/family vs expected, plus the
@@ -43,7 +43,7 @@ per-case `truth.json` (normalised on the fly from the two shapes the test data s
 | Confidence ROC AUC | 1.00 |
 | Composition scan | 0/1 (the 714 bp insert is below the 5 kb window resolution) |
 
-ProPol detects the engineered GFP insertion exactly (donor GFP_AEQVI, foreign call,
+Alienist detects the engineered GFP insertion exactly (donor GFP_AEQVI, foreign call,
 high confidence) with near-perfect coordinates. The composition scan does not see it
 — expected: a sub-kilobase insert is below the sliding-window scale, and the protein
 path is the right tool here.
@@ -68,15 +68,15 @@ rather than a true error.
 Run against Swiss-Prot, the *Klebsiella* contigs are called *Klebsiella pneumoniae*
 complex at **high** confidence (genus rank), but a region mapping to the nearest
 available reference is called *Escherichia coli* K12 at **low** confidence /
-`above_family`. ProPol's reference-bias signalling correctly hedges the mis-call
+`above_family`. Alienist's reference-bias signalling correctly hedges the mis-call
 rather than asserting it — the documented Swiss-Prot bias is surfaced, not hidden.
 
 > Note: a quantitative Swiss-Prot vs UniRef50 arm was scoped out this cycle. UniRef50
 > is 8.77 GB compressed (~65M sequences); a DIAMOND DB exceeds available disk and a
 > full metadata build parses tens of millions of records. Reproducible recipe:
-> `propol build` on `uniref50.fasta.gz`, `propol uniref_metadata --taxdump <dir>`
+> `alienist build` on `uniref50.fasta.gz`, `alienist uniref_metadata --taxdump <dir>`
 > restricted to hit IDs, then re-align the spike-in/GFP queries and re-run
-> `propol evaluate`. The expectation is improved low-rank assignment and reduced
+> `alienist evaluate`. The expectation is improved low-rank assignment and reduced
 > reference-bias mis-calls at the cost of coarser (cluster-LCA) taxonomy.
 
 ### Prophage / mobility elements (E. coli MG1655 whole genome)
@@ -100,7 +100,7 @@ genuine compositional-anomaly + mobility-gene genomic island, the IslandPath-DIM
 firing on real data. This is the demonstration that mobility corroboration adds signal
 the protein-insertion path alone cannot (0 insertions here).
 
-## Where ProPol fails (summary)
+## Where Alienist fails (summary)
 
 1. **Non-coding / phage islands** — the single biggest gap. blastx cannot see foreign
    DNA that is not a recognisable protein; the composition scan partly covers it
@@ -113,9 +113,9 @@ the protein-insertion path alone cannot (0 insertions here).
 4. **Reference bias** — calls are dominated by what is in the database; surfaced as low
    assignment confidence but not corrected without a broader DB.
 
-## Published methods that would improve ProPol
+## Published methods that would improve Alienist
 
-| Gap | Method (citation) | Reported performance | Fit for ProPol |
+| Gap | Method (citation) | Reported performance | Fit for Alienist |
 |---|---|---|---|
 | Non-coding blind spot | **Kraken2** k-mer LCA; **sourmash** MinHash; **MMseqs2** taxonomy | k-mer LCA classification at scale | A nucleotide/k-mer layer to classify windows with no protein hit. Largest recall win; heavy new dependency. **Next major track.** |
 | GI precision | **IslandPath-DIMOB** (Bertelli & Brinkman 2018) — dinucleotide bias + a mobility gene | recall 46.9% at **precision 87.4%**, best single-method MCC | Corroborate a compositional/positional anomaly with mobility (integrase/transposase) evidence. **Implemented this cycle.** |
@@ -126,7 +126,7 @@ the protein-insertion path alone cannot (0 insertions here).
 ## Improvement implemented: mobility-element corroboration
 
 Grounded in IslandPath-DIMOB and GIHunter, and chosen because it is pure-Python (no
-new heavy dependency, fits ProPol's single-isolate design), reuses signals already in
+new heavy dependency, fits Alienist's single-isolate design), reuses signals already in
 hand, and targets the precision weak point.
 
 - The metadata builders now carry the protein description they previously dropped
@@ -146,7 +146,7 @@ Effect on the benchmark, and an important caveat: the feature is **database-boun
 On the Sakai island region, *zero* mobility-gene proteins are even hit — Swiss-Prot
 (curated, ~575k proteins) simply does not contain O157:H7's IS/integrase/transposase
 proteins, so there is nothing to corroborate. IslandPath-DIMOB works on a genome's own
-full annotation; ProPol's protein layer only sees what is in the reference DB. By
+full annotation; Alienist's protein layer only sees what is in the reference DB. By
 contrast, E. coli K-12's own IS-element transposases (INC/IND/INH_ECOLI, …) *are* in
 Swiss-Prot, so the feature activates on the MG1655 genome (below) and would activate
 broadly against a comprehensive DB (TrEMBL/UniRef). It adds no false positives on the
@@ -158,7 +158,7 @@ database completeness — the same reference-bias axis measured above.**
 
 A key distinction drove the design: **SigHunt** (Jaron et al. 2014) and **Alien_hunter**
 (Vernikos & Parkhill 2006) are database-free *compositional anomaly* detectors — the
-same category as ProPol's scan; they improve **detection**. **sourmash / Kraken2 /
+same category as Alienist's scan; they improve **detection**. **sourmash / Kraken2 /
 MMseqs2** are nucleotide k-mer *taxonomic classifiers* — they improve **identification**.
 Both were implemented (the SigHunt/Alien_hunter *ideas* reimplemented in pure Python; the
 classifier as an optional sourmash layer).
@@ -182,7 +182,7 @@ background hurts on Sakai** because the islands are large and clustered, so the 
 is contaminated by adjacent islands. Local background is therefore kept optional (it
 helps on genomes with small, sparse islands and drifting composition), not made default.
 
-### Track B — nucleotide taxonomic layer (`propol classify`, sourmash)
+### Track B — nucleotide taxonomic layer (`alienist classify`, sourmash)
 
 `sourmash` was chosen over Kraken2/MMseqs2 because the layer runs only on a few small
 regions of interest, so dependency footprint outweighs throughput: sourmash is

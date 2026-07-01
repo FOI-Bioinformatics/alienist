@@ -1,11 +1,11 @@
-# ProPol -- Functionality Audit & Improvement Roadmap
+# Alienist -- Functionality Audit & Improvement Roadmap
 
 **Date:** 2026-06-22
 **Status:** Approved (audit/roadmap only; no code changes in this cycle)
 
 ## Context
 
-ProPol is a research-grade CLI prototype that determines the organism(s) in a DNA
+Alienist is a research-grade CLI prototype that determines the organism(s) in a DNA
 assembly and detects foreign insertions (DIAMOND blastx vs UniProt -> best-hit
 organism assignment -> insertion/deletion detection from alignment gaps -> GC
 deviation). This document audits the tool for production readiness, scalability,
@@ -31,16 +31,16 @@ Severity: P0 blocks reliable use/maintenance; P1 high-value; P2 nice-to-have.
 ### A1. Production readiness (weakest dimension)
 
 - P0 -- Nothing is importable or testable. No module has an
-  `if __name__ == "__main__"` guard; every script (`propol/parse.py`,
-  `align.py`, `build.py`, `metadata.py`, `uniprot_to_sqlite.py`, `propol.py`)
+  `if __name__ == "__main__"` guard; every script (`alienist/parse.py`,
+  `align.py`, `build.py`, `metadata.py`, `uniprot_to_sqlite.py`, `alienist.py`)
   runs `argparse.parse_args()` and its full logic at module top level. This
   blocks unit tests, programmatic reuse, and the `console_scripts` entry point.
-- P0 -- Broken packaging. `setup.py` binds `propol=propol:main` (points at the
-  package, not `propol.propol:main`; and `main()` is a no-op stub at
-  `propol/propol.py:122`). No `install_requires` (biopython undeclared), no pin,
+- P0 -- Broken packaging. `setup.py` binds `alienist=alienist:main` (points at the
+  package, not `alienist.alienist:main`; and `main()` is a no-op stub at
+  `alienist/alienist.py:122`). No `install_requires` (biopython undeclared), no pin,
   `description='no_description'`, and every module is also dumped on PATH via
   `scripts=[...]`. No `pyproject.toml`.
-- P0 -- Silent pipeline failures. `propol/propol.py` dispatches submodules with
+- P0 -- Silent pipeline failures. `alienist/alienist.py` dispatches submodules with
   `subprocess.call(' '.join(cmd), shell=True)` and ignores the return code
   (line 106). A failed DIAMOND/parse step does not stop or signal the pipeline.
   `shell=True` over a string-joined command is also an injection/quoting surface.
@@ -53,7 +53,7 @@ Severity: P0 blocks reliable use/maintenance; P1 high-value; P2 nice-to-have.
   used, or timestamp -- results are not reproducible from artifacts.
 - P2 -- Dead/stub code in the shipping path: `.calls.tsv` writer is an empty stub
   (`parse.py:1337-1361`); the conflict/summary block is disabled behind `if 0`
-  (`parse.py:1078-1166`); the `tee` logging block in `propol.py` is dead
+  (`parse.py:1078-1166`); the `tee` logging block in `alienist.py` is dead
   (`if 0`). CLAUDE.md references a non-existent `--custom_database` flag (the
   real one is `--do_not_split_id`).
 
@@ -151,9 +151,9 @@ import).
    `get_seq2_content_ranges_in_seq1_gaps`,
    `global_functions.computeOvlpRanges_wIdxs`) become independently importable.
 2. Fix packaging: add `pyproject.toml` with `install_requires=["biopython"]`,
-   real metadata, and `console_scripts = propol = propol.propol:main`; implement
+   real metadata, and `console_scripts = alienist = alienist.alienist:main`; implement
    a real dispatcher `main()`. Document DIAMOND as an external system dependency.
-3. Propagate failures: in `propol/propol.py` check `subprocess` return codes and
+3. Propagate failures: in `alienist/alienist.py` check `subprocess` return codes and
    exit non-zero on failure; drop the dead `tee`/`if 0` blocks. Move to
    `subprocess.run([...], check=True)` with list args (no `shell=True`).
 4. Test scaffold (pytest): unit tests for the pure functions (overlap ranges,
@@ -183,7 +183,7 @@ with Track 1.
    - Pass 2 -- resolve: extract just those query sub-regions and run
      `diamond blastx --very-sensitive` against them (small query -> fast even at
      high sensitivity). Use results for insertion identification.
-   - Merge. Requires orchestration in `propol.py` and splitting `parse.py`
+   - Merge. Requires orchestration in `alienist.py` and splitting `parse.py`
      organism-assignment vs insertion-ID phases (a clean by-product of the
      Track 1 refactor). This preserves recall where it matters while cutting the
      bulk cost.
@@ -225,10 +225,10 @@ All additive; keeps DIAMOND and the existing winner pipeline.
 5. Validation harness. Extend the golden test into a small labelled benchmark
    (the two known inserts plus a couple of negative controls) reporting
    precision/recall, so methodology changes are measured, not asserted.
-   [DONE 2026-06-26] Implemented as `propol calibrate` (`propol/calibrate.py`):
+   [DONE 2026-06-26] Implemented as `alienist calibrate` (`alienist/calibrate.py`):
    pairs parse `*.ins.tsv` outputs with per-case `truth.json`, reports
    precision/recall + ROC/PR over the confidence threshold, and writes the chosen
-   high/medium cut-offs to `propol/_calibration.json`. A follow-up statistical pass
+   high/medium cut-offs to `alienist/_calibration.json`. A follow-up statistical pass
    also put the composition scan on a robust-z + Benjamini-Hochberg FDR footing,
    replaced the raw tetranucleotide metric with a usage-deviation z-score (length
    gated), and made `insertion_confidence` drop missing signals instead of imputing
@@ -243,7 +243,7 @@ All additive; keeps DIAMOND and the existing winner pipeline.
    contig/bp counts, conflicts, and a ranked list of high-confidence foreign
    insertions. The "what did this run find" view.
 3. Provenance manifest: write `<basename>.run_info.json` capturing CLI args,
-   ProPol version, DIAMOND version, DB path/size, and timestamp.
+   Alienist version, DIAMOND version, DB path/size, and timestamp.
 4. Progress and consistent flags: replace modulo prints with a light progress
    indicator; align flag naming/help across submodules. Fix the CLAUDE.md
    `--custom_database` -> `--do_not_split_id` doc error.
@@ -262,7 +262,7 @@ All additive; keeps DIAMOND and the existing winner pipeline.
   or k-mer classification (Kraken2 / sourmash) to catch foreign DNA that isn't a
   recognizable protein.
 - Aligner evaluation: MMseqs2 as a DIAMOND alternative with native LCA taxonomy.
-- NCBI FCS-GX benchmark to position ProPol and borrow design ideas.
+- NCBI FCS-GX benchmark to position Alienist and borrow design ideas.
 - HTML/Plotly report or Dash dashboard for interactive exploration.
 
 ---

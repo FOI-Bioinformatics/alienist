@@ -8,10 +8,10 @@ contig ...019. The synthetic suites prove the logic deterministically; this prov
 it on real data.
 
 Skipped unless opted in (it needs the large Swiss-Prot DB and an exhaustive align):
-  PROPOL_REALDATA=1 PROPOL_SWISSPROT_DIR=~/Desktop/UniProt python -m pytest tests/test_realdata.py
+  ALIENIST_REALDATA=1 ALIENIST_SWISSPROT_DIR=~/Desktop/UniProt python -m pytest tests/test_realdata.py
 
-Expects in PROPOL_SWISSPROT_DIR (default ~/Desktop/UniProt): swissprot.dmnd and
-swissprot.sql (build via `propol build` / `propol metadata`). The exhaustive
+Expects in ALIENIST_SWISSPROT_DIR (default ~/Desktop/UniProt): swissprot.dmnd and
+swissprot.sql (build via `alienist build` / `alienist metadata`). The exhaustive
 alignment is cached as example_query.blast there, so reruns only re-parse.
 """
 
@@ -23,17 +23,17 @@ import subprocess
 import pytest
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SP_DIR = os.path.expanduser(os.environ.get('PROPOL_SWISSPROT_DIR', '~/Desktop/UniProt'))
+SP_DIR = os.path.expanduser(os.environ.get('ALIENIST_SWISSPROT_DIR', '~/Desktop/UniProt'))
 DMND = os.path.join(SP_DIR, 'swissprot.dmnd')
 SQL = os.path.join(SP_DIR, 'swissprot.sql')
 QUERY = os.path.join(REPO_ROOT, 'example_data', 'query.fasta')
 BLAST_CACHE = os.path.join(SP_DIR, 'example_query.blast')
 
-_ready = (os.environ.get('PROPOL_REALDATA') and shutil.which('diamond')
+_ready = (os.environ.get('ALIENIST_REALDATA') and shutil.which('diamond')
           and os.path.exists(DMND) and os.path.exists(SQL) and os.path.exists(QUERY))
 pytestmark = pytest.mark.skipif(
     not _ready,
-    reason='opt-in: set PROPOL_REALDATA=1 and provide swissprot.dmnd/.sql (see module docstring)')
+    reason='opt-in: set ALIENIST_REALDATA=1 and provide swissprot.dmnd/.sql (see module docstring)')
 
 
 def _read_tsv(path):
@@ -46,16 +46,16 @@ def _read_tsv(path):
 def parsed(tmp_path_factory):
     # exhaustive align (cached) so multiple assertions reuse one parse
     if not (os.path.exists(BLAST_CACHE) and os.path.getsize(BLAST_CACHE) > 0):
-        r = subprocess.run([sys.executable, '-m', 'propol.align', '-q', QUERY, '-d', DMND,
+        r = subprocess.run([sys.executable, '-m', 'alienist.align', '-q', QUERY, '-d', DMND,
                             '-o', BLAST_CACHE, '--max_target_seqs', '0'],
                            cwd=REPO_ROOT, capture_output=True, text=True)
         assert r.returncode == 0, f'align failed:\n{r.stderr}'
     out = str(tmp_path_factory.mktemp('realdata'))
-    cmd = [sys.executable, '-m', 'propol.parse', '-i', BLAST_CACHE, '-s', SQL,
+    cmd = [sys.executable, '-m', 'alienist.parse', '-i', BLAST_CACHE, '-s', SQL,
            '-o', out, '-b', 'query', '--query', QUERY, '--threads', '4',
            '--composition_scan']
     # optional rank-aware run when an NCBI taxdump is provided
-    taxdump = os.environ.get('PROPOL_TAXDUMP')
+    taxdump = os.environ.get('ALIENIST_TAXDUMP')
     if taxdump and os.path.isdir(taxdump):
         cmd += ['--taxdump', taxdump]
     r = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True)
@@ -114,7 +114,7 @@ def test_composition_scan_emitted(parsed):
 def test_ampc_graded_foreign_with_taxdump(parsed):
     if not parsed['taxdump']:
         import pytest
-        pytest.skip('set PROPOL_TAXDUMP to a directory with nodes.dmp/names.dmp')
+        pytest.skip('set ALIENIST_TAXDUMP to a directory with nodes.dmp/names.dmp')
     ampc = [r for r in parsed['ins'] if r['ins_name'] == 'AMPC_ECOLI'][0]
     # E. coli donor in a Francisella host: cross-family -> graded foreign
     assert ampc['foreign_call'] == 'foreign'

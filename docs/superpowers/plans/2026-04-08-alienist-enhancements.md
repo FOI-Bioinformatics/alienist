@@ -1,4 +1,4 @@
-# ProPol Enhancements Implementation Plan
+# Alienist Enhancements Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -13,11 +13,11 @@
 ### Task 1: Tunable max-target-seqs in align.py
 
 **Files:**
-- Modify: `propol/align.py:22-24` (argparse), `propol/align.py:55` (command construction)
+- Modify: `alienist/align.py:22-24` (argparse), `alienist/align.py:55` (command construction)
 
 - [ ] **Step 1: Add CLI argument**
 
-In `propol/align.py`, after the `--evalue` argument (line 24), add:
+In `alienist/align.py`, after the `--evalue` argument (line 24), add:
 
 ```python
 argparser.add_argument('--max_target_seqs',required=False,default=25,type=int,help='Maximum number of target sequences per query to report. Set to 0 for exhaustive search (default: 25)')
@@ -41,18 +41,18 @@ Replace the hardcoded `'--max-target-seqs','999999999'` in the command list (lin
 
 - [ ] **Step 3: Verify syntax**
 
-Run: `python3 -m py_compile propol/align.py`
+Run: `python3 -m py_compile alienist/align.py`
 Expected: no output (success)
 
 - [ ] **Step 4: Verify help text**
 
-Run: `python3 propol/align.py --help`
+Run: `python3 alienist/align.py --help`
 Expected: shows `--max_target_seqs` with default 25
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add propol/align.py
+git add alienist/align.py
 git commit -m "feat: add tunable --max_target_seqs parameter to align step
 
 Default changed from exhaustive (999999999) to 25. Users can pass
@@ -64,11 +64,11 @@ Default changed from exhaustive (999999999) to 25. Users can pass
 ### Task 2: Add gc_content function to global_functions.py
 
 **Files:**
-- Modify: `propol/global_functions.py` (append new function)
+- Modify: `alienist/global_functions.py` (append new function)
 
 - [ ] **Step 1: Add gc_content function**
 
-Append to `propol/global_functions.py` after the `init` function (after line 93):
+Append to `alienist/global_functions.py` after the `init` function (after line 93):
 
 ```python
 ### GC content
@@ -85,7 +85,7 @@ def gc_content(sequence):
 
 - [ ] **Step 2: Quick test**
 
-Run: `python3 -c "import sys; sys.path.insert(0,'propol'); import global_functions; print(global_functions.gc_content('ATGCGCNN')); print(global_functions.gc_content('ATATAT')); print(global_functions.gc_content('NNN'))"`
+Run: `python3 -c "import sys; sys.path.insert(0,'alienist'); import global_functions; print(global_functions.gc_content('ATGCGCNN')); print(global_functions.gc_content('ATATAT')); print(global_functions.gc_content('NNN'))"`
 
 Expected output:
 ```
@@ -97,7 +97,7 @@ Expected output:
 - [ ] **Step 3: Commit**
 
 ```bash
-git add propol/global_functions.py
+git add alienist/global_functions.py
 git commit -m "feat: add gc_content utility function"
 ```
 
@@ -106,11 +106,11 @@ git commit -m "feat: add gc_content utility function"
 ### Task 3: GC content analysis in parse.py
 
 **Files:**
-- Modify: `propol/parse.py:46-47` (argparse), `propol/parse.py:61-62` (variable assignment), `propol/parse.py:~270` (FASTA loading), `propol/parse.py:912-927` (insertion saving), `propol/parse.py:1171-1176` (output header), `propol/parse.py:1297-1303` (output writing)
+- Modify: `alienist/parse.py:46-47` (argparse), `alienist/parse.py:61-62` (variable assignment), `alienist/parse.py:~270` (FASTA loading), `alienist/parse.py:912-927` (insertion saving), `alienist/parse.py:1171-1176` (output header), `alienist/parse.py:1297-1303` (output writing)
 
 - [ ] **Step 1: Add --query CLI argument**
 
-In `propol/parse.py`, after the `--min_ins_del_size` argument (line 47), add:
+In `alienist/parse.py`, after the `--min_ins_del_size` argument (line 47), add:
 
 ```python
 argparser.add_argument('--query',required=False,default=None,help='Path to query FASTA file. When provided, enables GC content analysis of detected insertions')
@@ -124,7 +124,7 @@ fasta_query_file = args.query
 
 - [ ] **Step 2: Load FASTA sequences after metadata loading**
 
-In `propol/parse.py`, after the metadata validation block (after line 265, the `sys.exit()` from ID count mismatch check), add:
+In `alienist/parse.py`, after the metadata validation block (after line 265, the `sys.exit()` from ID count mismatch check), add:
 
 ```python
 ### Load query FASTA for GC content analysis (optional)
@@ -143,7 +143,7 @@ if fasta_query_file:
 
 - [ ] **Step 3: Add GC computation to insertion saving**
 
-In `propol/parse.py`, find the section where large insertions are saved (around line 912-927). After each `tmp_save` dict is built for both `INS_large` and `INS_large_identified`, add GC content fields.
+In `alienist/parse.py`, find the section where large insertions are saved (around line 912-927). After each `tmp_save` dict is built for both `INS_large` and `INS_large_identified`, add GC content fields.
 
 Replace the block from `# save large insertions` (line 912) through `#/` (line 927) with:
 
@@ -179,7 +179,7 @@ Replace the block from `# save large insertions` (line 912) through `#/` (line 9
 
 - [ ] **Step 4: Add GC columns to .ins.tsv header**
 
-In `propol/parse.py`, find the `.ins.tsv` header (lines 1171-1174). Replace:
+In `alienist/parse.py`, find the `.ins.tsv` header (lines 1171-1174). Replace:
 
 ```python
     header = ['ins_name','ins_site','ins_loci_name','ins_loci_coordinates',
@@ -200,7 +200,7 @@ With:
 
 - [ ] **Step 5: Add GC values to .ins.tsv data rows**
 
-In `propol/parse.py`, find the insertion write block (around line 1297-1303). Replace the writeArr construction:
+In `alienist/parse.py`, find the insertion write block (around line 1297-1303). Replace the writeArr construction:
 
 ```python
                 writeArr = [ insertion_name,insertion_site_name,qname,qcoords_format,
@@ -224,13 +224,13 @@ With:
 
 - [ ] **Step 6: Verify syntax**
 
-Run: `python3 -m py_compile propol/parse.py`
+Run: `python3 -m py_compile alienist/parse.py`
 Expected: no output (success)
 
 - [ ] **Step 7: Commit**
 
 ```bash
-git add propol/parse.py
+git add alienist/parse.py
 git commit -m "feat: add GC content analysis for detected insertions
 
 When --query FASTA is provided, computes insertion_gc, host_gc, and
@@ -243,11 +243,11 @@ Gracefully degrades when --query is not provided."
 ### Task 4: Generic TSV metadata loader in parse.py
 
 **Files:**
-- Modify: `propol/parse.py:44-45` (argparse), `propol/parse.py:~113-126` (format detection), `propol/parse.py:~163-260` (metadata loading)
+- Modify: `alienist/parse.py:44-45` (argparse), `alienist/parse.py:~113-126` (format detection), `alienist/parse.py:~163-260` (metadata loading)
 
 - [ ] **Step 1: Add --metadata_format CLI argument**
 
-In `propol/parse.py`, after the `--do_not_split_id` argument (line 42), add:
+In `alienist/parse.py`, after the `--do_not_split_id` argument (line 42), add:
 
 ```python
 argparser.add_argument('--metadata_format',required=False,default='auto',choices=('auto','uniprot_dat','uniprot_sql','tsv'),help='Format of the metadata database file. "auto" detects by file extension: .sql=uniprot_sql, .dat/.dat.gz=uniprot_dat, .tsv/.txt=tsv (default: "auto")')
@@ -364,18 +364,18 @@ Remove the `database_is_sql = None` line (line 114 in original) since we now use
 
 - [ ] **Step 5: Verify syntax**
 
-Run: `python3 -m py_compile propol/parse.py`
+Run: `python3 -m py_compile alienist/parse.py`
 Expected: no output (success)
 
 - [ ] **Step 6: Verify help text**
 
-Run: `python3 propol/parse.py --help`
+Run: `python3 alienist/parse.py --help`
 Expected: shows `--metadata_format` with choices auto/uniprot_dat/uniprot_sql/tsv
 
 - [ ] **Step 7: Commit**
 
 ```bash
-git add propol/parse.py
+git add alienist/parse.py
 git commit -m "feat: add generic TSV metadata format support
 
 Users can now provide metadata as a tab-separated file with columns:
@@ -394,7 +394,7 @@ Format auto-detected by file extension or set via --metadata_format."
 
 Run:
 ```bash
-python3 -m py_compile propol/align.py && python3 -m py_compile propol/parse.py && python3 -m py_compile propol/global_functions.py && echo "All OK"
+python3 -m py_compile alienist/align.py && python3 -m py_compile alienist/parse.py && python3 -m py_compile alienist/global_functions.py && echo "All OK"
 ```
 Expected: `All OK`
 
@@ -402,8 +402,8 @@ Expected: `All OK`
 
 Run:
 ```bash
-python3 propol/align.py --help
-python3 propol/parse.py --help
+python3 alienist/align.py --help
+python3 alienist/parse.py --help
 ```
 
 Expected: Both show all new arguments with correct defaults:
@@ -415,7 +415,7 @@ Expected: Both show all new arguments with correct defaults:
 Run:
 ```bash
 python3 -c "
-import sys; sys.path.insert(0,'propol')
+import sys; sys.path.insert(0,'alienist')
 import global_functions
 # pure GC
 assert global_functions.gc_content('GCGC') == 1.0

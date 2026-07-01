@@ -30,7 +30,7 @@ import shutil
 from Bio import SeqIO
 
 try:
-    from propol import global_functions
+    from alienist import global_functions
 except ImportError:
     import global_functions
 
@@ -41,12 +41,12 @@ software_description = '''
                         unidentified insertion regions.
                         '''
 
-log = logging.getLogger('propol.screen')
+log = logging.getLogger('alienist.screen')
 
 
 def _run_module(module, module_args):
-    """Run a propol submodule as a subprocess; return the CompletedProcess."""
-    return subprocess.run([sys.executable, '-m', 'propol.' + module] + module_args)
+    """Run a alienist submodule as a subprocess; return the CompletedProcess."""
+    return subprocess.run([sys.executable, '-m', 'alienist.' + module] + module_args)
 
 
 def _read_regions(regions_file):
@@ -84,7 +84,7 @@ def main(argv=None):
     argparser = argparse.ArgumentParser(description=software_description)
     argparser.add_argument('-q', '--query', required=True, help='Path to query FASTA file (the assembly)')
     argparser.add_argument('-d', '-db', '--database', '--db', required=True, help='Path to the full DIAMOND database (used for the sensitive second pass)')
-    argparser.add_argument('--fast_database', required=False, default=None, help='Path to a reduced/representative DIAMOND database for the fast first pass (e.g. built with "propol cluster"). Defaults to the full database')
+    argparser.add_argument('--fast_database', required=False, default=None, help='Path to a reduced/representative DIAMOND database for the fast first pass (e.g. built with "alienist cluster"). Defaults to the full database')
     argparser.add_argument('-s', '--metadata', required=True, help='Path to metadata database for the parse step (.sql/.dat/.tsv)')
     argparser.add_argument('-o', '--output', required=True, help='Path to output folder')
     argparser.add_argument('-b', '--basename', required=False, default='out', help='Basename for output files (default: "out")')
@@ -102,7 +102,7 @@ def main(argv=None):
     argparser.add_argument('--metadata_format', required=False, default='auto', choices=('auto', 'uniprot_dat', 'uniprot_sql', 'tsv'), help='Metadata format passed to parse (default: auto)')
     argparser.add_argument('--do_not_split_id', required=False, default=False, action='store_true', help='Passed through to parse (see parse --help)')
     argparser.add_argument('--keep_intermediate', required=False, default=False, action='store_true', help='Keep the intermediate work directory (default: remove it)')
-    argparser.add_argument('--sourmash_db', required=False, default=None, nargs='+', help='Optional: after the final parse, run "propol classify" on the flagged regions against one or more sourmash nucleotide databases (e.g. GTDB + NCBI-viruses) to name foreign DNA with no protein hit (requires the "classify" extra)')
+    argparser.add_argument('--sourmash_db', required=False, default=None, nargs='+', help='Optional: after the final parse, run "alienist classify" on the flagged regions against one or more sourmash nucleotide databases (e.g. GTDB + NCBI-viruses) to name foreign DNA with no protein hit (requires the "classify" extra)')
 
     args = argparser.parse_args(argv)
 

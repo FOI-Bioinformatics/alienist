@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Nucleotide taxonomic layer: name the foreign DNA the protein path cannot see.
 
-ProPol's blastx layer is blind to insertions that are not a recognisable protein
+Alienist's blastx layer is blind to insertions that are not a recognisable protein
 (non-coding islands, IS elements, prophage). The composition scan FLAGS such regions
 as anomalous but cannot say WHAT they are. This module classifies those regions of
 interest (ROIs) with sourmash (k-mer MinHash) against a nucleotide reference database
@@ -15,7 +15,7 @@ It runs only on ROIs, so the input is small (a handful of short sequences):
 Adjacent/overlapping ROIs are merged into larger spans (a 5 kb window is hash-poor;
 merging raises k-mer support and classification confidence).
 
-sourmash is an optional dependency: install with `pip install "propol[classify]"`.
+sourmash is an optional dependency: install with `pip install "alienist[classify]"`.
 One or more reference databases are supplied with --sourmash_db; gather searches them
 together and picks the best match. The output is <basename>.region_taxonomy.tsv. A
 region matched to a non-host taxon is flagged as a nucleotide-evidence foreign call.
@@ -40,9 +40,9 @@ import subprocess
 import sys
 import tempfile
 
-log = logging.getLogger('propol.classify')
+log = logging.getLogger('alienist.classify')
 
-software_description = 'ProPol classify: name flagged foreign regions with sourmash (nucleotide k-mer layer).'
+software_description = 'Alienist classify: name flagged foreign regions with sourmash (nucleotide k-mer layer).'
 
 
 # ---- ROI collection (pure) -------------------------------------------------
@@ -147,7 +147,7 @@ def classify_regions(regions, query_index, dbs, ksize=31, scaled=200, min_len=0)
     NCBI-viruses DB) is far too slow to reload per region."""
     dbs = [dbs] if isinstance(dbs, str) else list(dbs)
     results = []
-    workdir = tempfile.mkdtemp(prefix='propol_classify_')
+    workdir = tempfile.mkdtemp(prefix='alienist_classify_')
     try:
         # build one FASTA of testable regions (header = contig:start-end)
         rfa = os.path.join(workdir, 'regions.fasta')
@@ -249,7 +249,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     if not sourmash_available():
-        log.error('sourmash not found on PATH. Install with: pip install "propol[classify]"')
+        log.error('sourmash not found on PATH. Install with: pip install "alienist[classify]"')
         return 1
     missing = [d for d in args.sourmash_db if not os.path.exists(d)]
     if missing:

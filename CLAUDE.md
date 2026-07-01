@@ -4,13 +4,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-ProPol (Protein Police) is a bioinformatics tool that determines the organism(s) present in a DNA/protein sequence assembly and detects foreign insertions. It works by aligning query sequences against UniProt protein databases using DIAMOND, then classifying organisms and identifying contamination or inserted sequences.
+Alienist is a bioinformatics tool that determines the organism(s) present in a DNA/protein sequence assembly and detects foreign insertions. It works by aligning query sequences against UniProt protein databases using DIAMOND, then classifying organisms and identifying contamination or inserted sequences.
 
 ## Installation
 
 ```bash
 # Dependencies (via conda/mamba)
-mamba create -n propol diamond biopython
+mamba create -n alienist diamond biopython
 
 # Install package
 pip install .
@@ -18,30 +18,30 @@ pip install .
 
 ## CLI Usage
 
-The `propol` command dispatches to submodules via subprocess:
+The `alienist` command dispatches to submodules via subprocess:
 
 ```bash
-propol build           # Build DIAMOND database from UniProt FASTA
-propol metadata        # Build SQLite metadata database from UniProt .dat
-propol uniref_metadata # Build TSV metadata from a UniRef FASTA (resolves lineage
+alienist build           # Build DIAMOND database from UniProt FASTA
+alienist metadata        # Build SQLite metadata database from UniProt .dat
+alienist uniref_metadata # Build TSV metadata from a UniRef FASTA (resolves lineage
                        # from an NCBI taxdump). Lets UniRef90/50 be used directly
-propol cluster         # Build a reduced "representative" DIAMOND database
+alienist cluster         # Build a reduced "representative" DIAMOND database
                        # (clustering) for use as the fast-pass database of "screen"
-propol align     # Run DIAMOND blastx alignment
-propol parse     # Classify organisms and detect foreign sequences
-propol report    # Render a self-contained HTML/Plotly report from a parse output dir
-                 # (requires the optional "report" extra: pip install "propol[report]")
-propol screen    # Two-pass workflow: fast align over the whole assembly (optionally
+alienist align     # Run DIAMOND blastx alignment
+alienist parse     # Classify organisms and detect foreign sequences
+alienist report    # Render a self-contained HTML/Plotly report from a parse output dir
+                 # (requires the optional "report" extra: pip install "alienist[report]")
+alienist screen    # Two-pass workflow: fast align over the whole assembly (optionally
                  # against a reduced --fast_database), then a sensitive re-alignment
                  # restricted to unidentified insertion regions (much faster against
                  # large databases like TrEMBL)
-propol calibrate # Tune the insertion-confidence high/medium thresholds against a
+alienist calibrate # Tune the insertion-confidence high/medium thresholds against a
                  # labelled benchmark (parse outputs + per-case truth.json). Reports
-                 # precision/recall + ROC/PR and can write propol/_calibration.json
-propol evaluate  # Quantify performance against a labelled benchmark: FN-aware
+                 # precision/recall + ROC/PR and can write alienist/_calibration.json
+alienist evaluate  # Quantify performance against a labelled benchmark: FN-aware
                  # insertion precision/recall/F1, organism-assignment accuracy, and
                  # composition-scan recall vs genomic-island truth (markdown + JSON)
-propol classify  # Nucleotide/k-mer taxonomic layer (optional "classify" extra:
+alienist classify  # Nucleotide/k-mer taxonomic layer (optional "classify" extra:
                  # sourmash). Names foreign DNA with no protein hit by classifying the
                  # flagged regions (unidentified insertions + anomalous composition
                  # windows) against a sourmash reference DB -> <basename>.region_taxonomy.tsv
@@ -49,7 +49,7 @@ propol classify  # Nucleotide/k-mer taxonomic layer (optional "classify" extra:
 
 ## Architecture
 
-**Subprocess-based pipeline**: The main entry point (`propol/propol.py`) dispatches to submodules by running them as modules (`python -m propol.<submodule>`) via `subprocess.run()`, checking return codes so failures propagate. Each submodule exposes a `main()` and runs standalone.
+**Subprocess-based pipeline**: The main entry point (`alienist/alienist.py`) dispatches to submodules by running them as modules (`python -m alienist.<submodule>`) via `subprocess.run()`, checking return codes so failures propagate. Each submodule exposes a `main()` and runs standalone.
 
 **Pipeline flow**: `build` -> `metadata` (optional) -> `align` -> `parse`, or
 `build` -> `metadata` -> `screen` (which orchestrates a tiered two-pass `align`
@@ -79,7 +79,7 @@ is unavailable (Windows, unreliable on macOS) it falls back to sequential proces
    score is a heuristic evidence index in [0,1] (NOT a probability); missing signals
    are dropped and weights renormalised over what is present (`n_signals`/`evidence`
    columns record this). Weights/thresholds live in `global_functions.STAT_PARAMS`
-   and are calibratable via `propol/_calibration.json` (see `propol calibrate`).
+   and are calibratable via `alienist/_calibration.json` (see `alienist calibrate`).
 
 **Database flexibility**: Supports raw UniProt `.dat.gz`, pre-built SQLite (`.sql`), and generic TSV metadata (`--metadata_format tsv`). For custom (non-UniProt) databases whose sequence headers contain `|` characters, use the `--do_not_split_id` flag to skip UniProt-style entry-name splitting.
 
@@ -121,13 +121,13 @@ Per run, written to `<output>/<basename>.*`:
   autocorrelated, so the FDR is approximate. SigHunt/Alien_hunter-inspired tuning
   (`--composition_background local`, `--composition_informative`, `--composition_score
   dias`) is available; defaults reproduce the whole-contig behaviour.
-- `.region_taxonomy.tsv` - only with `propol classify` (or `screen --sourmash_db`):
+- `.region_taxonomy.tsv` - only with `alienist classify` (or `screen --sourmash_db`):
   per-flagged-region sourmash best-match organism, containment, and a `host_relation`
   (foreign/host) flag - the nucleotide identity for foreign DNA with no protein hit.
   `--sourmash_db` accepts several databases at once; the recommended pair is GTDB R226
   (bacteria/archaea, scaled=1000) + NCBI-viruses 2025.01 (phage, scaled=50, use
   `--scaled 50`), since islands are often prophage. Download URLs are in
-  `propol/classify.py`'s module docstring.
+  `alienist/classify.py`'s module docstring.
 
 **Optional rank-aware / composition inputs**: `parse --taxdump <dir>` (NCBI
 `nodes.dmp`/`names.dmp`) resolves family/genus by true rank and grades the foreign
@@ -163,8 +163,8 @@ which is why insertion-detection cases hand-build the alignment.
   `example_data/query.fasta` against a real Swiss-Prot DIAMOND DB + SQLite metadata;
   asserts the documented ground truth (Francisella; the AMPC E. coli insertion on
   contig ...018; the Bacillus Cry recombination conflict on contig ...019). Skipped
-  unless `PROPOL_REALDATA=1` and `swissprot.dmnd`/`swissprot.sql` are present in
-  `PROPOL_SWISSPROT_DIR` (default `~/Desktop/UniProt`). Caches the exhaustive
+  unless `ALIENIST_REALDATA=1` and `swissprot.dmnd`/`swissprot.sql` are present in
+  `ALIENIST_SWISSPROT_DIR` (default `~/Desktop/UniProt`). Caches the exhaustive
   alignment as `example_query.blast` so reruns only re-parse.
 - `tests/test_composition.py` (no DIAMOND) - sliding-window scan: island flagged at
   FDR, background not, p/q-values present, short contigs reported untestable.

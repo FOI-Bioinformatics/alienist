@@ -1,4 +1,4 @@
-"""Unit tests for the confidence-calibration harness (propol/calibrate.py).
+"""Unit tests for the confidence-calibration harness (alienist/calibrate.py).
 
 Pure functions only: no DIAMOND, no network. A tiny synthetic benchmark case is
 built on disk to exercise discover_cases/evaluate end-to-end.
@@ -6,7 +6,7 @@ built on disk to exercise discover_cases/evaluate end-to-end.
 
 import json
 
-from propol import calibrate as cal
+from alienist import calibrate as cal
 
 
 def test_match_insertion_foreign_negative_and_unlabelled():
@@ -34,7 +34,7 @@ def test_choose_thresholds_orders_medium_below_high():
 
 
 def test_choose_thresholds_falls_back_without_positives():
-    from propol import global_functions as gf
+    from alienist import global_functions as gf
     chosen = cal.choose_thresholds([(0.3, False), (0.5, False)])
     assert chosen['confidence_high'] == gf._STAT_DEFAULTS['confidence_high']
 

@@ -4,7 +4,7 @@
 Searching a fast pass against the full database (e.g. all of UniProt TrEMBL) is
 wasteful: many sequences are near-duplicates. Clustering collapses them to a set
 of representatives, producing a much smaller database that the fast organism-
-assignment pass of `propol screen` can search far more quickly. The full database
+assignment pass of `alienist screen` can search far more quickly. The full database
 is still used for the sensitive second pass, so detection sensitivity is retained.
 
 Workflow:
@@ -34,7 +34,7 @@ software_description = '''
                         build a reduced DIAMOND database for the fast pass of "screen".
                         '''
 
-log = logging.getLogger('propol.cluster')
+log = logging.getLogger('alienist.cluster')
 
 
 def _open_maybe_gzip(path):
@@ -85,7 +85,7 @@ def main(argv=None):
 
     threads = args.threads if args.threads is not None else os.cpu_count()
 
-    workdir = tempfile.mkdtemp(prefix='propol_cluster_')
+    workdir = tempfile.mkdtemp(prefix='alienist_cluster_')
     cluster_table = os.path.join(workdir, 'clusters.tsv')
     rep_fasta = os.path.join(workdir, 'representatives.faa')
     tmp_full_db = None

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Rank-aware NCBI taxonomy lookups from an optional taxdump.
 
-ProPol's default family/genus assignment is positional (lineage[-2]/lineage[-1]),
+Alienist's default family/genus assignment is positional (lineage[-2]/lineage[-1]),
 which is fast and needs no extra files but can land on the wrong taxonomic rank
 when a lineage is unusually deep or shallow. When an NCBI taxdump directory
 (nodes.dmp + names.dmp) is supplied, this module resolves true ranks so that

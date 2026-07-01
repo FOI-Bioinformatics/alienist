@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """Calibrate the insertion-confidence thresholds against a labelled benchmark.
 
-ProPol's confidence score is a heuristic evidence index; the high/medium cut-offs
+Alienist's confidence score is a heuristic evidence index; the high/medium cut-offs
 that turn it into a call were previously asserted constants. This module tunes them
-to data: it pairs ProPol parse outputs (`*.ins.tsv`) with a per-case ground-truth
+to data: it pairs Alienist parse outputs (`*.ins.tsv`) with a per-case ground-truth
 file (`truth.json`), scores each reported insertion as a true or false foreign
 call by coordinate overlap, and reports precision/recall with an ROC/PR sweep over
 the threshold. With `--write_calibration` it writes the chosen cut-offs to
-`propol/_calibration.json`, which `global_functions.STAT_PARAMS` loads at import.
+`alienist/_calibration.json`, which `global_functions.STAT_PARAMS` loads at import.
 
 Benchmark layout (one sub-directory per case under --benchmark_dir):
     case_x/
-        <basename>.ins.tsv      # a ProPol parse output
+        <basename>.ins.tsv      # a Alienist parse output
         truth.json              # ground-truth foreign loci (see read_truth)
 
 truth.json schema (lenient): either a list of loci, or an object with an
@@ -218,7 +218,7 @@ def evaluate(cases):
 
 def render_markdown(result):
     """Human-readable calibration report."""
-    lines = ['# ProPol confidence calibration', '']
+    lines = ['# Alienist confidence calibration', '']
     lines.append(f"- Cases: {result['n_cases']}")
     lines.append(f"- Labelled insertions: {result['n_labelled_insertions']} "
                  f"({result['n_true_foreign']} true foreign)")
@@ -242,7 +242,7 @@ def render_markdown(result):
 
 
 def write_calibration(chosen, path=None):
-    """Merge chosen thresholds into propol/_calibration.json (preserving other keys)."""
+    """Merge chosen thresholds into alienist/_calibration.json (preserving other keys)."""
     if path is None:
         path = os.path.join(os.path.dirname(__file__), '_calibration.json')
     existing = {}
@@ -264,7 +264,7 @@ def main(argv=None):
     ap.add_argument('--truth_name', default='truth.json', help='Ground-truth filename within each case directory (default: truth.json)')
     ap.add_argument('--output', default=None, help='Write the markdown report here (default: <benchmark_dir>/calibration_report.md)')
     ap.add_argument('--json_output', default=None, help='Also write the full metrics as JSON here')
-    ap.add_argument('--write_calibration', action='store_true', help='Write the chosen thresholds to propol/_calibration.json so parse uses them')
+    ap.add_argument('--write_calibration', action='store_true', help='Write the chosen thresholds to alienist/_calibration.json so parse uses them')
     args = ap.parse_args(argv)
 
     cases = discover_cases(args.benchmark_dir, args.truth_name)

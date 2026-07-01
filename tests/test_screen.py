@@ -4,7 +4,7 @@ DIAMOND database.
 These are gated on `diamond` being available on PATH (skipped otherwise, e.g.
 in environments without the external binary). They build a small protein DB and
 a synthetic contig containing a host gene interrupted by a foreign gene, then
-assert that `propol screen` produces the correct final foreign-insertion call.
+assert that `alienist screen` produces the correct final foreign-insertion call.
 
 The headline case uses a divergent insertion that the fast pass misses but the
 sensitive second pass recovers -- validating the tiered design and the
@@ -71,7 +71,7 @@ def _build_host_only_db(work, host):
 
 
 def _run_screen(query, db, meta, outdir, extra=None):
-    cmd = [sys.executable, '-m', 'propol.screen',
+    cmd = [sys.executable, '-m', 'alienist.screen',
            '-q', query, '-d', db, '-s', meta, '-o', outdir, '-b', 'syn',
            '--metadata_format', 'tsv',
            # tiny DBs crash DIAMOND's '--fast' mode; 'default' is the fast pass here

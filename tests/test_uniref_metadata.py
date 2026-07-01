@@ -9,7 +9,7 @@ import os
 import sys
 import subprocess
 
-from propol import uniref_metadata as um
+from alienist import uniref_metadata as um
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -84,7 +84,7 @@ def test_end_to_end_tsv(tmp_path):
     out_tsv = os.path.join(work, 'meta.tsv')
 
     r = subprocess.run(
-        [sys.executable, '-m', 'propol.uniref_metadata', '-i', fasta, '-o', out_tsv, '--taxdump', taxdir],
+        [sys.executable, '-m', 'alienist.uniref_metadata', '-i', fasta, '-o', out_tsv, '--taxdump', taxdir],
         cwd=REPO_ROOT, capture_output=True, text=True)
     assert r.returncode == 0, f'failed:\n{r.stderr}'
 
@@ -111,7 +111,7 @@ def test_without_taxdump_degrades_to_organism(tmp_path):
     out_tsv = os.path.join(work, 'meta.tsv')
 
     r = subprocess.run(
-        [sys.executable, '-m', 'propol.uniref_metadata', '-i', fasta, '-o', out_tsv],
+        [sys.executable, '-m', 'alienist.uniref_metadata', '-i', fasta, '-o', out_tsv],
         cwd=REPO_ROOT, capture_output=True, text=True)
     assert r.returncode == 0, f'failed:\n{r.stderr}'
 

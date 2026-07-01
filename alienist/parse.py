@@ -16,21 +16,21 @@ from collections import defaultdict
 import multiprocessing
 from statistics import mean,median,stdev
 
-# Robust import: works when run as a module (python -m propol.parse) or as a script (python propol/parse.py)
+# Robust import: works when run as a module (python -m alienist.parse) or as a script (python alienist/parse.py)
 try:
-    from propol import global_functions
+    from alienist import global_functions
 except ImportError:
     import global_functions
 
 try:
-    from propol import taxonomy as taxonomy_module
+    from alienist import taxonomy as taxonomy_module
 except ImportError:
     import taxonomy as taxonomy_module
 
 try:
-    from propol import __version__ as PROPOL_VERSION
+    from alienist import __version__ as ALIENIST_VERSION
 except ImportError:
-    PROPOL_VERSION = 'unknown'
+    ALIENIST_VERSION = 'unknown'
 
 
 """
@@ -1543,7 +1543,7 @@ with open(output_path+'/'+output_basename+'.calls.tsv','w') as nf:
 ## Write a human-readable run summary
 with open(output_path+'/'+output_basename+'.summary.txt','w') as nf:
     total_bp = sum(summary_organism_numBP.values())
-    nf.write(f'ProPol summary for "{output_basename}"\n')
+    nf.write(f'Alienist summary for "{output_basename}"\n')
     nf.write('='*50+'\n')
     nf.write(f'Contigs analysed:        {num_contigs}\n')
     nf.write(f'Total assigned bp:       {total_bp}\n')
@@ -1582,8 +1582,8 @@ with open(output_path+'/'+output_basename+'.run_info.json','w') as nf:
             return {'path': path, 'size_bytes': os.path.getsize(path)}
         return {'path': path, 'size_bytes': None}
     run_info = {
-        'tool': 'propol parse',
-        'propol_version': PROPOL_VERSION,
+        'tool': 'alienist parse',
+        'alienist_version': ALIENIST_VERSION,
         'timestamp': datetime.datetime.now().isoformat(timespec='seconds'),
         'command': ['parse'] + sys.argv[1:],
         'input_alignment': _file_info(diamond_file_path),

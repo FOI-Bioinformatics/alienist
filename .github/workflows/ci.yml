@@ -27,7 +27,7 @@ jobs:
           pip install -e ".[test]"
 
       - name: Byte-compile all modules
-        run: python -m py_compile propol/*.py
+        run: python -m py_compile alienist/*.py
 
       - name: Run test suite
         # Unit/CLI/parse-fixture tests use synthetic fixtures and do not require

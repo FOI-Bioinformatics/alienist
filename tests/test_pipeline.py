@@ -2,8 +2,8 @@
 
 Gated on a real `diamond` binary. Builds a tiny protein database, constructs a
 nucleotide "genome" containing a host gene interrupted by a foreign gene, and
-runs the whole CLI chain through the `propol` dispatcher. This is the only test
-that exercises `propol build` and `propol align` against real DIAMOND end to end.
+runs the whole CLI chain through the `alienist` dispatcher. This is the only test
+that exercises `alienist build` and `alienist align` against real DIAMOND end to end.
 """
 
 import os
@@ -21,9 +21,9 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 from _synth import make_protein as _make_protein, back_translate as _back_translate
 
 
-def _propol(work, *args):
-    """Run the propol dispatcher (python -m propol.propol <args>) from the repo root."""
-    return subprocess.run([sys.executable, '-m', 'propol.propol', *args],
+def _alienist(work, *args):
+    """Run the alienist dispatcher (python -m alienist.alienist <args>) from the repo root."""
+    return subprocess.run([sys.executable, '-m', 'alienist.alienist', *args],
                           cwd=REPO_ROOT, capture_output=True, text=True)
 
 
@@ -37,7 +37,7 @@ def test_full_cli_pipeline(tmp_path):
     with open(faa, 'w') as f:
         f.write(f'>HOSTP\n{host}\n>FOREIGNP\n{foreign}\n')
     db = os.path.join(work, 'db.dmnd')
-    r = _propol(work, 'build', '-i', faa, '-o', db)
+    r = _alienist(work, 'build', '-i', faa, '-o', db)
     assert r.returncode == 0, f'build failed:\n{r.stderr}'
     assert os.path.exists(db) and os.path.getsize(db) > 0
 
@@ -49,7 +49,7 @@ def test_full_cli_pipeline(tmp_path):
 
     # --- align: genome vs database ---------------------------------------
     aln = os.path.join(work, 'aln.blast')
-    r = _propol(work, 'align', '-q', genome, '-d', db, '-o', aln, '--sensitivity', 'more-sensitive')
+    r = _alienist(work, 'align', '-q', genome, '-d', db, '-o', aln, '--sensitivity', 'more-sensitive')
     assert r.returncode == 0, f'align failed:\n{r.stderr}'
     assert os.path.getsize(aln) > 0
 
@@ -66,15 +66,15 @@ def test_full_cli_pipeline(tmp_path):
 
     # --- parse: classify + detect the foreign insertion ------------------
     out = os.path.join(work, 'out')
-    r = _propol(work, 'parse', '-i', aln, '-s', meta, '-o', out, '-b', 'g',
+    r = _alienist(work, 'parse', '-i', aln, '-s', meta, '-o', out, '-b', 'g',
                 '--metadata_format', 'tsv', '--query', genome)
     assert r.returncode == 0, f'parse failed:\n{r.stderr}'
     ins = (open(os.path.join(out, 'g.ins.tsv')).read())
     assert 'FOREIGNP' in ins, f'foreign insertion not detected end-to-end:\n{ins}'
 
     # --- report: HTML output ---------------------------------------------
-    r = _propol(work, 'report', '-i', out, '-b', 'g')
+    r = _alienist(work, 'report', '-i', out, '-b', 'g')
     assert r.returncode == 0, f'report failed:\n{r.stderr}'
     report_html = os.path.join(out, 'g.report.html')
     assert os.path.exists(report_html)
-    assert 'ProPol report' in open(report_html).read()
+    assert 'Alienist report' in open(report_html).read()

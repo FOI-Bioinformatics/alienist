@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Build a ProPol TSV metadata file from a UniRef FASTA.
+"""Build a Alienist TSV metadata file from a UniRef FASTA.
 
 UniRef (UniRef100/90/50) is pre-clustered UniProt and is a convenient ready-made
-"reduced" database for the fast pass of `propol screen`. Unlike UniProtKB it does
+"reduced" database for the fast pass of `alienist screen`. Unlike UniProtKB it does
 not ship a `.dat` file, so the SwissProt metadata builder cannot ingest it. This
 helper reads a UniRef FASTA and writes the generic TSV metadata that `parse`
 accepts (`--metadata_format tsv`):
@@ -19,7 +19,7 @@ is NOT in UniRef, so it is resolved from an NCBI taxonomy dump (nodes.dmp +
 names.dmp from taxdump.tar.gz) when one is supplied with --taxdump.
 
 Caveat: UniRef taxonomy is the *common (LCA) taxon* of the cluster, which may be
-coarser than a species. ProPol derives the genus/family labels from the tail of
+coarser than a species. Alienist derives the genus/family labels from the tail of
 the lineage, so for UniRef those labels reflect the cluster's common-taxon rank.
 UniRef90 keeps this specific; UniRef50 can be much coarser.
 """
@@ -34,16 +34,16 @@ import re
 from Bio import SeqIO
 
 try:
-    from propol import taxonomy as taxonomy_module
+    from alienist import taxonomy as taxonomy_module
 except ImportError:
     import taxonomy as taxonomy_module
 
 software_description = '''
-                        Convert a UniRef FASTA into ProPol TSV metadata, resolving
+                        Convert a UniRef FASTA into Alienist TSV metadata, resolving
                         lineage from an NCBI taxonomy dump (nodes.dmp + names.dmp).
                         '''
 
-log = logging.getLogger('propol.uniref_metadata')
+log = logging.getLogger('alienist.uniref_metadata')
 
 # UniRef header: "<id> <cluster name> n=<int> Tax=<organism> TaxID=<id> RepID=<id>"
 # Fields are matched independently so the parser is robust to header variations.
@@ -88,7 +88,7 @@ def parse_uniref_header(description):
 def load_taxonomy(taxdump_dir):
     """Load NCBI nodes.dmp + names.dmp into (parent: {taxid:parent}, names: {taxid:scientific_name}).
 
-    Thin wrapper over propol.taxonomy.Taxonomy.load (shared with parse) kept for
+    Thin wrapper over alienist.taxonomy.Taxonomy.load (shared with parse) kept for
     backward compatibility; returns just the parent/names maps this builder uses."""
     tax = taxonomy_module.Taxonomy.load(taxdump_dir)
     return tax.parent, tax.names

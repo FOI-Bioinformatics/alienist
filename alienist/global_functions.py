@@ -95,7 +95,7 @@ def init(inp_dict,key,value):
 ### Statistical constants and calibration
 # Single source of truth for the scoring thresholds and weights that were
 # previously scattered as inline magic numbers. Defaults below are the documented
-# fallbacks; `propol calibrate` may overwrite them via _calibration.json (loaded
+# fallbacks; `alienist calibrate` may overwrite them via _calibration.json (loaded
 # once at import). Each value carries a short rationale.
 import json as _json
 import math as _math
@@ -127,7 +127,7 @@ _STAT_DEFAULTS = {
 
 
 def _load_calibration():
-    """Overlay calibrated values from propol/_calibration.json onto the defaults.
+    """Overlay calibrated values from alienist/_calibration.json onto the defaults.
     Missing file or bad keys fall back silently to the documented defaults."""
     values = dict(_STAT_DEFAULTS)
     path = _os.path.join(_os.path.dirname(__file__), '_calibration.json')

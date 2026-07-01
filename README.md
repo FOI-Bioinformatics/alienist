@@ -1,15 +1,15 @@
-# ProPol
+# Alienist
 
-Initial push of ProPol: A software to determine organism(s) of an assembly and to detect foreign sequences. Draft script, to be updated.
+Initial push of Alienist: A software to determine organism(s) of an assembly and to detect foreign sequences. Draft script, to be updated.
 
 # Installation
 ## Initiate environment, clone repository, and install
 ```
-mamba create -n propol diamond biopython
+mamba create -n alienist diamond biopython
 
 # Clone the repo (or download the ZIP and unpack it manually)
-git clone https://github.com/FOI-Bioinformatics/propol
-pip install propol/
+git clone https://github.com/FOI-Bioinformatics/alienist
+pip install alienist/
 ```
 
 # Example data
@@ -30,15 +30,15 @@ wget https://ftp.uniprot.org/pub/databases/uniprot/current_release/knowledgebase
 Build databases for sequence and metadata:
 ```
 # build diamond sequence database
-propol build --input uniprot_sprot.fasta.gz --output swissprot.dmnd
+alienist build --input uniprot_sprot.fasta.gz --output swissprot.dmnd
 
 # build metadata database (optional, if the software is used more than once then converting the .dat.gz file to .sql results in faster runtime)
-propol metadata --input uniprot_sprot.dat.gz --output swissprot.sql
+alienist metadata --input uniprot_sprot.dat.gz --output swissprot.sql
 ```
 
 Align query to sequence database:
 ```
-propol align --database swissprot.dmnd --query query.fasta --output query_out.blast
+alienist align --database swissprot.dmnd --query query.fasta --output query_out.blast
 ```
 
 By default `align` runs an exhaustive search (`--max_target_seqs 0`), which is
@@ -47,14 +47,14 @@ sequence (per contig, not per gene). For a faster whole-genome run use `--tile`,
 which splits each contig into overlapping windows so the cap applies per region,
 then remaps hits back to genome coordinates:
 ```
-propol align --database swissprot.dmnd --query genome.fasta --output genome.blast --tile 50000
+alienist align --database swissprot.dmnd --query genome.fasta --output genome.blast --tile 50000
 ```
 Note: with very small tile blocks DIAMOND can deadlock when using all CPU cores;
 if `align --tile` stalls, pass a lower `--threads` (e.g. `--threads 4`).
 
 Parse alignment output, determine organism(s) and detect foreign sequences using the metadata database:
 ```
-propol parse --database swissprot.sql --input query_out.blast --output propol_out --basename query
+alienist parse --database swissprot.sql --input query_out.blast --output alienist_out --basename query
 ```
 
 Optional analyses:
@@ -82,8 +82,8 @@ Description of output files:
 
 
 ## Example dataset conclusion:
-* The AMPC "AMPC_ECOLI" antibiotic resistance gene, size ~1 kbp inserted into gene "SECA_FRATN" at contig and posistion `NZ_JACVMB010000018.1 @ 16128` is found in file `propol_out/query.ins.tsv` (shown in image below)
+* The AMPC "AMPC_ECOLI" antibiotic resistance gene, size ~1 kbp inserted into gene "SECA_FRATN" at contig and posistion `NZ_JACVMB010000018.1 @ 16128` is found in file `alienist_out/query.ins.tsv` (shown in image below)
   ![image](example_data/query.ins.png)
 
-* The two B. Thuringiensis genes, CryA and CryB, size ~7.2 kbp, at contig and position `NZ_JACVMB010000019.1 @ 46369-53631` is found in files `propol_out/query.query.tsv` (shown in image below) and `propol_out/query.query_conflicts.tsv`
+* The two B. Thuringiensis genes, CryA and CryB, size ~7.2 kbp, at contig and position `NZ_JACVMB010000019.1 @ 46369-53631` is found in files `alienist_out/query.query.tsv` (shown in image below) and `alienist_out/query.query_conflicts.tsv`
   ![image](example_data/query.query.png)

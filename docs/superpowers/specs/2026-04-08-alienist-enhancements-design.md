@@ -1,17 +1,17 @@
-# ProPol Enhancements: Generic Metadata, Tunable Alignment, GC Content Analysis
+# Alienist Enhancements: Generic Metadata, Tunable Alignment, GC Content Analysis
 
 **Date:** 2026-04-08
 **Status:** Approved
 
 ## Context
 
-ProPol's foreign sequence detection is currently coupled to SwissProt as the only metadata source, uses an exhaustive alignment strategy that scales poorly with larger databases, and provides no compositional evidence (GC content) for foreign origin. These three enhancements address the most impactful limitations identified in the audit.
+Alienist's foreign sequence detection is currently coupled to SwissProt as the only metadata source, uses an exhaustive alignment strategy that scales poorly with larger databases, and provides no compositional evidence (GC content) for foreign origin. These three enhancements address the most impactful limitations identified in the audit.
 
 ## Feature 1: Generic TSV Metadata Loader
 
 ### Problem
 
-The metadata pipeline only supports UniProt `.dat` format (via BioPython's `SwissProt.parse()`) or a SQLite database built from it. Users who want to search against NCBI RefSeq, custom protein collections, or larger UniProt subsets cannot use ProPol without reformatting their data into UniProt `.dat` format.
+The metadata pipeline only supports UniProt `.dat` format (via BioPython's `SwissProt.parse()`) or a SQLite database built from it. Users who want to search against NCBI RefSeq, custom protein collections, or larger UniProt subsets cannot use Alienist without reformatting their data into UniProt `.dat` format.
 
 ### Design
 
@@ -44,7 +44,7 @@ AMPC_ECOLI	562	Escherichia coli	Bacteria;Proteobacteria;Gammaproteobacteria;Ente
 - All downstream logic (organism assignment, insertion detection, conflict detection) works identically since it only depends on the 5 required metadata fields
 
 ### Files modified
-- `propol/parse.py`: Add `--metadata_format` argparse argument, add TSV loading branch
+- `alienist/parse.py`: Add `--metadata_format` argparse argument, add TSV loading branch
 
 ## Feature 2: Tunable max-target-seqs
 
@@ -64,7 +64,7 @@ The default of 25 is justified because:
 - The contig-indexed insertion search (already implemented) efficiently finds insertion matches among same-contig hits
 
 ### Files modified
-- `propol/align.py`: Change `--max-target-seqs` from hardcoded 999999999 to parameterized value
+- `alienist/align.py`: Change `--max-target-seqs` from hardcoded 999999999 to parameterized value
 
 ## Feature 3: GC Content Analysis
 
@@ -102,11 +102,11 @@ def gc_content(sequence):
 ```
 
 ### Files modified
-- `propol/parse.py`: Add `--query` argument, load FASTA, compute GC at insertion detection, add columns to output
-- `propol/global_functions.py`: Add `gc_content()` function
+- `alienist/parse.py`: Add `--query` argument, load FASTA, compute GC at insertion detection, add columns to output
+- `alienist/global_functions.py`: Add `gc_content()` function
 
 ## Verification
 
-1. **TSV metadata:** Create a TSV from the existing SwissProt data for the example dataset. Run ProPol with `--metadata_format tsv` against `example_data/query.fasta`. Output should match the baseline from UniProt `.dat` format.
+1. **TSV metadata:** Create a TSV from the existing SwissProt data for the example dataset. Run Alienist with `--metadata_format tsv` against `example_data/query.fasta`. Output should match the baseline from UniProt `.dat` format.
 2. **max-target-seqs:** Run with default (25) and with `--max_target_seqs 0` (exhaustive). Both should detect the AMPC and Cry insertions. Default should produce smaller DIAMOND output.
 3. **GC content:** Run with `--query example_data/query.fasta`. Check `.ins.tsv` for `insertion_gc`, `host_gc`, `gc_deviation` columns. The AMPC insertion (E. coli gene in Francisella) should show a positive GC deviation since E. coli (~50% GC) is GC-richer than Francisella (~32% GC).

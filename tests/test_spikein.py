@@ -95,7 +95,7 @@ def test_A3_recombination_is_an_organism_conflict(tmp_path):
 
 def test_C3_noncoding_intergenic_insert_is_blind_spot(tmp_path):
     """A non-coding insert in an intergenic region (no host protein spans it):
-    ProPol is protein-coding only, so it must report nothing there."""
+    Alienist is protein-coding only, so it must report nothing there."""
     case = SpikeCase()
     g1 = make_protein(7101, 200)
     g2 = make_protein(7102, 200)

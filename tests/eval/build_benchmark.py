@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Assemble the ProPol evaluation benchmark from the (un-committed) test data.
+"""Assemble the Alienist evaluation benchmark from the (un-committed) test data.
 
-Collects ProPol parse outputs that already exist in the test-data `demo_runs/`
-directory and pairs each with a `truth.json` in the schema `propol.evaluate`
+Collects Alienist parse outputs that already exist in the test-data `demo_runs/`
+directory and pairs each with a `truth.json` in the schema `alienist.evaluate`
 consumes (it normalises the GFP `insert_at` form and the genomic-island form on
 the fly). The result is a `benchmark/` tree of per-case directories that
-`propol evaluate --benchmark_dir <benchmark>` scores.
+`alienist evaluate --benchmark_dir <benchmark>` scores.
 
 This script does NOT run DIAMOND -- it reuses the cached parse outputs. Cases that
 need a fresh alignment (the full spike-in suite) are documented in the performance
@@ -14,8 +14,8 @@ and deterministic.
 
 Usage:
     python tests/eval/build_benchmark.py \
-        --testdata ~/Desktop/propol_testdata \
-        --out ~/Desktop/propol_testdata/benchmark
+        --testdata ~/Desktop/alienist_testdata \
+        --out ~/Desktop/alienist_testdata/benchmark
 """
 
 import argparse
@@ -59,7 +59,7 @@ def build(testdata, out):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('--testdata', default=os.path.expanduser('~/Desktop/propol_testdata'))
+    ap.add_argument('--testdata', default=os.path.expanduser('~/Desktop/alienist_testdata'))
     ap.add_argument('--out', default=None)
     args = ap.parse_args(argv)
     out = args.out or os.path.join(args.testdata, 'benchmark')

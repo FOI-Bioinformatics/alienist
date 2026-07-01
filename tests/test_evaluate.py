@@ -1,11 +1,11 @@
-"""Unit tests for the performance-evaluation harness (propol/evaluate.py).
+"""Unit tests for the performance-evaluation harness (alienist/evaluate.py).
 
 Pure functions only: no DIAMOND, no network.
 """
 
 import json
 
-from propol import evaluate as ev
+from alienist import evaluate as ev
 
 
 # ---- truth normalisation ---------------------------------------------------

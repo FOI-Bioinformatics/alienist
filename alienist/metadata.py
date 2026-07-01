@@ -11,7 +11,7 @@ software_description = '''
                         Compiles a metadata database (*.sql) from UniProt data file (*.dat.gz, see https://www.uniprot.org/help/downloads) to increase performance
                         '''
 
-log = logging.getLogger('propol.metadata')
+log = logging.getLogger('alienist.metadata')
 
 
 def main(argv=None):
@@ -33,7 +33,7 @@ def main(argv=None):
     ##/
 
     ### Execute uniprot_to_sqlite as a module (works for both installed package and source checkout)
-    cmd_uniprot_to_sqlite = [sys.executable, '-m', 'propol.uniprot_to_sqlite',
+    cmd_uniprot_to_sqlite = [sys.executable, '-m', 'alienist.uniprot_to_sqlite',
                              '--input',uniprot_data_file_path,
                              '--output',metadata_output_path,
                              '--keys_to_parse','entry_name,taxonomy_id,organism,organism_classification,sequence_length,description'] # keys to extract from uniprot db into the SQLite database (description carries the protein name, used for mobility-element corroboration)

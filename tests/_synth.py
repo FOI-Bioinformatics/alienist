@@ -1,4 +1,4 @@
-"""Shared synthetic-sequence builder for ProPol tests.
+"""Shared synthetic-sequence builder for Alienist tests.
 
 Deterministic (LCG-seeded, no `random`) helpers to construct tiny genomes,
 protein databases, metadata, and ground truth for spike-in test cases. Used by
@@ -127,7 +127,7 @@ class Organism:
 
 class SpikeCase:
     """Collects proteins (for the DB + metadata) and contigs (the genome), plus a
-    machine-readable ground-truth dict, and runs the ProPol pipeline on them."""
+    machine-readable ground-truth dict, and runs the Alienist pipeline on them."""
 
     def __init__(self):
         self._proteins = {}        # id -> (seq, Organism)
@@ -175,13 +175,13 @@ class SpikeCase:
         subprocess.run(['diamond', 'makedb', '--in', paths['faa'], '--db', db],
                        check=True, capture_output=True)
         aln = os.path.join(d, 'aln.blast')
-        r = subprocess.run([sys.executable, '-m', 'propol.align',
+        r = subprocess.run([sys.executable, '-m', 'alienist.align',
                             '-q', paths['genome'], '-d', db, '-o', aln,
                             '--sensitivity', sensitivity],
                            cwd=REPO_ROOT, capture_output=True, text=True)
         assert r.returncode == 0, f'align failed:\n{r.stderr}'
         out = os.path.join(d, 'out')
-        r = subprocess.run([sys.executable, '-m', 'propol.parse',
+        r = subprocess.run([sys.executable, '-m', 'alienist.parse',
                             '-i', aln, '-s', paths['meta'], '-o', out,
                             '-b', basename, '--metadata_format', 'tsv',
                             '--query', paths['genome']],
@@ -297,7 +297,7 @@ class InsertionCase:
                     seq[s - 1:e] = list(block)
                 f.write(f'>{contig}\n{"".join(seq)}\n')
         out = os.path.join(d, 'out')
-        cmd = [sys.executable, '-m', 'propol.parse', '-i', blast, '-s', meta,
+        cmd = [sys.executable, '-m', 'alienist.parse', '-i', blast, '-s', meta,
                '-o', out, '-b', basename, '--metadata_format', 'tsv', '--query', genome]
         if extra_args:
             cmd += list(extra_args)

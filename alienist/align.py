@@ -10,7 +10,7 @@ import gzip
 import tempfile
 
 try:
-    from propol import global_functions
+    from alienist import global_functions
 except ImportError:
     import global_functions
 
@@ -20,7 +20,7 @@ software_description = '''
                         Wraps Diamond blastx
                         '''
 
-log = logging.getLogger('propol.align')
+log = logging.getLogger('alienist.align')
 
 
 def _open_maybe_gzip(path):

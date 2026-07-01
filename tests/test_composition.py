@@ -6,7 +6,7 @@ anomalous decision is FDR-based (Benjamini-Hochberg q-values over the pooled
 windows). No DIAMOND, no network; fully deterministic.
 """
 
-from propol import global_functions as gf
+from alienist import global_functions as gf
 
 
 # 22 kb background (GC 0.4) + 6 kb island (GC 0.8) + 22 kb background = 50 kb

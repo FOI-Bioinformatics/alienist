@@ -1,11 +1,11 @@
-"""Unit tests for the pure helper functions in propol.global_functions.
+"""Unit tests for the pure helper functions in alienist.global_functions.
 
 These cover the algorithmic core that the analysis pipeline relies on:
 overlap-range computation, range overlap arithmetic, GC content, and the
 insertion/deletion gap caller.
 """
 
-from propol import global_functions as gf
+from alienist import global_functions as gf
 
 
 # ---- gc_content -----------------------------------------------------------

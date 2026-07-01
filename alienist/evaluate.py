@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Quantitative performance evaluation of ProPol against a labelled benchmark.
+"""Quantitative performance evaluation of Alienist against a labelled benchmark.
 
 `calibrate.py` tunes the insertion-confidence threshold but answers only one
 question (precision/recall of *reported* foreign insertions over the score grid).
@@ -42,7 +42,7 @@ def normalise_truth(data, contig=None):
       - the GFP form {"insertion": {"insert_at"|"expected_coords_approx", ...}};
       - the genomic-island form {"gis": [{"region"|"genome": [s, e], "id"}], ...}.
     `contig` overrides/sets the contig name every locus is keyed to (the test-data
-    JSONs name a source accession that differs from ProPol's query contig name).
+    JSONs name a source accession that differs from Alienist's query contig name).
     """
     if isinstance(data, dict) and any(k in data for k in ('insertions', 'foreign', 'loci')):
         if contig:
@@ -79,7 +79,7 @@ def detection_metrics(ins_rows, truth, min_overlap=1):
     foreign truth locus with no overlapping reported insertion is a false negative.
     Also returns mean boundary overlap fraction (Jaccard) over matched pairs.
     """
-    # only rows ProPol actually calls foreign are positive detections; rows it
+    # only rows Alienist actually calls foreign are positive detections; rows it
     # reports but labels native are not foreign-positives (so they are not FPs).
     reported = []
     for row in ins_rows:
@@ -238,7 +238,7 @@ def read_truth_normalised(raw, contig):
 
 
 def render_markdown(results):
-    lines = ['# ProPol performance evaluation', '']
+    lines = ['# Alienist performance evaluation', '']
     for r in results:
         d = r['detection']
         lines.append(f"## {r['case']}")
@@ -333,7 +333,7 @@ def discover_cases(benchmark_dir, truth_name='truth.json'):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description='Evaluate ProPol detection/assignment/composition performance against a labelled benchmark.')
+    ap = argparse.ArgumentParser(description='Evaluate Alienist detection/assignment/composition performance against a labelled benchmark.')
     ap.add_argument('--benchmark_dir', required=True, help='Directory of benchmark cases (each a sub-dir with a *.ins.tsv and a truth.json)')
     ap.add_argument('--truth_name', default='truth.json', help='Ground-truth filename within each case directory (default: truth.json)')
     ap.add_argument('--output', default=None, help='Markdown report path (default: <benchmark_dir>/evaluation_report.md)')
