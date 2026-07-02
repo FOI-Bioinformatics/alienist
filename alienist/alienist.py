@@ -8,7 +8,7 @@ import time
 import logging
 
 
-submodules_available = ('build', 'metadata', 'uniref_metadata', 'cluster', 'align', 'parse', 'screen', 'report', 'calibrate', 'evaluate', 'classify',)
+submodules_available = ('download', 'build', 'metadata', 'uniref_metadata', 'cluster', 'align', 'parse', 'screen', 'report', 'calibrate', 'evaluate', 'classify',)
 software_description = '''
                         Alienist:
                             Alienist locates foreign insertions in a genome assembly and identifies their organism of origin.

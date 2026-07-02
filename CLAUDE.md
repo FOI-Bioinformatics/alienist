@@ -21,6 +21,11 @@ pip install .
 The `alienist` command dispatches to submodules via subprocess:
 
 ```bash
+alienist download        # Fetch (and optionally --build) reference databases
+                       # (swissprot/trembl/uniref90/uniref50/taxdump/gtdb/ncbi-viruses).
+                       # Resumable (curl/wget when present, else a stdlib HTTP Range
+                       # fallback); download-only by default, --build produces the
+                       # ready-to-use .dmnd/.sql/TSV/extracted taxdump
 alienist build           # Build DIAMOND database from UniProt FASTA
 alienist metadata        # Build SQLite metadata database from UniProt .dat
 alienist uniref_metadata # Build TSV metadata from a UniRef FASTA (resolves lineage
