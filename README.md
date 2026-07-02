@@ -1,89 +1,154 @@
 # Alienist
 
-Initial push of Alienist: A software to determine organism(s) of an assembly and to detect foreign sequences. Draft script, to be updated.
+Alienist determines the organism(s) present in a DNA/protein assembly and detects
+foreign insertions. It aligns query sequences against UniProt protein databases
+with DIAMOND, assigns organisms per contig, and identifies inserted or contaminating
+sequences together with an estimate of how likely each insertion is foreign.
 
-# Installation
-## Initiate environment, clone repository, and install
+## Installation
+
+DIAMOND is an external dependency and is installed through conda/mamba; the Python
+package is installed with pip.
+
 ```
 mamba create -n alienist diamond biopython
-
-# Clone the repo (or download the ZIP and unpack it manually)
 git clone https://github.com/FOI-Bioinformatics/alienist
 pip install alienist/
 ```
 
-# Example data
-Find the example dataset in `example_data/` named `query.fasta`. It is a Francisella genome (Novicida subspecies, strain FSC595) with two insertions:
-1. An AMPC antibiotic resistance gene ("AMPC_ECOLI"; Escherichia coli K12 Beta-lactamase), size ~1 kbp inserted into a gene ("SECA_FRATN"; Francisella subsp. Novicida Protein translocase subunit SecA) at contig and posistion `NZ_JACVMB010000018.1 @ 16128`
-2. Two B. Thuringiensis genes, CryA and CryB, size ~7.2 kbp, "recombined" (INDEL) at contig and position `NZ_JACVMB010000019.1 @ 46369-53631`
+Optional features have extra dependencies:
 
-# Usage
-Download Swiss-Prot version of uniprot sequence and metadata files (fasta and text files at https://www.uniprot.org/help/downloads):
 ```
-# download sequence file
-wget https://ftp.uniprot.org/pub/databases/uniprot/current_release/knowledgebase/complete/uniprot_sprot.fasta.gz
-
-# download metadata file
-wget https://ftp.uniprot.org/pub/databases/uniprot/current_release/knowledgebase/complete/uniprot_sprot.dat.gz
+pip install "alienist[report]"    # HTML/Plotly report
+pip install "alienist[classify]"  # nucleotide k-mer layer (sourmash)
 ```
 
-Build databases for sequence and metadata:
-```
-# build diamond sequence database
-alienist build --input uniprot_sprot.fasta.gz --output swissprot.dmnd
+## Download databases
 
-# build metadata database (optional, if the software is used more than once then converting the .dat.gz file to .sql results in faster runtime)
-alienist metadata --input uniprot_sprot.dat.gz --output swissprot.sql
-```
+`alienist download` fetches the reference databases the pipeline uses. Downloads
+are resumable, so an interrupted transfer of a large file continues rather than
+restarting.
 
-Align query to sequence database:
 ```
-alienist align --database swissprot.dmnd --query query.fasta --output query_out.blast
-```
+# list the available datasets
+alienist download --list
 
-By default `align` runs an exhaustive search (`--max_target_seqs 0`), which is
-correct but slow for whole genomes because DIAMOND applies the hit cap per query
-sequence (per contig, not per gene). For a faster whole-genome run use `--tile`,
-which splits each contig into overlapping windows so the cap applies per region,
-then remaps hits back to genome coordinates:
-```
-alienist align --database swissprot.dmnd --query genome.fasta --output genome.blast --tile 50000
-```
-Note: with very small tile blocks DIAMOND can deadlock when using all CPU cores;
-if `align --tile` stalls, pass a lower `--threads` (e.g. `--threads 4`).
-
-Parse alignment output, determine organism(s) and detect foreign sequences using the metadata database:
-```
-alienist parse --database swissprot.sql --input query_out.blast --output alienist_out --basename query
+# fetch Swiss-Prot and build the ready-to-use databases (.dmnd + .sql)
+alienist download swissprot -o ~/alienist_db --build
 ```
 
-Optional analyses:
-* `--taxdump <dir>` (an NCBI taxdump directory with `nodes.dmp`/`names.dmp`)
+By default only the raw files are downloaded and the next command is printed. With
+`--build` the ready-to-use database is also produced:
+
+| Dataset | Contents | `--build` result |
+| ------- | -------- | ---------------- |
+| `swissprot` | UniProtKB/Swiss-Prot (reviewed) | DIAMOND `.dmnd` + SQLite `.sql` |
+| `trembl` | UniProtKB/TrEMBL (unreviewed, very large) | DIAMOND `.dmnd` + SQLite `.sql` |
+| `uniref90` / `uniref50` | UniRef clustered sequences | TSV metadata (taxdump auto-fetched) |
+| `taxdump` | NCBI taxonomy dump | extracted `nodes.dmp` / `names.dmp` |
+| `gtdb` | GTDB R226 sourmash database | already usable by `classify` |
+| `ncbi-viruses` | NCBI viruses sourmash database | already usable by `classify` |
+
+The databases can also be built by hand; see [docs/usage.md](docs/usage.md).
+
+## Quick start
+
+Given a Swiss-Prot database (from `alienist download swissprot --build`) and a query
+assembly:
+
+```
+# align the assembly against the protein database
+alienist align --database swissprot.dmnd --query query.fasta --output query.blast
+
+# assign organisms and detect foreign sequences
+alienist parse --database swissprot.sql --input query.blast --output alienist_out \
+    --basename query --query query.fasta
+
+# render an HTML report (requires the "report" extra)
+alienist report --input alienist_out --basename query
+```
+
+For large databases such as TrEMBL, the two-pass `screen` workflow is faster:
+
+```
+alienist screen --query query.fasta --database trembl.dmnd --metadata trembl.sql \
+    --fast_database uniref90.dmnd --output alienist_out --basename query
+```
+
+## Command reference
+
+| Command | Purpose |
+| ------- | ------- |
+| `download` | Fetch (and optionally build) reference databases |
+| `build` | Build a DIAMOND database from a UniProt FASTA |
+| `metadata` | Build SQLite metadata from a UniProt `.dat` file |
+| `uniref_metadata` | Build TSV metadata from a UniRef FASTA (lineage from a taxdump) |
+| `cluster` | Build a reduced representative DIAMOND database for the fast pass of `screen` |
+| `align` | Run DIAMOND blastx alignment |
+| `parse` | Assign organisms and detect foreign sequences |
+| `screen` | Two-pass workflow: fast whole-assembly pass, then a sensitive re-alignment of insertion regions |
+| `report` | Render a self-contained HTML report from a `parse` output directory |
+| `classify` | Name foreign DNA with no protein hit, using a sourmash nucleotide database |
+| `calibrate` | Tune the insertion-confidence thresholds against a labelled benchmark |
+| `evaluate` | Quantify performance against a labelled benchmark |
+
+Run any command with `--help` for its options. The full workflow and the optional
+layers are described in [docs/usage.md](docs/usage.md).
+
+## Outputs
+
+Per run, written to `<output>/<basename>.*`:
+
+| File | Contents |
+| ---- | -------- |
+| `<basename>.query.tsv` | Per-contig organism assignments (incl. `lca`, `resolved_rank`, `assignment_confidence`) |
+| `<basename>.ins.tsv` | Identified foreign insertions with a graded `foreign_call` and a `confidence`/`call` |
+| `<basename>.query_conflicts.tsv` | Contigs assigned to more than one family/genus |
+| `<basename>.calls.tsv` | INS/DEL calls (short/large) sorted by coordinate |
+| `<basename>.calls_overview.tsv` | Call counts |
+| `<basename>.summary.txt` | Human-readable run summary |
+| `<basename>.run_info.json` | Provenance manifest (version, command, inputs, parameters, counts) |
+| `<basename>.composition.tsv` | Sliding-window compositional anomaly scan (only with `--composition_scan`) |
+| `<basename>.region_taxonomy.tsv` | Per-region nucleotide classification (only with `alienist classify`) |
+| `<basename>.report.html` | Interactive report (only with `alienist report`) |
+
+## Optional analyses
+
+- `--taxdump <dir>` (an NCBI taxdump directory with `nodes.dmp`/`names.dmp`)
   resolves family/genus by true taxonomic rank and grades each foreign call by how
   far the donor and host diverge (`divergence_rank`, `foreign_call` =
   foreign/suspect/native). Without it, family/genus fall back to the positional
   last-two lineage entries.
-* `--composition_scan` (requires `--query`) writes a sliding-window
+- `--composition_scan` (requires `--query`) writes a sliding-window
   GC/tetranucleotide anomaly scan (`<basename>.composition.tsv`) that flags
   compositionally atypical regions independent of protein hits, complementing the
   protein-family foreign detection.
 
-# Output
-Description of output files:
+## Example data
 
-| header | header |
-| ------ | ------ |
-| \<basename\>.calls_overview.tsv | Overview of calls |
-| \<basename\>.calls.tsv | Short SNP/INS/DEL, to be implemented |
-| \<basename\>.ins.tsv | Insertions with identified sequence (incl. `divergence_rank` and a graded `foreign_call`) |
-| \<basename\>.query.tsv | Per-contig organism assignments (incl. `resolved_rank` and `assignment_confidence`) |
-| \<basename\>.query_conflicts.tsv | Identified organism conflicts (hits to multiple organisms) |
-| \<basename\>.composition.tsv | Compositional anomaly scan (only with `--composition_scan`) |
+The example dataset in `example_data/query.fasta` is a *Francisella* genome
+(Novicida subspecies, strain FSC595) with two insertions:
 
+1. An AMPC antibiotic-resistance gene (`AMPC_ECOLI`; *Escherichia coli* K12
+   beta-lactamase), ~1 kbp, inserted into `SECA_FRATN` (*Francisella* protein
+   translocase subunit SecA) at `NZ_JACVMB010000018.1 @ 16128`.
+2. Two *Bacillus thuringiensis* genes, CryA and CryB, ~7.2 kbp, recombined at
+   `NZ_JACVMB010000019.1 @ 46369-53631`.
 
-## Example dataset conclusion:
-* The AMPC "AMPC_ECOLI" antibiotic resistance gene, size ~1 kbp inserted into gene "SECA_FRATN" at contig and posistion `NZ_JACVMB010000018.1 @ 16128` is found in file `alienist_out/query.ins.tsv` (shown in image below)
+After a run against Swiss-Prot:
+
+- The AMPC insertion appears in `alienist_out/query.ins.tsv`
   ![image](example_data/query.ins.png)
-
-* The two B. Thuringiensis genes, CryA and CryB, size ~7.2 kbp, at contig and position `NZ_JACVMB010000019.1 @ 46369-53631` is found in files `alienist_out/query.query.tsv` (shown in image below) and `alienist_out/query.query_conflicts.tsv`
+- The Cry recombination appears in `alienist_out/query.query.tsv` and
+  `alienist_out/query.query_conflicts.tsv`
   ![image](example_data/query.query.png)
+
+## Testing
+
+```
+python -m pytest
+```
+
+The suite runs without DIAMOND for the unit, CLI, and parse-fixture tests; the
+DIAMOND-gated integration tests run when the `diamond` binary is on PATH. See
+`tests/` for the details.

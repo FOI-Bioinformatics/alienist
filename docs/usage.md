@@ -1,0 +1,185 @@
+# Alienist usage guide
+
+This guide covers the full workflow and the optional layers. For a quick start see
+the [README](../README.md).
+
+## 1. Obtaining databases
+
+### With `alienist download`
+
+`alienist download <dataset>` fetches a dataset from its canonical mirror and, with
+`--build`, produces the ready-to-use database. Downloads resume after an
+interruption: when `curl` or `wget` is on PATH they are used, otherwise a
+pure-Python HTTP Range fallback continues from the partial file. Files are written
+to a `.part` sidecar and renamed only once complete.
+
+```
+alienist download --list
+alienist download swissprot -o ~/alienist_db --build
+alienist download taxdump  -o ~/alienist_db --build
+alienist download gtdb     -o ~/alienist_db          # sourmash DB, no build needed
+```
+
+`--build` behaviour per dataset:
+
+- `swissprot` / `trembl`: build the DIAMOND database (`<name>.dmnd`) and, from the
+  `.dat` file, the SQLite metadata (`<name>.sql`).
+- `uniref90` / `uniref50`: build the TSV metadata. UniRef lineage is resolved from
+  an NCBI taxdump; supply one with `--taxdump <dir>` or let it be fetched
+  automatically.
+- `taxdump`: extract `nodes.dmp` and `names.dmp` into `<output>/taxdump`.
+- `gtdb` / `ncbi-viruses`: these are already sourmash databases; nothing is built.
+
+### By hand
+
+```
+# Swiss-Prot sequences and metadata
+wget https://ftp.uniprot.org/pub/databases/uniprot/current_release/knowledgebase/complete/uniprot_sprot.fasta.gz
+wget https://ftp.uniprot.org/pub/databases/uniprot/current_release/knowledgebase/complete/uniprot_sprot.dat.gz
+
+alienist build    --input uniprot_sprot.fasta.gz --output swissprot.dmnd
+alienist metadata --input uniprot_sprot.dat.gz   --output swissprot.sql
+```
+
+The metadata database is optional. Building the `.sql` once is worthwhile when the
+tool is used more than once, since parsing the `.dat.gz` on every run is slower.
+
+## 2. Alignment
+
+```
+alienist align --database swissprot.dmnd --query query.fasta --output query.blast
+```
+
+By default `align` runs an exhaustive search (`--max_target_seqs 0`). This is
+correct but slow for whole genomes, because DIAMOND applies the hit cap per query
+sequence (per contig, not per gene). For a faster whole-genome run use `--tile`,
+which splits each contig into overlapping windows so the cap applies per region,
+then remaps hits back to genome coordinates:
+
+```
+alienist align --database swissprot.dmnd --query genome.fasta --output genome.blast --tile 50000
+```
+
+With very small tile blocks DIAMOND can deadlock when using all CPU cores; if
+`align --tile` stalls, pass a lower `--threads` (for example `--threads 4`).
+
+## 3. Parsing
+
+```
+alienist parse --database swissprot.sql --input query.blast --output alienist_out \
+    --basename query --query query.fasta
+```
+
+`parse` assigns an organism to each contig, detects insertions and deletions from
+the alignment gaps, identifies inserted sequences that map to a protein, and scores
+each identified insertion. Supplying `--query` enables the compositional signals
+(GC deviation and tetranucleotide-usage deviation) used in the confidence score.
+
+Metadata format is detected from the file extension; use `--metadata_format` to
+override. For custom (non-UniProt) databases whose sequence headers contain `|`
+characters, add `--do_not_split_id`.
+
+### Rank-aware foreign calls
+
+```
+alienist parse ... --taxdump ~/alienist_db/taxdump --foreign_rank_threshold family
+```
+
+With a taxdump, family and genus are resolved by their true taxonomic rank, and
+each foreign insertion is graded by how far the donor and host diverge
+(`divergence_rank`). An insertion is called `foreign` at or above
+`--foreign_rank_threshold`; a within-threshold but compositionally atypical or
+mobility-associated insertion is called `suspect`; otherwise `native`.
+
+### Compositional anomaly scan
+
+```
+alienist parse ... --query query.fasta --composition_scan
+```
+
+The scan slides a window along each contig and flags regions whose GC or
+tetranucleotide composition deviates from the contig background, independent of any
+protein hit. Windows are robustly z-scored (median/MAD, leave-one-out) and flagged
+by a genome-wide Benjamini-Hochberg q-value (`--composition_fdr`, default 0.05).
+Because the windows overlap, the false-discovery rate is approximate. Contigs too
+short to estimate a background are reported as `untestable` rather than dropped.
+SigHunt/Alien_hunter-inspired options (`--composition_background local`,
+`--composition_informative`, `--composition_score dias`) are available.
+
+## 4. Two-pass screening for large databases
+
+Aligning a whole assembly at high sensitivity against a large database (such as
+full TrEMBL) is slow. `screen` runs a fast pass over the whole assembly, then a
+sensitive re-alignment restricted to the regions that look like unidentified
+insertions.
+
+```
+alienist screen --query query.fasta \
+    --database trembl.dmnd --metadata trembl.sql \
+    --fast_database uniref90.dmnd \
+    --output alienist_out --basename query
+```
+
+The fast pass uses a reduced database when `--fast_database` is supplied. A reduced
+database can be a UniRef database (`alienist download uniref90 --build`) or one
+built from TrEMBL by clustering:
+
+```
+alienist cluster --input uniprot_trembl.fasta.gz --output trembl_rep.dmnd --approx_id 50
+```
+
+`screen` reuses `align` and `parse` internally, so all of their options apply to
+the final analysis.
+
+## 5. Nucleotide layer for foreign DNA with no protein hit
+
+The protein path cannot name insertions that are not a recognisable protein
+(non-coding islands, IS elements, prophage). `classify` names those flagged regions
+with sourmash (k-mer MinHash) against a nucleotide reference database.
+
+```
+alienist classify --input alienist_out --basename query --query query.fasta \
+    --sourmash_db ~/alienist_db/gtdb-reps-rs226-k31.dna.zip \
+                  ~/alienist_db/ncbi-viruses-2025.01.dna.k=31.sig.zip \
+    --scaled 50
+```
+
+`classify` reads the regions of interest emitted by `parse` (unidentified large
+insertions from `--emit_ins_regions`, and anomalous windows from
+`--composition_scan`), merges adjacent ones, and reports the best-matching organism
+per region in `<basename>.region_taxonomy.tsv`. Searching a bacterial and a viral
+database together is recommended, since genomic islands are frequently prophage.
+Keep the query `--scaled` at or below the smallest database's scaled value (use
+`--scaled 50` when the NCBI-viruses database is included). The `screen` workflow can
+run this step automatically with `--sourmash_db`.
+
+## 6. Reporting
+
+```
+alienist report --input alienist_out --basename query
+```
+
+`report` renders a self-contained HTML file (`<basename>.report.html`) with the
+organism composition, a foreign-insertion confidence view, an insertion location
+map, the compositional anomaly track, and tables of insertions and conflicts.
+Plotly.js is embedded by default; `--cdn` loads it from a CDN for a smaller file
+that needs network access to view. Requires the `report` extra.
+
+## 7. Calibration and evaluation
+
+The insertion-confidence score is a heuristic evidence index, not a probability.
+The high/medium cut-offs that turn it into a call can be tuned against a labelled
+benchmark.
+
+```
+alienist calibrate --benchmark_dir benchmark --write_calibration
+alienist evaluate  --benchmark_dir benchmark
+```
+
+`calibrate` reports precision/recall with an ROC/PR sweep and, with
+`--write_calibration`, writes the chosen thresholds to `alienist/_calibration.json`,
+which `parse` loads at import. `evaluate` reports the metrics `calibrate` does not:
+false-negative-aware detection precision/recall/F1, organism-assignment accuracy,
+and composition-scan recall against genomic-island truth. A benchmark case is a
+directory holding a `<basename>.ins.tsv` (and optionally `.query.tsv` /
+`.composition.tsv`) plus a `truth.json`.
