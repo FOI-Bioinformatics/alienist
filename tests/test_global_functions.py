@@ -39,6 +39,24 @@ def test_gc_content_case_insensitive():
     assert gf.gc_content('gcgc') == 1.0
 
 
+# ---- open_maybe_gzip ------------------------------------------------------
+
+def test_open_maybe_gzip_plain(tmp_path):
+    p = tmp_path / 'x.txt'
+    p.write_text('hello\nworld\n')
+    with gf.open_maybe_gzip(str(p)) as fo:
+        assert fo.read() == 'hello\nworld\n'
+
+
+def test_open_maybe_gzip_gzipped(tmp_path):
+    import gzip
+    p = tmp_path / 'x.txt.gz'
+    with gzip.open(str(p), 'wt') as fo:
+        fo.write('compressed\n')
+    with gf.open_maybe_gzip(str(p)) as fo:
+        assert fo.read() == 'compressed\n'
+
+
 # ---- getRangeOvlp ---------------------------------------------------------
 
 def test_getrangeovlp_overlapping_is_positive():

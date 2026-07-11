@@ -23,11 +23,15 @@ import os
 import sys
 import subprocess
 import logging
-import gzip
 import tempfile
 import shutil
 
 from Bio import SeqIO
+
+try:
+    from alienist import global_functions
+except ImportError:
+    import global_functions
 
 software_description = '''
                         Cluster a protein database into representative sequences and
@@ -35,12 +39,6 @@ software_description = '''
                         '''
 
 log = logging.getLogger('alienist.cluster')
-
-
-def _open_maybe_gzip(path):
-    if path.endswith('.gz'):
-        return gzip.open(path, 'rt')
-    return open(path, 'r')
 
 
 def _read_representatives(clusters_tsv):
@@ -57,7 +55,7 @@ def _read_representatives(clusters_tsv):
 def _extract_representative_fasta(source_fasta, representatives, out_fasta):
     """Write the representative records from the source FASTA. Returns count written."""
     written = 0
-    with _open_maybe_gzip(source_fasta) as fin, open(out_fasta, 'w') as fout:
+    with global_functions.open_maybe_gzip(source_fasta) as fin, open(out_fasta, 'w') as fout:
         for record in SeqIO.parse(fin, 'fasta'):
             if record.id in representatives:
                 fout.write(f'>{record.description}\n{str(record.seq)}\n')

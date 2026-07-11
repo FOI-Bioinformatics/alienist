@@ -6,7 +6,6 @@ import sys
 import subprocess
 import logging
 import time
-import gzip
 import tempfile
 
 try:
@@ -23,15 +22,11 @@ software_description = '''
 log = logging.getLogger('alienist.align')
 
 
-def _open_maybe_gzip(path):
-    return gzip.open(path, 'rt') if path.endswith('.gz') else open(path, 'r')
-
-
 def _read_fasta(path):
     seqs = {}
     name = None
     buf = []
-    with _open_maybe_gzip(path) as fo:
+    with global_functions.open_maybe_gzip(path) as fo:
         for line in fo:
             if line.startswith('>'):
                 if name is not None:

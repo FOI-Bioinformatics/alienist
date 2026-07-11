@@ -92,6 +92,13 @@ def init(inp_dict,key,value):
     if not key in inp_dict:     inp_dict[key] = value
 ###/
 
+### Open a text file, transparently decompressing gzip by extension
+def open_maybe_gzip(path):
+    """Open a file for text reading, using gzip when the path ends in .gz."""
+    import gzip
+    return gzip.open(path, 'rt') if path.endswith('.gz') else open(path, 'r')
+###/
+
 ### Statistical constants and calibration
 # Single source of truth for the scoring thresholds and weights that were
 # previously scattered as inline magic numbers. Defaults below are the documented

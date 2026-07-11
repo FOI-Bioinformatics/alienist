@@ -28,7 +28,6 @@ import argparse
 import os
 import sys
 import logging
-import gzip
 import re
 
 from Bio import SeqIO
@@ -37,6 +36,11 @@ try:
     from alienist import taxonomy as taxonomy_module
 except ImportError:
     import taxonomy as taxonomy_module
+
+try:
+    from alienist import global_functions
+except ImportError:
+    import global_functions
 
 software_description = '''
                         Convert a UniRef FASTA into Alienist TSV metadata, resolving
@@ -51,12 +55,6 @@ _TAX_RE = re.compile(r'Tax=(.*?)\s+TaxID=(\S*)')
 
 # high-level NCBI nodes that UniProt lineages omit
 _TRIM_NAMES = {'root', 'cellular organisms'}
-
-
-def _open_maybe_gzip(path):
-    if path.endswith('.gz'):
-        return gzip.open(path, 'rt')
-    return open(path, 'r')
 
 
 def parse_uniref_header(description):
@@ -136,7 +134,7 @@ def main(argv=None):
     num_missing_lineage = 0
     with open(args.output, 'w') as out:
         out.write('\t'.join(['id', 'taxonomy_id', 'organism', 'organism_classification', 'sequence_length', 'protein_name']) + '\n')
-        with _open_maybe_gzip(args.input) as fin:
+        with global_functions.open_maybe_gzip(args.input) as fin:
             for record in SeqIO.parse(fin, 'fasta'):
                 meta = parse_uniref_header(record.description)
                 if meta is None:

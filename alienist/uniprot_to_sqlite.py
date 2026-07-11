@@ -4,10 +4,14 @@ import os
 import sys
 import argparse
 import re
-import gzip
 import sqlite3
 import json
 from Bio import SwissProt
+
+try:
+    from alienist import global_functions
+except ImportError:
+    import global_functions
 
 
 software_description = '''
@@ -46,15 +50,6 @@ SQ	Sequence header	Once
 """
 
 
-### Function to open file, plain and compressed
-def open_uniprot_file(file_path):
-    fo = None
-    if file_path.endswith('.gz'):
-        fo= gzip.open(file_path,'rt')
-    else:
-        fo= open(file_path,'r')
-    return fo
-###/
 
 
 def main(argv=None):
@@ -109,7 +104,7 @@ def main(argv=None):
     print('Reading Uniprot DB-file to determine keys and value formats...')
 
     # open file handle
-    uniprotdb_fo_raw = open_uniprot_file(uniprot_db_file)
+    uniprotdb_fo_raw = global_functions.open_maybe_gzip(uniprot_db_file)
     #/
     ## parse keys and value formats in uniprot db (required to set up sqlite database table)
     uniprotdb_fo = SwissProt.parse(uniprotdb_fo_raw)
@@ -201,7 +196,7 @@ def main(argv=None):
 
     ## parse unitprot metadata file and add it to the sqlite database as rows
     # open file handle
-    uniprotdb_fo_raw = open_uniprot_file(uniprot_db_file)
+    uniprotdb_fo_raw = global_functions.open_maybe_gzip(uniprot_db_file)
     #/
 
     # function to make json dumps skip objects that cannot be dumped
@@ -209,7 +204,7 @@ def main(argv=None):
         try:
             json.dumps(obj)
             return obj
-        except:
+        except (TypeError, ValueError):
             return f'<Non-serializable: {type(obj).__name__}>'
     #/
 
@@ -235,10 +230,10 @@ def main(argv=None):
                 # try to make json-dump. If it fails, then try to parse the object (manually determined for e.g. "References")
                 try:
                     value = json.dumps(value)
-                except:
+                except (TypeError, ValueError):
                     try:
                         value = json.dumps([(x.__dict__) for x in value],default=json_dumps_try_function) # when testing, this only occur for "features" key. Nested object "SimpleLocation" failed next. Added a function to handle (skip) that error and move on.
-                    except:
+                    except (TypeError, ValueError, AttributeError):
                         print('Undetermined object which was not compatible with "json dumps". Please implement parser for it. Key and Value:')
                         print(f'{key}')
                         print(f'{value}')
