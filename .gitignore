@@ -1,7 +1,8 @@
 # user-added exclusions
 wiki/
+# Local run outputs land under example_data/; the curated example inputs
+# (query.fasta and the two result PNGs) are force-tracked despite this rule.
 example_data/
-README.md
 
 # macOS
 .DS_Store

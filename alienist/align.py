@@ -6,7 +6,6 @@ import sys
 import subprocess
 import logging
 import time
-import gzip
 import tempfile
 
 try:
@@ -23,15 +22,11 @@ software_description = '''
 log = logging.getLogger('alienist.align')
 
 
-def _open_maybe_gzip(path):
-    return gzip.open(path, 'rt') if path.endswith('.gz') else open(path, 'r')
-
-
 def _read_fasta(path):
     seqs = {}
     name = None
     buf = []
-    with _open_maybe_gzip(path) as fo:
+    with global_functions.open_maybe_gzip(path) as fo:
         for line in fo:
             if line.startswith('>'):
                 if name is not None:
@@ -88,7 +83,6 @@ def main(argv=None):
     if not os.path.exists(diamond_database_file_path):
         log.error(f'Could not locate Diamond database file at path: {diamond_database_file_path}')
         return 1
-    ##/
 
     ## Tiling: rewrite the query into overlapping tiles so the per-query cap is per-region.
     tile_origin = None        # tile header -> {contig, offset}
@@ -116,7 +110,6 @@ def main(argv=None):
         tmp_tiles.close()
         diamond_query = tmp_tiles.name
         log.info(f'Tiling: {len(seqs)} contig(s) -> {len(regions)} tiles of {args.tile} bp (overlap {args.tile_overlap})')
-    ##/
 
     ### Execute diamond blastx
     diamond_out = alignment_output_path if tile_origin is None else (alignment_output_path + '.tiles')
@@ -157,7 +150,6 @@ def main(argv=None):
             os.unlink(tmp_tiles.name)
         return completed.returncode
     log.info(f'diamond blastx finished in {elapsed:.1f} s')
-    ###/
 
     ## If tiled: remap tile hits back to genome coordinates and de-duplicate overlap-zone hits
     if tile_origin is not None:
@@ -178,14 +170,12 @@ def main(argv=None):
                 fo.write('\t'.join(r) + '\n')
         os.unlink(diamond_out)
         os.unlink(tmp_tiles.name)
-    ##/
 
     ### Validate
     if not (os.path.exists(alignment_output_path) and os.path.getsize(alignment_output_path) > 0):
         log.error('Could not locate output alignment, it seems that diamond did not run successfully')
         log.error(f'Attempted command: {cmd_diamond_blastx}')
         return 1
-    ###/
 
     return 0
 

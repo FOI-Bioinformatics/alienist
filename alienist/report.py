@@ -17,9 +17,13 @@ import argparse
 import os
 import sys
 import json
-import csv
 import html
 import logging
+
+try:
+    from alienist import global_functions
+except ImportError:
+    import global_functions
 
 software_description = '''
                         Render an interactive HTML report from a Alienist parse output directory.
@@ -46,12 +50,7 @@ _MONO = 'ui-monospace,"SFMono-Regular","SF Mono","JetBrains Mono",Menlo,Consolas
 
 # ---- pure data loading / shaping (no plotting) ----------------------------
 
-def read_tsv(path):
-    """Read a TSV with a header row into a list of dicts (empty if missing)."""
-    if not os.path.exists(path):
-        return []
-    with open(path) as fo:
-        return list(csv.DictReader(fo, delimiter='\t'))
+read_tsv = global_functions.read_tsv
 
 
 def read_json(path):
@@ -78,10 +77,8 @@ def organism_composition(query_rows):
 
 def insertion_start(coord_str):
     """Parse the start coordinate from an 'start-end' insertion locus string."""
-    try:
-        return int(str(coord_str).split('-')[0])
-    except (ValueError, IndexError):
-        return 0
+    coords = global_functions.parse_coords(coord_str)
+    return coords[0] if coords else 0
 
 
 def _palette(keys):
@@ -360,12 +357,10 @@ def _composition_qlookup(comp_rows):
 def _min_overlapping_q(contig, coords_text, qlookup):
     """Smallest composition-scan q-value among windows overlapping an insertion, or None.
     This is independent compositional support for the protein-based foreign call."""
-    coords = coords_text.split('-') if coords_text else []
-    try:
-        a = int(coords[0]); b = int(coords[-1])
-    except (ValueError, IndexError):
+    coords = global_functions.parse_coords(coords_text)
+    if coords is None:
         return None
-    lo, hi = min(a, b), max(a, b)
+    lo, hi = coords
     qs = [q for (s, e, q) in qlookup.get(contig, []) if not (e < lo or s > hi)]
     return min(qs) if qs else None
 

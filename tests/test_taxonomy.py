@@ -5,9 +5,9 @@ Enterobacteriaceae genera and one eukaryote, and checks rank resolution and the
 graded divergence used by the foreign call.
 """
 
-import os
-
 from alienist import taxonomy as tx
+
+from _synth import write_taxdump
 
 
 # taxid, parent, rank, name
@@ -26,17 +26,8 @@ _NODES = [
 ]
 
 
-def _write_taxdump(d):
-    with open(os.path.join(d, 'nodes.dmp'), 'w') as fo:
-        for taxid, parent, rank, _ in _NODES:
-            fo.write(f'{taxid}\t|\t{parent}\t|\t{rank}\t|\t\t|\n')
-    with open(os.path.join(d, 'names.dmp'), 'w') as fo:
-        for taxid, _, _, name in _NODES:
-            fo.write(f'{taxid}\t|\t{name}\t|\t\t|\tscientific name\t|\n')
-
-
 def _load(tmp_path):
-    _write_taxdump(str(tmp_path))
+    write_taxdump(str(tmp_path), _NODES)
     return tx.Taxonomy.load(str(tmp_path))
 
 

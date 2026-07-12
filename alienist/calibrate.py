@@ -29,19 +29,13 @@ import json
 import os
 import sys
 
+from . import global_functions as _gf
+
 
 # ---- TSV / truth loading ---------------------------------------------------
 
-def read_tsv(path):
-    """Read a tab-separated file with a header row into a list of dicts."""
-    rows = []
-    with open(path) as fh:
-        header = fh.readline().rstrip('\n').split('\t')
-        for line in fh:
-            if not line.strip():
-                continue
-            rows.append(dict(zip(header, line.rstrip('\n').split('\t'))))
-    return rows
+# Shared TSV reader (re-exported so `evaluate` and callers keep importing it here).
+read_tsv = _gf.read_tsv
 
 
 def read_truth(path):
@@ -62,15 +56,9 @@ def read_truth(path):
     return truth
 
 
-def _parse_coords(text):
-    """Parse 'start-end' (or 'start') into (start, end); None on failure."""
-    try:
-        parts = str(text).split('-')
-        start = int(parts[0])
-        end = int(parts[-1])
-        return min(start, end), max(start, end)
-    except (ValueError, IndexError):
-        return None
+# Shared coordinate parser (re-exported under the historical private name so
+# `evaluate` and other callers keep importing it here).
+_parse_coords = _gf.parse_coords
 
 
 # ---- matching + scoring ----------------------------------------------------

@@ -53,7 +53,6 @@ def computeOvlpRanges_wIdxs(hit_ranges,attribute=None):
         # remove empty entries
         for query in remove_list:
             del active[query]
-        ##/
         
         ## handle range
         #check if start new range
@@ -76,21 +75,49 @@ def computeOvlpRanges_wIdxs(hit_ranges,attribute=None):
                 for entry_id in active[query]:
                     if not query in ranges[-1][1]:      ranges[-1][1][query] = set()
                     ranges[-1][1][query].add(entry_id)
-        ##/
         
     return ranges
-###/
 
 ### get overlap between two input ranges
 def getRangeOvlp(range1,range2):
     num_bp_ovlp =-( ( max([range1[-1],range2[-1]]) - min(range1[0],range2[0]) ) - ( (range1[-1]-range1[0]) + (range2[-1]-range2[0]) ) )
     return num_bp_ovlp #Return: positive vals = numBPovlp. Neg vals: Distance ranges are apart
-###/
 
 ### dict-init
 def init(inp_dict,key,value):
     if not key in inp_dict:     inp_dict[key] = value
-###/
+
+### Open a text file, transparently decompressing gzip by extension
+def open_maybe_gzip(path):
+    """Open a file for text reading, using gzip when the path ends in .gz."""
+    import gzip
+    return gzip.open(path, 'rt') if path.endswith('.gz') else open(path, 'r')
+
+### Read a TSV with a header row into a list of dict rows
+def read_tsv(path):
+    """Read a tab-separated file with a header row into a list of dicts.
+
+    Returns [] when the file is missing (so callers can treat an absent optional
+    output as empty). Short rows are padded with '' rather than None, so a
+    downstream `row.get(col)` never returns None for a truncated line."""
+    import csv
+    import os
+    if not os.path.exists(path):
+        return []
+    with open(path) as fo:
+        return list(csv.DictReader(fo, delimiter='\t', restval=''))
+
+### Parse a "start-end" coordinate string into an ordered (start, end) tuple
+def parse_coords(text):
+    """Parse a 'start-end' (or bare 'start') coordinate string into (start, end),
+    ordered low-high. Returns None when the string is not parseable."""
+    try:
+        parts = str(text).split('-')
+        start = int(parts[0])
+        end = int(parts[-1])
+        return min(start, end), max(start, end)
+    except (ValueError, IndexError):
+        return None
 
 ### Statistical constants and calibration
 # Single source of truth for the scoring thresholds and weights that were
@@ -207,7 +234,6 @@ def benjamini_hochberg(pvalues):
         prev = min(prev, val)
         q[i] = max(0.0, min(prev, 1.0))
     return q
-###/
 
 
 ### Mobility-element (HGT machinery) classifier
@@ -243,7 +269,6 @@ def mobility_evidence(text):
             if needle in low:
                 return category
     return ''
-###/
 
 
 ### GC content
@@ -255,7 +280,6 @@ def gc_content(sequence):
     if total == 0:
         return 0.0
     return round(gc / total, 4)
-###/
 
 ### Call insertions/deletions from a gapped pairwise alignment
 def get_seq2_content_ranges_in_seq1_gaps(seq1,seq2,msa_base_coord=0,seq1_base_coord=0,seq2_base_coord=0):
@@ -291,7 +315,6 @@ def get_seq2_content_ranges_in_seq1_gaps(seq1,seq2,msa_base_coord=0,seq1_base_co
             rangee_adjusted[1]['seq2_end'] = rangee[1]['seq2_end']+seq2_base_coord+2
         seq2_gap_content_ranges_coord_adjusted.append(rangee_adjusted)
     return seq2_gap_content_ranges_coord_adjusted
-###/
 
 ### Two-pass support: extract query sub-regions and remap their alignment coordinates
 def extract_regions(sequences, regions, padding=0):
@@ -340,7 +363,6 @@ def remap_blast_coordinates(rows, origin_map):
         new_row[7] = str(int(row[7]) + origin['offset'])
         remapped.append(new_row)
     return remapped
-###/
 
 ### Compositional and taxonomic signals for insertion confidence scoring
 def _kmer_frequencies(sequence, k=4):
@@ -530,7 +552,6 @@ def insertion_confidence(identity, coverage, gc_deviation, tetra_zscore, tax_dis
         label = 'low'
     evidence = ','.join(name for _, _, name in components)
     return score, label, len(components), evidence
-###/
 
 
 ### Standalone sliding-window compositional anomaly scan
@@ -682,5 +703,4 @@ def fdr_label_windows(windows, fdr=None, z_secondary=None):
         w['q_value'] = round(q, 4)
         w['anomalous'] = (q <= fdr) or (z_secondary is not None and w['score'] >= z_secondary)
     return windows
-###/
 

@@ -56,7 +56,6 @@ def main(argv=None):
             log.error(f'  {arg}\t{count}')
         log.error('Please specify each argument once. Terminating!')
         return 1
-    ##/
 
     ## Dispatch to the submodule as a module (no shell, propagates failures)
     cmd = [sys.executable, '-m', 'alienist.' + submodule] + submodule_args
@@ -74,7 +73,6 @@ def main(argv=None):
     if completed.returncode != 0:
         log.error(f'Submodule "{submodule}" failed with exit code {completed.returncode}')
     return completed.returncode
-    ##/
 
 
 if __name__ == '__main__':

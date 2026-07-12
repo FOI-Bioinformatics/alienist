@@ -30,7 +30,6 @@ def main(argv=None):
     if not os.path.exists(uniprot_data_file_path):
         log.error(f'Could not locate UniProt data file at path: {uniprot_data_file_path}')
         return 1
-    ##/
 
     ### Execute uniprot_to_sqlite as a module (works for both installed package and source checkout)
     cmd_uniprot_to_sqlite = [sys.executable, '-m', 'alienist.uniprot_to_sqlite',
@@ -41,14 +40,12 @@ def main(argv=None):
     if completed.returncode != 0:
         log.error(f'uniprot_to_sqlite failed (exit code {completed.returncode}). Attempted command: {cmd_uniprot_to_sqlite}')
         return completed.returncode
-    ###/
 
     ### Validate
     if not (os.path.exists(metadata_output_path) and os.path.getsize(metadata_output_path) > 0):
         log.error('Could not locate output sql database, it seems that the database build was not successful')
         log.error(f'Attempted command: {cmd_uniprot_to_sqlite}')
         return 1
-    ###/
 
     return 0
 

@@ -4,10 +4,14 @@ import os
 import sys
 import argparse
 import re
-import gzip
 import sqlite3
 import json
 from Bio import SwissProt
+
+try:
+    from alienist import global_functions
+except ImportError:
+    import global_functions
 
 
 software_description = '''
@@ -46,15 +50,6 @@ SQ	Sequence header	Once
 """
 
 
-### Function to open file, plain and compressed
-def open_uniprot_file(file_path):
-    fo = None
-    if file_path.endswith('.gz'):
-        fo= gzip.open(file_path,'rt')
-    else:
-        fo= open(file_path,'r')
-    return fo
-###/
 
 
 def main(argv=None):
@@ -69,7 +64,6 @@ def main(argv=None):
 
     parser.add_argument('--keys_to_ignore',required=False,default='sequence',type=str,help='Specify which keys to ignore from uniprot database. Separate multiple entries by comma. Spaces forbidden. Case insensitive. (default: ignore "sequence")')
 
-    ##/
     ## parse input
     args = parser.parse_args(argv)
 
@@ -77,7 +71,6 @@ def main(argv=None):
     output_sqlite_file = args.output
     keys_to_parse_user = args.keys_to_parse
     keys_to_ignore_user = args.keys_to_ignore
-    ##/
     ## format
     # keys_to_parse
     if keys_to_parse_user:
@@ -86,7 +79,6 @@ def main(argv=None):
             tmp_keys_to_parse_user.add(key.lower())
         keys_to_parse_user = tmp_keys_to_parse_user
         print(f'Database keys to parse have been specified, will try to parse the following keys (case insensitive): {keys_to_parse_user}')
-    #/
     # keys_to_ignore
     if keys_to_ignore_user:
         tmp_keys_to_ignore_user = set()
@@ -94,23 +86,18 @@ def main(argv=None):
             tmp_keys_to_ignore_user.add(key.lower())
         keys_to_ignore_user = tmp_keys_to_ignore_user
         print(f'Database keys to skip have been specified, will not parse the following keys (case insensitive): {keys_to_ignore_user}')
-    #/
-    ##/
-    ###/
 
     ## Warn user if database file already existed
     if os.path.exists(output_sqlite_file):
         print(f'WARNING: Database file {output_sqlite_file} already exists! Please remove it before continuing')
         print('Terminating!')
         return 1
-    ##/
 
     ### Convert uniprot metadata file to SQLite database
     print('Reading Uniprot DB-file to determine keys and value formats...')
 
     # open file handle
-    uniprotdb_fo_raw = open_uniprot_file(uniprot_db_file)
-    #/
+    uniprotdb_fo_raw = global_functions.open_maybe_gzip(uniprot_db_file)
     ## parse keys and value formats in uniprot db (required to set up sqlite database table)
     uniprotdb_fo = SwissProt.parse(uniprotdb_fo_raw)
     metadata_keys_count = {}
@@ -120,29 +107,22 @@ def main(argv=None):
         # INFO-printer
         if ln%100000 == 0: print(f'Processed {ln} lines')
         uniproddb_num_lines += 1
-        #/
         # Check keys and value types
         for key,value in entry.__dict__.items():
             # check if user supplied keys_to_parse, then skip this key if not part of that set
             if keys_to_parse_user != None and not key.lower() in keys_to_parse_user: continue
-            #/
             # check if user supplied keys_to_ignore, then skip this key if part of that set
             if keys_to_ignore_user != None and key.lower() in keys_to_ignore_user: continue
-            #/
 
             if not key in metadata_keys_count:            metadata_keys_count[key] = 0
             metadata_keys_count[key] += 1
 
             if not key in metadata_keys_type:             metadata_keys_type[key] = set()
             metadata_keys_type[key].add(type(value))
-        #/
     # INFO-printer
     print(f'Processed {ln} lines, now done!')
-    #/
-    ##/
     # close file handle
     uniprotdb_fo_raw.close()
-    #/
 
     ## Make mapping dicts for SQLite
     # Define value type in sqlite database
@@ -154,25 +134,20 @@ def main(argv=None):
     value_type_map[tuple] = 'TEXT' # make to json object
 
     value_types_to_jsonify = (dict,list,tuple)
-    #/
     # Define forbidden keys by SQLite syntax (e.g. "references" is reserved syntax)
     forbidden_sql_keys = {}
     forbidden_sql_keys['references'] = '_references'
-    #/
-    ##/
 
     ## Add custom keys (custom key-specified handler below in parser)
     stringdb_key = 'stringdb'
     if (keys_to_parse_user == None) or (stringdb_key in keys_to_parse_user):
         metadata_keys_type[stringdb_key] = {str}
-    ##/
 
     ## init database
     # init db
     print('Init db')
     conn = sqlite3.connect(output_sqlite_file)
     cursor = conn.cursor()
-    #/
     # compile table column keys and types
     sqlite_table_key_types_arr = []
     for key,value_types in metadata_keys_type.items():
@@ -181,14 +156,12 @@ def main(argv=None):
                 # check if this key is forbidden in SQL and if so then remap it
                 if key in forbidden_sql_keys:
                     key = forbidden_sql_keys[key]
-                #/
                 sqlite_table_key_types_arr.append([key,value_type_map[value_type]])
             else:
                 print(f'Value type {value_type} for key {key} did not have a counterpart in value_type_map. Please add this entry if you think it should be in the database')
                 print('Skipping and moving on...')
     sqlite_table_key_types_str = ', '.join([' '.join(x) for x in sqlite_table_key_types_arr]) # formatted as "key1 value_type1, key2 value_type2, ..."
     sqlite_table_keys = [x[0] for x in sqlite_table_key_types_arr] # arr of column keys
-    #/
     # write table columns and value types
     print('Init table "uniprot"')
     cursor.execute(f'''
@@ -196,22 +169,18 @@ def main(argv=None):
                    ''')
 
     conn.commit()
-    #/
-    ##/
 
     ## parse unitprot metadata file and add it to the sqlite database as rows
     # open file handle
-    uniprotdb_fo_raw = open_uniprot_file(uniprot_db_file)
-    #/
+    uniprotdb_fo_raw = global_functions.open_maybe_gzip(uniprot_db_file)
 
     # function to make json dumps skip objects that cannot be dumped
     def json_dumps_try_function(obj):
         try:
             json.dumps(obj)
             return obj
-        except:
+        except (TypeError, ValueError):
             return f'<Non-serializable: {type(obj).__name__}>'
-    #/
 
     print('Writing rows, this might take a while...')
     uniprotdb_fo = SwissProt.parse(uniprotdb_fo_raw)
@@ -220,7 +189,6 @@ def main(argv=None):
     for ln,entry in enumerate(uniprotdb_fo):
         ## INFO-printer
         if ln%100000 == 0: print(f'Processed {ln} lines ({ int( (ln/uniproddb_num_lines) * 1000)/10} %)') # Another way of rounding to 1 digit percent, "round" bugs out with some decimal fractions that cannot be represented excatly as a float
-        ##/
 
         ## Compute SwissProt object to python dict with key->value, where values are json-ified for e.g. dict/list/tuple
         tmp_data = {}
@@ -228,28 +196,23 @@ def main(argv=None):
             # check if key was forbidden, then get substitute
             if key in forbidden_sql_keys:
                 key = forbidden_sql_keys[key]
-            #/
             # check if need to json-dump
             value_type = type(value)
             if value_type in value_types_to_jsonify:
                 # try to make json-dump. If it fails, then try to parse the object (manually determined for e.g. "References")
                 try:
                     value = json.dumps(value)
-                except:
+                except (TypeError, ValueError):
                     try:
                         value = json.dumps([(x.__dict__) for x in value],default=json_dumps_try_function) # when testing, this only occur for "features" key. Nested object "SimpleLocation" failed next. Added a function to handle (skip) that error and move on.
-                    except:
+                    except (TypeError, ValueError, AttributeError):
                         print('Undetermined object which was not compatible with "json dumps". Please implement parser for it. Key and Value:')
                         print(f'{key}')
                         print(f'{value}')
                         print('Skipping it and moving on to the next...')
                         continue
-                #/
-            #/
             # save
             tmp_data[key] = value
-            #/
-        ##/
 
         ## Correct some values, e.g. "taxonomy_id" is a list but it always has one entry
         # "taxonomy_id" (seems to always be x1 entry in list)
@@ -261,32 +224,25 @@ def main(argv=None):
                 print('Need to implement support')
 
             tmp_data[taxonomy_id_key] = taxonomy_id_arr[0]
-        #/
-        # NTS: "accessions" is not always with x1, e.g. "['Q60885', 'Q8VGC0'] and ['Q60888', 'B9EJ08', 'Q7TRA8', 'Q8VEP7']"
-        #/
-        ##/
+        # Note: "accessions" is not always a single entry, e.g. "['Q60885', 'Q8VGC0'] and ['Q60888', 'B9EJ08', 'Q7TRA8', 'Q8VEP7']"
 
         ## Add data for custom keys
         # define custom keys
         custom_add_keys = []
         custom_add_keys.append(stringdb_key)
-        #/
         # init-add custom key to write-dict
         for custom_key in custom_add_keys:
             tmp_data[custom_key] = None
-        #/
         # update custom keys with values from data, if it exists
         if 'cross_references' in tmp_data: # get "STRING" entry if it exists
             for chunk in json.loads(tmp_data['cross_references']):
                 if chunk[0] == 'STRING':
                     tmp_data[stringdb_key] = chunk[1]
 
-                    ## IDE-CHECK so so that chunk[2] is always empty ('-')
+                    ## sanity check that chunk[2] is always empty ('-')
                     if not chunk[2] == '-':
                         print(f'Found an unexpected symbol in field 2 of STRING entry: {chunk}')
                         print('Need to implement support')
-                    ##/
-        ##/
 
         ## Compile base sql save
         sql_values_arr = []
@@ -295,7 +251,6 @@ def main(argv=None):
 
         sql_values_str = ', '.join(map(str,sql_values_arr))
         sql_values_str2 = ','.join(['?']*len(sql_values_arr))
-        ##/
 
         ## Write row
         # execute
@@ -306,31 +261,22 @@ def main(argv=None):
                        ({sql_values_str2})
                        ''',
                        sql_values_arr)
-        #/
         # check if commit
         num_accumulated += 1
         if num_accumulated > num_accumulated_to_commit:
             num_accumulated = 0
             conn.commit()
-        #/
-        ##/
-    #/
     # INFO-printer
     print(f'Processed {ln} lines (100 %), now done')
-    #/
     # do final commit
     if num_accumulated > 0:
         conn.commit()
-    #/
     # close file handle
     uniprotdb_fo_raw.close()
-    #/
     # close sqlite database handle
     conn.close()
-    #/
 
     print('... done!')
-    ###/
     return 0
 
 

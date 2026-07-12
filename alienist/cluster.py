@@ -23,11 +23,15 @@ import os
 import sys
 import subprocess
 import logging
-import gzip
 import tempfile
 import shutil
 
 from Bio import SeqIO
+
+try:
+    from alienist import global_functions
+except ImportError:
+    import global_functions
 
 software_description = '''
                         Cluster a protein database into representative sequences and
@@ -35,12 +39,6 @@ software_description = '''
                         '''
 
 log = logging.getLogger('alienist.cluster')
-
-
-def _open_maybe_gzip(path):
-    if path.endswith('.gz'):
-        return gzip.open(path, 'rt')
-    return open(path, 'r')
 
 
 def _read_representatives(clusters_tsv):
@@ -57,7 +55,7 @@ def _read_representatives(clusters_tsv):
 def _extract_representative_fasta(source_fasta, representatives, out_fasta):
     """Write the representative records from the source FASTA. Returns count written."""
     written = 0
-    with _open_maybe_gzip(source_fasta) as fin, open(out_fasta, 'w') as fout:
+    with global_functions.open_maybe_gzip(source_fasta) as fin, open(out_fasta, 'w') as fout:
         for record in SeqIO.parse(fin, 'fasta'):
             if record.id in representatives:
                 fout.write(f'>{record.description}\n{str(record.seq)}\n')
@@ -102,7 +100,6 @@ def main(argv=None):
                 log.error('diamond makedb (temporary full database) failed')
                 return rc
             full_db = tmp_full_db
-        ###/
 
         ### Cluster
         log.info(f'Clustering with diamond {args.method} (approx-id={args.approx_id})')
@@ -114,7 +111,6 @@ def main(argv=None):
         if rc != 0:
             log.error(f'diamond {args.method} failed')
             return rc
-        ###/
 
         ### Extract representative sequences and build the reduced database
         representatives = _read_representatives(cluster_table)
@@ -135,7 +131,6 @@ def main(argv=None):
         if rc != 0:
             log.error('diamond makedb (representative database) failed')
             return rc
-        ###/
 
         if not (os.path.exists(args.output) and os.path.getsize(args.output) > 0):
             log.error('Representative database was not produced')
