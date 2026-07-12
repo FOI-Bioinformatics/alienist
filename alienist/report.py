@@ -443,6 +443,44 @@ def _region_taxonomy_table(region_rows):
             f'<div class="tablewrap"><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>')
 
 
+def _foreign_regions_table(region_rows):
+    """The unified foreign-region caller: every candidate foreign region ranked by
+    fused confidence, whatever evidence supports it (insertion, conflict, composition,
+    unassigned, mobility)."""
+    called = [r for r in region_rows if (r.get('call') or '').lower() in ('high', 'medium')]
+    if not called:
+        return ''
+    called.sort(key=lambda r: float(r.get('confidence') or 0), reverse=True)
+    cols = ['call', 'contig', 'position', 'length', 'evidence', 'donor', 'host family',
+            'GC z', 'tetra z', 'mobility', 'confidence']
+    head = ''.join(f'<th>{_esc(c)}</th>' for c in cols)
+    body = ''
+    for r in called:
+        mob = _esc(r.get('mobility', ''))
+        mob_cell = f'<span class="mobility">{mob}</span>' if mob else '<span class="muted">&ndash;</span>'
+        donor = r.get('top_donor_organism', '') or r.get('top_donor_family', '')
+        cells = [
+            _badge(r.get('call', '')),
+            f'<span class="mono">{_esc(r.get("contig", ""))}</span>',
+            f'<span class="mono">{_esc(r.get("start", ""))}&ndash;{_esc(r.get("end", ""))}</span>',
+            _esc(r.get('length', '')),
+            f'<span class="evidence">{_esc((r.get("evidence_types", "") or "").replace(",", ", "))}</span>',
+            _esc(donor) or '<span class="muted">&ndash;</span>',
+            _esc(r.get('host_family', '')),
+            _esc(r.get('gc_z', '')), _esc(r.get('tetra_z', '')),
+            mob_cell,
+            f'<b>{_fmt_pct(r.get("confidence"))}</b>',
+        ]
+        body += '<tr>' + ''.join(f'<td>{c}</td>' for c in cells) + '</tr>'
+    return (f'<h2>Foreign regions (all evidence)</h2>'
+            f'<p class="cap-sub">Every candidate foreign region, fusing intra-gene insertions, '
+            f'organism conflicts, compositional anomalies, protein-free (unassigned) regions and '
+            f'mobility genes into one ranked call &mdash; including foreign DNA that does not interrupt '
+            f'a single gene.</p>'
+            f'<div class="legend-wrap">{_legend()}</div>'
+            f'<div class="tablewrap"><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>')
+
+
 def _methods_panel():
     """Methods, glossary and caveats, so the report's numbers are read in context."""
     from . import global_functions as gf
@@ -647,6 +685,9 @@ def build_report(input_dir, basename, output_path, offline=True):
     # optional: nucleotide-layer region taxonomy (only with `alienist classify`)
     rtax_path = os.path.join(input_dir, basename + '.region_taxonomy.tsv')
     rtax_rows = read_tsv(rtax_path) if os.path.exists(rtax_path) else []
+    # unified foreign-region caller (present unless parse was run with --no_foreign_regions)
+    fr_path = os.path.join(input_dir, basename + '.foreign_regions.tsv')
+    fr_rows = read_tsv(fr_path) if os.path.exists(fr_path) else []
 
     num_foreign = sum(1 for r in ins_rows if r.get('foreign_insertion') == 'True')
 
@@ -691,6 +732,7 @@ def build_report(input_dir, basename, output_path, offline=True):
 {_hero(query_rows, ins_rows)}
 {_stat_cards(run_info, num_foreign)}
 {panels}
+{_foreign_regions_table(fr_rows)}
 <h2>Foreign insertions</h2>
 {_foreign_table(ins_rows, comp_rows)}
 <h2>Organism conflicts</h2>

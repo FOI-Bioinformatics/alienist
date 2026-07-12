@@ -102,6 +102,7 @@ Per run, written to `<output>/<basename>.*`:
 | File | Contents |
 | ---- | -------- |
 | `<basename>.query.tsv` | Per-contig organism assignments (incl. `lca`, `resolved_rank`, `assignment_confidence`) |
+| `<basename>.foreign_regions.tsv` | Unified ranked list of foreign regions, fusing insertions, organism conflicts, compositional anomalies, protein-free (unassigned) regions and mobility genes into one `confidence`/`call` per region |
 | `<basename>.ins.tsv` | Identified foreign insertions with a graded `foreign_call` and a `confidence`/`call` |
 | `<basename>.query_conflicts.tsv` | Contigs assigned to more than one family/genus |
 | `<basename>.calls.tsv` | INS/DEL calls (short/large) sorted by coordinate |

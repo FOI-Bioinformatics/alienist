@@ -27,6 +27,11 @@ except ImportError:
     import taxonomy as taxonomy_module
 
 try:
+    from alienist import regions as regions_module
+except ImportError:
+    import regions as regions_module
+
+try:
     from alienist import __version__ as ALIENIST_VERSION
 except ImportError:
     ALIENIST_VERSION = 'unknown'
@@ -205,7 +210,11 @@ def _assign_winners_for_contig(args_tuple):
     iterations_organisms = {}
     iteration = 0
     while True:
-        winner_data = get_winner(diamond_idxs,expected_ident=expected_ident,exclude_ranges_with_taxids=organisms_winners)
+        # the first winner is the host (needs the full --expected_ident); later winners
+        # are candidate foreign organisms and may be admitted at the lower
+        # --min_donor_identity so a divergent foreign block still wins its own range.
+        ident_thresh = expected_ident if iteration == 0 else min_donor_ident
+        winner_data = get_winner(diamond_idxs,expected_ident=ident_thresh,exclude_ranges_with_taxids=organisms_winners)
         if not winner_data:
             break
         organism_winner = winner_data['winner']
@@ -326,7 +335,7 @@ def get_taxids_from_ctgs_and_insertions(contigs_to_include,parse_contigs=True,pa
 
 
 def main(argv=None):
-    global ctgs_organisms_assignments_data, diamond_idx_hits, expected_ident, identity_key_to_use, lca_margin, taxid2organism, taxids_numBP_mapped_tot, taxids_sID_entry, taxonomy_db
+    global ctgs_organisms_assignments_data, diamond_idx_hits, expected_ident, identity_key_to_use, lca_margin, min_donor_ident, taxid2organism, taxids_numBP_mapped_tot, taxids_sID_entry, taxonomy_db
     argparser = argparse.ArgumentParser(description=software_description)
 
     argparser.add_argument('-i','--input',required=True,help='Path to diamond output file')
@@ -341,6 +350,7 @@ def main(argv=None):
     argparser.add_argument('--identity_key',required=False,default='ident_protein',choices=('ident_query','ident_protein'),help='[DO NOT USE: Experimental for read-input] Identity strategy to use (default: "ident_protein")')
 
     argparser.add_argument('--expected_ident',required=False,default=90,type=float,help='Minimum identity threshold for organism assignment (default: 90)')
+    argparser.add_argument('--min_donor_identity',required=False,default=None,type=float,help='Minimum identity for SECONDARY (non-host) organism candidates during the iterative per-contig assignment. Lower than --expected_ident, this lets a divergent foreign organism (from a species not in the reference database, matched only to a distant relative) still win its own range and be reported as a foreign region. Default: same as --expected_ident')
     argparser.add_argument('--lca_margin',required=False,default=2.0,type=float,help='Identity margin (percent) within which competing organisms are treated as tied for the per-contig LCA reported in the query output (default: 2.0)')
     argparser.add_argument('--min_ins_del_size',required=False,default=100,type=int,help='Minimum size in base pairs to classify an insertion/deletion as "large" (default: 100)')
     argparser.add_argument('--query',required=False,default=None,help='Path to query FASTA file. When provided, enables GC content analysis of detected insertions')
@@ -357,6 +367,8 @@ def main(argv=None):
     argparser.add_argument('--composition_informative',required=False,default=False,action='store_true',help='Weight tetranucleotides by their across-window variance (SigHunt TES-lite) to sharpen the composition signal (default: off)')
     argparser.add_argument('--composition_score',required=False,default='robust_z',choices=('robust_z','dias'),help='Per-window composition score: "robust_z" (max |z|) or "dias" (SigHunt graded accumulative score) (default: "robust_z")')
     argparser.add_argument('--composition_zthreshold',required=False,default=2.5,type=float,help='Optional secondary |z| gate (GC or tetranucleotide) for --composition_scan: a window also counts as anomalous if its score reaches this, regardless of FDR. Heuristic; set high to disable (default: 2.5)')
+    argparser.add_argument('--no_foreign_regions',required=False,default=False,action='store_true',help='Do not write <basename>.foreign_regions.tsv, the unified ranked list of foreign regions fusing insertions, organism conflicts, compositional anomalies and mobility genes (default: written)')
+    argparser.add_argument('--region_merge_gap',required=False,default=0,type=int,help='Merge candidate foreign features within this many bp into one region for <basename>.foreign_regions.tsv (default: 0)')
 
     ## parse input
     args = argparser.parse_args(argv)
@@ -372,6 +384,7 @@ def main(argv=None):
 
     identity_key_to_use = args.identity_key
     expected_ident = args.expected_ident
+    min_donor_ident = args.min_donor_identity if args.min_donor_identity is not None else expected_ident
     lca_margin = args.lca_margin
     min_ins_del_size = args.min_ins_del_size
 
@@ -389,6 +402,8 @@ def main(argv=None):
     composition_local_span = args.composition_local_span
     composition_informative = args.composition_informative
     composition_score = args.composition_score
+    emit_foreign_regions = not args.no_foreign_regions
+    region_merge_gap = args.region_merge_gap
     ## Load optional NCBI taxonomy for rank-aware family/genus and graded foreign calls
     taxonomy_db = None
     if taxdump_dir is not None:
@@ -1047,6 +1062,12 @@ def main(argv=None):
     summary_assignment_confidence = []            # (numBP, organism, resolved_rank, confidence) per winner
     num_contigs = len(ctgs_organisms_assignments_data)
 
+    # Unified foreign-region caller: candidate features gathered from every signal
+    # (insertions, conflict subranges, composition windows, mobility, unassigned
+    # stretches), plus per-contig host info used to damp the taxonomy signal.
+    region_features = []          # list of feature dicts (see regions.merge_feature_regions)
+    ctg_host_info = {}            # contig -> {'family','genus','confidence','lineage','numBP'}
+
     ## Write something like.... Write output per contig per row:    winner organism, winner family, genus, lineage, number of uniqRanges, number of basepairs in uniq numBP, number of basepairs under swissprot hits (diamond idxs), number of swissprots hit (diamond idxs)
     with (open(output_path+'/'+output_basename+'.query.tsv','w') as nf_ctg,
           open(output_path+'/'+output_basename+'.ins.tsv','w') as nf_ins,
@@ -1075,6 +1096,8 @@ def main(argv=None):
             genuses_numBPs_uniq = {}
             families_numBPs_uniqRanges = {} # keep track of which genuses/families were written for contig. If multiple families then write it in separate file
             genuses_numBPs_uniqRanges = {}
+            ctg_host = {'numBP': -1}          # the dominant (host) winner on this contig
+            ctg_family_lineage = {}           # family -> a representative root->leaf lineage
             for taxid,winner_data in assignment_data['winners_data'].items():
                 # get which iteration this taxid was a winner
                 assigned_in_iteration = assignment_data['winners'][taxid]
@@ -1107,6 +1130,12 @@ def main(argv=None):
                 resolved_rank = resolve_assignment_rank(taxid, winner_data.get('tied_taxids'),
                                                         family, genus, winner_data.get('lca_lineage'))
                 assign_conf = assignment_confidence(idents_median)
+                # track the dominant winner (host) and a representative lineage per family
+                winner_lineage = taxids_sID_entry[taxid]['organism_classification'] if taxid in taxids_sID_entry else []
+                ctg_family_lineage.setdefault(family, winner_lineage)
+                if numBP_uniqRanges > ctg_host['numBP']:
+                    ctg_host = {'numBP': numBP_uniqRanges, 'family': family, 'genus': genus,
+                                'confidence': assign_conf, 'lineage': winner_lineage, 'taxid': taxid}
                 # compile writeArr and write
                 writeArr = [ ctg,family,genus,lineage,taxid_name,taxid,assigned_in_iteration,numBP,numBP_uniqRanges,num_uniqRanges,num_targets,idents_median,idents_min,idents_max,lca_str,num_tied,resolved_rank,assign_conf ]
                 nf_ctg.write('\t'.join(map(str,writeArr))+'\n')
@@ -1125,6 +1154,22 @@ def main(argv=None):
                 genuses_numBPs_uniq[genus] += numBP_uniqRanges
                 global_functions.init(genuses_numBPs_uniqRanges,genus,[])
                 genuses_numBPs_uniqRanges[genus] += sorted(winner_data['ranges'][ctg],key=lambda x: x[0])
+            # remember the host (dominant winner) for the foreign-region caller
+            if ctg_host['numBP'] >= 0:
+                ctg_host_info[ctg] = ctg_host
+            # a family other than the host on this contig is foreign relative to it:
+            # emit each of its winner ranges as a conflict feature (host lineage vs donor)
+            host_family = ctg_host.get('family')
+            host_lineage = ctg_host.get('lineage') or []
+            for fam, franges in families_numBPs_uniqRanges.items():
+                if fam == host_family:
+                    continue
+                donor_lineage = ctg_family_lineage.get(fam) or []
+                tax_dist = global_functions.taxonomic_distance(host_lineage, donor_lineage) if donor_lineage else None
+                for rangee in franges:
+                    region_features.append({'contig': ctg, 'start': rangee[0], 'end': rangee[-1],
+                                            'etype': 'conflict', 'tax_distance': tax_dist,
+                                            'donor_org': fam, 'donor_family': fam})
             # check if there was organism-conflicts on ctg, and if so then write
             if len(genuses_numBPs_uniq) > 1 or len(families_numBPs_uniq) > 1:
                 summary_num_conflict_contigs += 1
@@ -1233,6 +1278,12 @@ def main(argv=None):
                                                'coords':(qcoords[0],qcoords[-1]),
                                                'confidence':confidence,'call':call,'foreign':ins_and_target_different_family,
                                                'mobility':mobility})
+                    # feed the unified foreign-region caller (foreign or suspect inserts)
+                    if foreign_call in ('foreign', 'suspect'):
+                        region_features.append({'contig':qname,'start':qcoords[0],'end':qcoords[-1],
+                                                'etype':'insertion','tax_distance':tax_distance,
+                                                'donor_org':ins_taxid_name,'donor_family':ins_family,
+                                                'tetra_z':tetra_z,'mobility':mobility,'ins_name':insertion_name})
 
     ## Standalone compositional anomaly scan (independent of protein hits)
     if composition_scan:
@@ -1254,9 +1305,22 @@ def main(argv=None):
             # more broadly than insertion-only corroboration.
             for didx, dentry in diamond_idx_hits.items():
                 desc = swissprot_data.get(dentry['sID'], {}).get('description', '')
-                if global_functions.mobility_evidence(desc):
+                mob_cat = global_functions.mobility_evidence(desc)
+                if mob_cat:
                     qc = dentry['qcoords']
                     mobility_loci.setdefault(dentry['qname'], []).append((qc[0], qc[-1]))
+                    # a mobility gene is a candidate-region feature (corroborates / seeds islands)
+                    region_features.append({'contig': dentry['qname'], 'start': qc[0], 'end': qc[-1],
+                                            'etype': 'mobility', 'mobility': mob_cat,
+                                            'donor_org': desc[:60]})
+            # per-contig protein coverage, so a compositional anomaly with no protein hit
+            # (a reference-bias / non-coding foreign region) is labelled 'unassigned'
+            # rather than 'composition' -- the "no confident hit here is itself a signal"
+            # case that the protein path is blind to.
+            ctg_protein_ranges = {}
+            for dentry in diamond_idx_hits.values():
+                qc = dentry['qcoords']
+                ctg_protein_ranges.setdefault(dentry['qname'], []).append((qc[0], qc[-1]))
             # First pass: per-contig window statistics; pool every window so the FDR is
             # controlled across the whole genome rather than per contig.
             per_contig = []      # (contig, reason, windows)
@@ -1299,9 +1363,65 @@ def main(argv=None):
                                w['tetra_z'], w['score'], round(w['p_value'],6), w['q_value'],
                                w['anomalous'], overlaps, mob, tier, reason]
                         nf_comp.write('\t'.join(map(str,row))+'\n')
+                        # an anomalous window is a candidate-region feature (protein-independent);
+                        # tag it 'unassigned' when no protein hit covers it (reference-bias signal)
+                        if w['anomalous']:
+                            covered = any(not (w['end'] < a or w['start'] > b)
+                                          for (a, b) in ctg_protein_ranges.get(ctg, []))
+                            region_features.append({'contig': ctg, 'start': w['start'], 'end': w['end'],
+                                                    'etype': 'composition' if covered else 'unassigned',
+                                                    'gc_z': w['gc_z'], 'tetra_z': w['tetra_z']})
             print(f'... done! Flagged {n_anom} anomalous window(s) at FDR<={composition_fdr}'
                   f'{f"; {n_untestable} contig(s) untestable" if n_untestable else ""}'
                   f' -> {output_basename}.composition.tsv')
+
+    ## Unified foreign-region caller: fuse every signal (insertions, organism-conflict
+    ## subranges, compositional anomalies, mobility genes) into one ranked list of foreign
+    ## regions, so foreign DNA that does not interrupt a single gene (intergenic inserts,
+    ## multi-gene islands, prophage, contig-edge elements) is detected and scored too.
+    summary_foreign_regions = []
+    if emit_foreign_regions:
+        merged_regions = regions_module.merge_feature_regions(region_features, gap=region_merge_gap)
+        with open(output_path+'/'+output_basename+'.foreign_regions.tsv','w') as nf_fr:
+            header = ['contig','start','end','length','evidence_types','n_evidence',
+                      'top_donor_organism','top_donor_family','host_family','host_confidence',
+                      'gc_z','tetra_z','mobility','nucleotide_taxon','taxonomic_distance',
+                      'confidence','call']
+            nf_fr.write('\t'.join(header)+'\n')
+            scored_rows = []
+            for reg in merged_regions:
+                feats = reg['features']
+                host = ctg_host_info.get(reg['contig'], {})
+                host_family = host.get('family','')
+                host_conf = host.get('confidence','')
+                # aggregate the evidence across the merged features
+                tax_feats = [f for f in feats if f.get('tax_distance') is not None]
+                donor_feat = max(tax_feats, key=lambda f: f['tax_distance']) if tax_feats else None
+                tax_distance = donor_feat['tax_distance'] if donor_feat else None
+                top_donor_org = donor_feat.get('donor_org','') if donor_feat else ''
+                top_donor_family = donor_feat.get('donor_family','') if donor_feat else ''
+                gc_zs = [abs(f['gc_z']) for f in feats if f.get('gc_z') is not None]
+                tetra_zs = [abs(f['tetra_z']) for f in feats if f.get('tetra_z') is not None]
+                gc_z = round(max(gc_zs),3) if gc_zs else None
+                tetra_z = round(max(tetra_zs),3) if tetra_zs else None
+                mobility = next((f.get('mobility') for f in feats if f.get('mobility')), '')
+                nucleotide_relation = ''   # populated downstream by `alienist classify`
+                score, call, n_sig, evidence = regions_module.score_region(
+                    tax_distance, host_conf, gc_z, tetra_z, mobility, nucleotide_relation)
+                length = reg['end']-reg['start']+1
+                scored_rows.append((score, [reg['contig'],reg['start'],reg['end'],length,
+                    ','.join(reg['etypes']),n_sig,top_donor_org,top_donor_family,host_family,host_conf,
+                    gc_z if gc_z is not None else '', tetra_z if tetra_z is not None else '',
+                    mobility, nucleotide_relation,
+                    tax_distance if tax_distance is not None else '', score, call]))
+                summary_foreign_regions.append({'contig':reg['contig'],'start':reg['start'],
+                    'end':reg['end'],'call':call,'confidence':score,'etypes':reg['etypes'],
+                    'donor':top_donor_family})
+            # rank by fused confidence (descending)
+            for _, row in sorted(scored_rows, key=lambda x: x[0], reverse=True):
+                nf_fr.write('\t'.join(map(str,row))+'\n')
+        print(f'Foreign-region caller: {len(merged_regions)} region(s)'
+              f' -> {output_basename}.foreign_regions.tsv')
 
     ## Write calls (INS/DEL; large identified insertions are reported separately in .ins.tsv)
     with open(output_path+'/'+output_basename+'.calls.tsv','w') as nf:
@@ -1362,6 +1482,16 @@ def main(argv=None):
         for ins in foreign:
             nf.write(f"  [{ins['call']}] {ins['ins_name']} in {ins['ins_site']} on {ins['contig']} "
                      f"(confidence {ins['confidence']})\n")
+        # unified foreign regions ranked by fused confidence (medium/high only in the summary)
+        if emit_foreign_regions:
+            called = sorted([r for r in summary_foreign_regions if r['call'] in ('high','medium')],
+                            key=lambda x: x['confidence'], reverse=True)
+            nf.write(f'\nForeign regions (fused, medium+): {len(called)} '
+                     f'of {len(summary_foreign_regions)} candidate(s)\n')
+            for r in called:
+                donor = f" donor {r['donor']}" if r['donor'] else ''
+                nf.write(f"  [{r['call']}] {r['contig']}:{r['start']}-{r['end']} "
+                         f"({'+'.join(r['etypes'])}{donor}, confidence {r['confidence']})\n")
 
     ## Write a provenance manifest
     with open(output_path+'/'+output_basename+'.run_info.json','w') as nf:
@@ -1395,6 +1525,8 @@ def main(argv=None):
                 'short_deletions': len(INFO_small_dels_called),
                 'large_deletions': len(INFO_large_dels_called),
                 'conflict_contigs': summary_num_conflict_contigs,
+                'foreign_regions': len(summary_foreign_regions),
+                'foreign_regions_called': sum(1 for r in summary_foreign_regions if r['call'] in ('high','medium')),
             },
         }
         json.dump(run_info, nf, indent=2)

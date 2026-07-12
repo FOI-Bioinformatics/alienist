@@ -184,6 +184,48 @@ def composition_metrics(comp_rows, truth, min_overlap=1):
             'window_precision': round(precision, 4), 'island_recall': round(recall, 4)}
 
 
+# ---- 4. unified foreign-region caller vs GI truth --------------------------
+
+def foreign_region_metrics(region_rows, truth, called_only=True):
+    """FN-aware precision/recall/F1 of the unified foreign-region caller
+    (.foreign_regions.tsv) against the foreign truth loci. This is the metric that
+    quantifies the detection breadth the insertion-only path lacks: a called region
+    is a true positive if it overlaps a foreign truth locus, a false positive if it
+    overlaps none on a contig that has truth, and a foreign truth locus with no
+    overlapping called region is a false negative. `called_only` counts only
+    high/medium calls as positive detections."""
+    foreign_loci = [(c, s, e) for c, loci in truth.items() for (s, e, f) in loci if f]
+    called = []
+    for r in region_rows:
+        if called_only and str(r.get('call', '')).strip() not in ('high', 'medium'):
+            continue
+        coords = _parse_coords(f"{r.get('start', '')}-{r.get('end', '')}")
+        if coords is not None:
+            called.append((r.get('contig', ''), coords))
+
+    matched = set()
+    tp = fp = 0
+    for contig, (rs, re_) in called:
+        hit = None
+        for i, (tc, ts, te) in enumerate(foreign_loci):
+            if tc == contig and not (re_ < ts or rs > te):
+                hit = i
+                break
+        if hit is not None:
+            tp += 1
+            matched.add(hit)
+        elif contig in truth:
+            fp += 1
+    fn = len(foreign_loci) - len(matched)
+    precision = tp / (tp + fp) if (tp + fp) else 0.0
+    recall = tp / (tp + fn) if (tp + fn) else 0.0
+    f1 = 2 * precision * recall / (precision + recall) if (precision + recall) else 0.0
+    return {'n_regions': len(region_rows), 'n_called': len(called),
+            'tp': tp, 'fp': fp, 'fn': fn, 'islands_recovered': len(matched),
+            'n_truth_foreign': len(foreign_loci), 'precision': round(precision, 4),
+            'recall': round(recall, 4), 'f1': round(f1, 4)}
+
+
 # ---- case + benchmark orchestration ----------------------------------------
 
 def evaluate_case(case_dir, basename=None, truth_name='truth.json'):
@@ -222,6 +264,10 @@ def evaluate_case(case_dir, basename=None, truth_name='truth.json'):
     rpath = os.path.join(case_dir, basename + '.region_taxonomy.tsv')
     if os.path.exists(rpath):
         result['region_taxonomy'] = region_taxonomy_metrics(read_tsv(rpath), truth)
+
+    frpath = os.path.join(case_dir, basename + '.foreign_regions.tsv')
+    if os.path.exists(frpath):
+        result['foreign_regions'] = foreign_region_metrics(read_tsv(frpath), truth)
     return result
 
 
@@ -260,6 +306,11 @@ def render_markdown(results):
             lines.append(f"- Composition scan: {c['islands_recovered']}/{c['n_truth_islands']} "
                          f"islands recovered, window precision {c['window_precision']} "
                          f"({c['windows_on_truth']}/{c['n_anomalous_windows']} on truth)")
+        if 'foreign_regions' in r:
+            fr = r['foreign_regions']
+            lines.append(f"- Foreign regions (fused): precision {fr['precision']}, recall {fr['recall']}, "
+                         f"F1 {fr['f1']} ({fr['islands_recovered']}/{fr['n_truth_foreign']} loci recovered; "
+                         f"tp {fr['tp']}, fp {fr['fp']}, fn {fr['fn']})")
         if 'region_taxonomy' in r:
             t = r['region_taxonomy']
             lines.append(f"- Nucleotide layer: {t['n_classified']}/{t['n_regions']} regions classified; "

@@ -4,12 +4,22 @@ All notable changes to Alienist are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
-
-Internal maintenance only; the command-line interface and analysis results are
-unchanged.
+## [1.2.0] - 2026-07-12
 
 ### Added
+- Unified foreign-region caller: `parse` writes `<basename>.foreign_regions.tsv`, one
+  ranked list of foreign regions that fuses intra-gene insertions, organism-conflict
+  subranges, compositional anomalies, protein-free (`unassigned`) regions and mobility
+  genes into a single `confidence`/`call` per region. This detects foreign DNA that does
+  not interrupt a single gene — intergenic non-coding inserts, multi-gene genomic
+  islands, prophage and contig-edge elements — which the per-insertion output alone
+  misses. New pure module `alienist/regions.py`; `region_*` weights in `STAT_PARAMS`
+  (calibratable). Controlled by `--no_foreign_regions` and `--region_merge_gap`; the
+  report gains a "Foreign regions" section and `evaluate` a `foreign_region_metrics`.
+- `parse --min_donor_identity`: admits secondary (non-host) organisms at a lower identity
+  than `--expected_ident` during the per-contig assignment, so a foreign block from a
+  species absent in the reference database (matched only to a distant relative) still
+  wins its range and is reported as a foreign region.
 - In-process unit tests for the `parse` classification engine
   (`tests/test_parse_engine.py`), covering organism assignment (`get_winner`),
   foreign-insertion detection, and the error return codes.
@@ -18,6 +28,10 @@ unchanged.
   package total from 39% to about 59%.
 
 ### Changed
+- The foreign-region taxonomy signal is damped by the host contig's assignment
+  confidence, so a family mismatch on a low-confidence (nearest-relative) host is not
+  over-called. An anomalous composition window with no protein hit is labelled
+  `unassigned` rather than `composition`, making the protein-path blind spot explicit.
 - `parse` is now an importable module with a `main(argv)` entry point rather than
   a script that runs at import. Command-line behaviour is unchanged
   (`alienist parse` and `python -m alienist.parse` work as before); the change
