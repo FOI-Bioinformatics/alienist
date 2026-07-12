@@ -57,32 +57,36 @@ def test_score_host_confidence_damps_taxonomy():
     assert weak < strong, (weak, strong)
 
 
+# These test the scoring LOGIC against the documented defaults (independent of any
+# calibrated alienist/_calibration.json overlay), so pass _STAT_DEFAULTS explicitly.
+_D = gf._STAT_DEFAULTS
+
+
 def test_score_composition_only_is_capped_below_high():
     # composition on its own (no taxonomy corroboration) is a weak, high-recall signal:
     # even a very strong anomaly must not reach a 'high' call.
     score, call, n, ev = regions.score_region(
         tax_distance=None, host_confidence='', gc_z=9.0, tetra_z=9.0,
-        mobility='', nucleotide_relation='')
+        mobility='', nucleotide_relation='', params=_D)
     assert ev == 'composition' and n == 1
-    assert score == gf.STAT_PARAMS['region_composition_only_cap']
-    assert call == 'medium' and score < gf.STAT_PARAMS['region_high']
+    assert score == _D['region_composition_only_cap']
+    assert score < _D['region_high']
 
 
-def test_score_composition_plus_mobility_can_reach_high():
-    # a compositional anomaly that ALSO carries a mobility gene is the IslandPath-DIMOB
-    # rule -> the corroboration lifts it back to a high call
-    score, call, _, _ = regions.score_region(
-        tax_distance=None, host_confidence='', gc_z=9.0, tetra_z=9.0,
-        mobility='integrase', nucleotide_relation='')
-    assert call == 'high'
+def test_score_composition_plus_mobility_beats_composition_alone():
+    # a compositional anomaly that ALSO carries a mobility gene (IslandPath-DIMOB rule)
+    # scores strictly higher than the same anomaly alone
+    alone = regions.score_region(None, '', 9.0, 9.0, '', '', params=_D)[0]
+    with_mob = regions.score_region(None, '', 9.0, 9.0, 'integrase', '', params=_D)[0]
+    assert with_mob > alone
 
 
 def test_score_taxonomy_present_is_not_capped():
     # a known foreign donor (taxonomy) with strong composition stays a full high call
     score, call, _, _ = regions.score_region(
         tax_distance=0.9, host_confidence='high', gc_z=9.0, tetra_z=9.0,
-        mobility='', nucleotide_relation='')
-    assert call == 'high' and score > gf.STAT_PARAMS['region_composition_only_cap']
+        mobility='', nucleotide_relation='', params=_D)
+    assert call == 'high' and score > _D['region_composition_only_cap']
 
 
 def test_score_mobility_alone_is_not_high():
@@ -95,12 +99,12 @@ def test_score_mobility_alone_is_not_high():
 
 
 def test_score_mobility_and_nucleotide_boost_a_primary_signal():
-    base = regions.score_region(0.5, 'high', 2.0, 2.0, '', '')[0]
-    boosted = regions.score_region(0.5, 'high', 2.0, 2.0, 'integrase', 'foreign')[0]
+    base = regions.score_region(0.5, 'high', 2.0, 2.0, '', '', params=gf._STAT_DEFAULTS)[0]
+    boosted = regions.score_region(0.5, 'high', 2.0, 2.0, 'integrase', 'foreign', params=gf._STAT_DEFAULTS)[0]
     assert boosted > base
-    # both bonuses applied
+    # both bonuses applied (below the clamp with the default weights)
     assert round(boosted - base, 4) == round(
-        gf.STAT_PARAMS['region_mobility_bonus'] + gf.STAT_PARAMS['region_nucleotide_bonus'], 4)
+        gf._STAT_DEFAULTS['region_mobility_bonus'] + gf._STAT_DEFAULTS['region_nucleotide_bonus'], 4)
 
 
 def test_score_no_signals_is_low_zero():

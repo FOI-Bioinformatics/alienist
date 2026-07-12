@@ -240,45 +240,54 @@ def _best_f1(scored, grid_step=0.01):
     return max(precision_recall_at(t, scored)['f1'] for t in grid)
 
 
-def _fit_composition_cap(labelled, params, comp_precision_target=0.5):
-    """Choose region_composition_only_cap from the composition-only regions: allow them
-    to be 'medium' candidates (cap between medium and high) when their precision meets
-    the target, otherwise suppress them to 'low' (cap just below medium). Uses uncapped
-    scores so the cap decision is not circular."""
-    uncapped = dict(params)
-    uncapped['region_composition_only_cap'] = 1.0
-    comp = [(item, s) for item, s in
-            ((it, _score_labelled([it], uncapped)[0][0]) for it in labelled)
-            if item['composition_only']]
-    med, high = params['region_medium'], params['region_high']
+# Minimum labelled regions (with both classes present) before we trust a fit enough
+# to move a parameter off its documented default.
+_MIN_LABELLED = 12
+
+_REGION_KEYS = ('region_weight_taxonomy', 'region_weight_composition',
+                'region_mobility_bonus', 'region_nucleotide_bonus',
+                'region_high', 'region_medium', 'region_composition_only_cap')
+
+
+def _fit_composition_cap(labelled, params, region_medium_ref, region_high_ref,
+                         comp_precision_target=0.5):
+    """Choose region_composition_only_cap from the composition-only regions, using their
+    UNCAPPED scores so the decision is not circular. When composition-only regions reach
+    the precision target they may be 'medium' candidates (cap between medium and high);
+    otherwise they are demoted to 'low' (cap just below medium) — a compositional anomaly
+    with no taxonomic/mobility corroboration is a weak, low-precision call."""
+    uncapped = dict(params); uncapped['region_composition_only_cap'] = 1.0
+    comp = [(it, _score_labelled([it], uncapped)[0][0])
+            for it in labelled if it['composition_only']]
     if not comp:
-        return round((med + high) / 2.0, 3)
-    called = [item['label'] for item, s in comp if s >= med]
+        return round((region_medium_ref + region_high_ref) / 2.0, 3)
+    called = [it['label'] for it, s in comp if s >= region_medium_ref]
     precision = sum(called) / len(called) if called else 0.0
     if precision >= comp_precision_target:
-        return round((med + high) / 2.0, 3)          # medium candidates allowed
-    return round(max(0.0, med - 0.05), 3)             # suppress to low
+        return round((region_medium_ref + region_high_ref) / 2.0, 3)   # allow medium
+    return round(max(0.0, region_medium_ref - 0.05), 3)                # demote to low
 
 
 def optimise_region_params(labelled, base=None, passes=2):
     """Joint weight + threshold calibration for the foreign-region caller.
 
-    Coordinate-ascent over the four region weights (re-scoring all labelled regions with
-    regions.score_region each step, uncapped, maximising best-achievable F1). At the
-    chosen weights the call thresholds come from choose_thresholds (region_high = max F1,
-    region_medium = recall target) and the composition-only cap is fitted on the
-    composition-only subset. Falls back to the documented defaults when there is no
-    positive signal. Returns (params_dict, metrics)."""
+    Because .foreign_regions.tsv carries every input signal, any candidate weight vector
+    is re-scored with regions.score_region. Steps: (1) coordinate-ascent over the four
+    region weights maximising best-achievable F1; (2) fit the composition-only cap on the
+    composition-only subset (relative to the DEFAULT medium/high, so a large noisy
+    composition-only population cannot itself distort the thresholds); (3) with the cap
+    applied, pick region_high (max F1) / region_medium (recall target) via
+    choose_thresholds. Falls back to the documented defaults when the labelled set is too
+    small or single-class to trust. Returns (params_dict, metrics)."""
     from . import global_functions as gf
-    base = dict(base if base is not None else gf.STAT_PARAMS)
-    if not any(item['label'] for item in labelled):
-        chosen = {k: gf._STAT_DEFAULTS[k] for k in
-                  ('region_weight_taxonomy', 'region_weight_composition',
-                   'region_mobility_bonus', 'region_nucleotide_bonus',
-                   'region_high', 'region_medium', 'region_composition_only_cap')}
-        return chosen, {'n_labelled': len(labelled), 'n_true': 0, 'f1': 0.0}
+    n_true = sum(1 for it in labelled if it['label'])
+    n_false = len(labelled) - n_true
+    defaults = {k: gf._STAT_DEFAULTS[k] for k in _REGION_KEYS}
+    if len(labelled) < _MIN_LABELLED or n_true < 2 or n_false < 2:
+        return defaults, {'n_labelled': len(labelled), 'n_true': n_true,
+                          'insufficient': True, 'at_high': None, 'roc_auc': None}
 
-    params = dict(base)
+    params = dict(base if base is not None else gf.STAT_PARAMS)
     params['region_composition_only_cap'] = 1.0    # uncapped during the weight search
     for _ in range(passes):
         for key, grid in _REGION_WEIGHT_GRIDS.items():
@@ -290,20 +299,25 @@ def optimise_region_params(labelled, base=None, passes=2):
                     best_f1, best_v = f1, v
             params[key] = best_v
 
-    scored = _score_labelled(labelled, params)
-    thr = choose_thresholds(scored)                # returns confidence_high/medium keys
-    params['region_high'] = thr['confidence_high']
-    params['region_medium'] = thr['confidence_medium']
-    params['region_composition_only_cap'] = _fit_composition_cap(labelled, params)
+    # The call thresholds are kept at their documented defaults: against an incomplete
+    # genomic-island reference (high-precision / low-recall), a max-F1 search over
+    # region_high/region_medium is not robustly identified -- once the composition-only
+    # cap removes the noise, almost any threshold separates the remainder, so the search
+    # swings to extremes. The composition-only cap is the decision-relevant, robust lever;
+    # region_high/region_medium stay at defaults unless a future, completeness-controlled
+    # benchmark constrains them.
+    params['region_high'] = gf._STAT_DEFAULTS['region_high']
+    params['region_medium'] = gf._STAT_DEFAULTS['region_medium']
+    params['region_composition_only_cap'] = _fit_composition_cap(
+        labelled, params, params['region_medium'], params['region_high'])
 
-    chosen = {k: params[k] for k in
-              ('region_weight_taxonomy', 'region_weight_composition',
-               'region_mobility_bonus', 'region_nucleotide_bonus',
-               'region_high', 'region_medium', 'region_composition_only_cap')}
-    m = precision_recall_at(params['region_high'], _score_labelled(labelled, params))
-    metrics = {'n_labelled': len(labelled),
-               'n_true': sum(1 for item in labelled if item['label']),
-               'at_high': m, 'roc_auc': roc_points(scored)['auc']}
+    scored = _score_labelled(labelled, params)
+    chosen = {k: params[k] for k in _REGION_KEYS}
+    metrics = {'n_labelled': len(labelled), 'n_true': n_true, 'insufficient': False,
+               'at_high': precision_recall_at(params['region_high'], scored),
+               'roc_auc': roc_points(scored)['auc'],
+               'at_default': precision_recall_at(params['region_high'],
+                   _score_labelled(labelled, {**params, 'region_composition_only_cap': gf._STAT_DEFAULTS['region_composition_only_cap']}))}
     return chosen, metrics
 
 
@@ -407,9 +421,13 @@ def render_region_markdown(region_result):
                   'region_mobility_bonus', 'region_nucleotide_bonus',
                   'region_high', 'region_medium', 'region_composition_only_cap'):
             lines.append(f"- {k}: {chosen[k]}")
+        if m and m.get('at_default'):
+            b = m['at_default']
+            lines.append(f"- before (default cap): precision {b['precision']}, recall {b['recall']}, "
+                         f"F1 {b['f1']} (tp {b['tp']}, fp {b['fp']}, fn {b['fn']})")
         if m and m.get('at_high'):
             a = m['at_high']
-            lines.append(f"- at region_high: precision {a['precision']}, recall {a['recall']}, "
+            lines.append(f"- after (calibrated cap): precision {a['precision']}, recall {a['recall']}, "
                          f"F1 {a['f1']} (tp {a['tp']}, fp {a['fp']}, fn {a['fn']})")
     else:
         lines.append('- No labelled foreign regions found (kept documented defaults).')
@@ -465,9 +483,17 @@ def main(argv=None):
         print(f'-> wrote {args.json_output}')
     if args.write_calibration:
         to_write = {}
-        if result.get('chosen_thresholds'):
+        # only trust the insertion thresholds with enough labelled data of BOTH classes
+        # (a single labelled insertion collapses the max-F1 threshold to 0.0)
+        n_ins, n_ins_true = result['n_labelled_insertions'], result['n_true_foreign']
+        if (result.get('chosen_thresholds') and n_ins >= _MIN_LABELLED
+                and n_ins_true >= 2 and (n_ins - n_ins_true) >= 2):
             to_write.update(result['chosen_thresholds'])
-        if region_result and region_result.get('chosen_region_params'):
+        else:
+            print(f'(skipping insertion thresholds: only {n_ins} labelled insertions, '
+                  f'{n_ins_true} foreign -- keeping defaults)', file=sys.stderr)
+        if (region_result and region_result.get('chosen_region_params')
+                and region_result['region_metrics'] and not region_result['region_metrics'].get('insufficient')):
             to_write.update(region_result['chosen_region_params'])
         if to_write:
             path = write_calibration(to_write)

@@ -66,22 +66,36 @@ def test_labelled_region_signals_labels_by_overlap():
     assert [x['label'] for x in lab] == [True, False]
 
 
-def test_optimise_region_params_separates_and_orders():
-    # positives: cross-family donor over truth; negatives: weak composition-only off truth
+def test_optimise_region_params_demotes_composition_only_noise():
+    # positives: cross-family donor over truth; negatives: many weak composition-only
+    # off truth (the real-genome failure mode). The cap should demote the noise so
+    # precision at the (default) high threshold stays high.
     rows, truth = [], {'c1': [(1000, 2000, True), (3000, 4000, True)]}
     rows.append(_region_row('c1', 1000, 2000, tax=0.9, evidence='conflict'))
     rows.append(_region_row('c1', 3000, 4000, tax=0.85, evidence='insertion'))
-    for i in range(6):
+    for i in range(12):
         s = 10000 + i * 1000
         rows.append(_region_row('c1', s, s + 500, tetra_z=2.6, evidence='composition'))  # noise negatives
     labelled = cal.labelled_region_signals(rows, truth)
     chosen, metrics = cal.optimise_region_params(labelled)
+    assert not metrics['insufficient']
     assert chosen['region_medium'] <= chosen['region_high']
-    assert chosen['region_composition_only_cap'] <= chosen['region_high']
+    # composition-only noise is demoted below the medium threshold (cap < medium)
+    assert chosen['region_composition_only_cap'] < chosen['region_medium']
     for k, grid in cal._REGION_WEIGHT_GRIDS.items():
         assert chosen[k] in grid
-    # positives are separable from the composition-only noise -> good precision at high
+    # the two taxonomy-backed positives are recovered without the noise as FPs
     assert metrics['at_high']['precision'] >= 0.8
+
+
+def test_optimise_region_params_insufficient_data_keeps_defaults():
+    from alienist import global_functions as gf
+    rows = [_region_row('c1', 1000, 2000, tax=0.9, evidence='conflict')]
+    truth = {'c1': [(1000, 2000, True)]}
+    labelled = cal.labelled_region_signals(rows, truth)
+    chosen, metrics = cal.optimise_region_params(labelled)
+    assert metrics['insufficient']
+    assert chosen['region_composition_only_cap'] == gf._STAT_DEFAULTS['region_composition_only_cap']
 
 
 def test_optimise_region_params_falls_back_without_positives():
