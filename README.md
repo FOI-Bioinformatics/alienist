@@ -1,9 +1,11 @@
 # Alienist
 
 Alienist determines the organism(s) present in a DNA/protein assembly and detects
-foreign insertions. It aligns query sequences against UniProt protein databases
-with DIAMOND, assigns organisms per contig, and identifies inserted or contaminating
-sequences together with an estimate of how likely each insertion is foreign.
+foreign DNA — insertions, contamination, and genomic islands. It aligns query
+sequences against UniProt protein databases with DIAMOND, assigns organisms per
+contig, and reports a single ranked list of foreign regions
+(`<basename>.foreign_regions.tsv`) that fuses gene insertions, organism conflicts,
+compositional anomalies, and mobility genes, each with a confidence and a call.
 
 ## Installation
 
@@ -63,10 +65,18 @@ alienist align --database swissprot.dmnd --query query.fasta --output query.blas
 # assign organisms and detect foreign sequences
 alienist parse --database swissprot.sql --input query.blast --output alienist_out \
     --basename query --query query.fasta
+# -> ranked foreign calls in alienist_out/query.foreign_regions.tsv
 
 # render an HTML report (requires the "report" extra)
 alienist report --input alienist_out --basename query
 ```
+
+The primary result is `<basename>.foreign_regions.tsv`: one ranked list of foreign
+regions, so foreign DNA that does not interrupt a single gene — intergenic inserts,
+multi-gene islands, prophage, contig-edge elements — is detected too, not only the
+per-gene insertions in `<basename>.ins.tsv`. A compositional anomaly with no
+taxonomic or mobility corroboration is reported as a low-confidence candidate rather
+than a confident foreign call (a calibrated default, see below).
 
 For large databases such as TrEMBL, the two-pass `screen` workflow is faster:
 
@@ -89,7 +99,7 @@ alienist screen --query query.fasta --database trembl.dmnd --metadata trembl.sql
 | `screen` | Two-pass workflow: fast whole-assembly pass, then a sensitive re-alignment of insertion regions |
 | `report` | Render a self-contained HTML report from a `parse` output directory |
 | `classify` | Name foreign DNA with no protein hit, using a sourmash nucleotide database |
-| `calibrate` | Tune the insertion-confidence thresholds against a labelled benchmark |
+| `calibrate` | Tune the insertion- and region-call thresholds against a labelled benchmark |
 | `evaluate` | Quantify performance against a labelled benchmark |
 
 Run any command with `--help` for its options. The full workflow and the optional
@@ -124,6 +134,14 @@ Per run, written to `<output>/<basename>.*`:
   GC/tetranucleotide anomaly scan (`<basename>.composition.tsv`) that flags
   compositionally atypical regions independent of protein hits, complementing the
   protein-family foreign detection.
+- The unified foreign-region caller is on by default (disable with
+  `--no_foreign_regions`; `--region_merge_gap` coalesces adjacent features).
+  `--min_donor_identity` admits a divergent foreign organism — matched only to a
+  distant relative below `--expected_ident` — so it still wins its range and is
+  reported. The call thresholds and the composition-only cap live in
+  `alienist/_calibration.json` (calibrated against a genomic-island benchmark; see
+  [docs/2026-07-12-region-calibration.md](docs/2026-07-12-region-calibration.md)) and
+  are re-tunable with `alienist calibrate --write_calibration`.
 
 ## Example data
 
