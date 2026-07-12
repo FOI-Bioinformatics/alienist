@@ -54,6 +54,91 @@ software_description = '''
 ##/
 
 ## Function to execute strategy
+def _collect_candidate_hits(input_diamond_idxs, ident_ignore_thresh, exclude_ranges_with_taxids):
+    """First overlap-range pass. Over the query-coordinate overlap ranges of the
+    input alignments, collect the candidate hit ranges and identities per taxid
+    (the best alignment per taxid within each range; each diamond hit counted once).
+    Ranges whose members include an excluded taxid (a previous winner) are skipped.
+    Reads the module-level diamond_idx_hits / identity_key_to_use.
+    Returns (taxids_hits_ranges, taxids_hits_idents)."""
+    qname_qRanges = {}
+    for diamond_idx in input_diamond_idxs:
+        diamond_entry = diamond_idx_hits[diamond_idx]
+        if diamond_entry[identity_key_to_use] < ident_ignore_thresh:
+            continue
+        qname = diamond_entry['qname']
+        qcoords = diamond_entry['qcoords']
+        global_functions.init(qname_qRanges, qname, [])
+        qname_qRanges[qname].append([qcoords[0], diamond_idx, qcoords[-1]])
+
+    taxids_hits_ranges = {}   # taxid -> [[qstart, qname, qend], ...]
+    taxids_hits_idents = {}   # taxid -> [ident, ...]
+    diamond_idxs_data_saved = set()  # so a hit spanning several overlap ranges is counted once
+    for qname, qRanges in qname_qRanges.items():
+        for rangee in global_functions.computeOvlpRanges_wIdxs(qRanges):
+            taxid_diamond_idxs = {}
+            for diamond_idx in rangee[1]:
+                taxid = diamond_idx_hits[diamond_idx]['taxid']
+                global_functions.init(taxid_diamond_idxs, taxid, set())
+                taxid_diamond_idxs[taxid].add(diamond_idx)
+            # skip a range owned by a previous winner (excluded taxid)
+            if set(taxid_diamond_idxs).intersection(exclude_ranges_with_taxids):
+                continue
+            for taxid, diamond_idxs in taxid_diamond_idxs.items():
+                # best alignment for this taxid within this range
+                best = max((diamond_idx_hits[i] for i in diamond_idxs),
+                           key=lambda x: x[identity_key_to_use])
+                if best['idx'] not in diamond_idxs_data_saved:
+                    global_functions.init(taxids_hits_ranges, taxid, [])
+                    taxids_hits_ranges[taxid].append([rangee[0], qname, rangee[-1]])
+                    global_functions.init(taxids_hits_idents, taxid, [])
+                    taxids_hits_idents[taxid].append(best[identity_key_to_use])
+                    diamond_idxs_data_saved.add(best['idx'])
+    return taxids_hits_ranges, taxids_hits_idents
+
+
+def _winner_ranges(input_diamond_idxs, candidate_winner, exclude_ranges_with_taxids):
+    """Second overlap-range pass. Restricted to the winning taxid (and any excluded
+    previous winners), compute the winner's merged query ranges and the set of its
+    diamond indices, skipping ranges that contain an excluded taxid. Reads the
+    module-level diamond_idx_hits. Returns (qRanges_winner, diamond_idxs_winner)."""
+    qname_qRanges = {}
+    for diamond_idx in input_diamond_idxs:
+        diamond_entry = diamond_idx_hits[diamond_idx]
+        taxid = diamond_entry['taxid']
+        if taxid != candidate_winner and taxid not in exclude_ranges_with_taxids:
+            continue
+        qname = diamond_entry['qname']
+        qcoords = diamond_entry['qcoords']
+        global_functions.init(qname_qRanges, qname, [])
+        qname_qRanges[qname].append([qcoords[0], diamond_idx, qcoords[-1]])
+
+    qRanges_winner = {}       # qname -> merged winner ranges
+    diamond_idxs_winner = set()
+    for qname, qRanges in qname_qRanges.items():
+        for rangee in global_functions.computeOvlpRanges_wIdxs(qRanges):
+            taxid_diamond_idxs = {}
+            for diamond_idx in rangee[1]:
+                taxid = diamond_idx_hits[diamond_idx]['taxid']
+                global_functions.init(taxid_diamond_idxs, taxid, set())
+                taxid_diamond_idxs[taxid].add(diamond_idx)
+            if set(taxid_diamond_idxs).intersection(exclude_ranges_with_taxids):
+                continue
+            for taxid, diamond_idxs in taxid_diamond_idxs.items():
+                # chain to the previous range if adjacent, else start a new one
+                if qname in qRanges_winner and qRanges_winner[qname][-1][-1] == rangee[0]:
+                    qRanges_winner[qname][-1][-1] = rangee[-1]
+                else:
+                    global_functions.init(qRanges_winner, qname, [])
+                    qRanges_winner[qname].append([rangee[0], rangee[-1]])
+                diamond_idxs_winner.update(diamond_idxs)
+                # invariant: after the exclude filter, only the winner taxid remains
+                if taxid != candidate_winner:
+                    print('WARNING: While getting winner ranges and alignments, processed an entry from another taxid! This is not supposed to happen')
+                    sys.exit(1)
+    return qRanges_winner, diamond_idxs_winner
+
+
 def get_winner(input_diamond_idxs,expected_ident=90,ident_ignore_thresh=0,exclude_ranges_with_taxids=set(),sort_method='number'):
     """
     Arguments:
@@ -63,8 +148,6 @@ def get_winner(input_diamond_idxs,expected_ident=90,ident_ignore_thresh=0,exclud
         exclude_ranges_with_taxids: taxids of which the alignment query coordinate ranges should be excluded. I.e., the winner of a previous run can be input to discover best hits to other organisms.
         sort_method: sorting method to use, by number of proteins assigned or by identity to _whole_ protein
     """
-    
-    ## Determine sorting method to use
     # pre-compute means to avoid redundant computation during sort
     def _precompute_sort_key(items, sort_method):
         precomputed = {taxid: mean(idents) for taxid, idents in items.items()}
@@ -72,192 +155,46 @@ def get_winner(input_diamond_idxs,expected_ident=90,ident_ignore_thresh=0,exclud
             return lambda entry: (len(entry[1]), precomputed[entry[0]], taxids_numBP_mapped_tot[entry[0]])
         else: # 'identity'
             return lambda entry: (precomputed[entry[0]], len(entry[1]), taxids_numBP_mapped_tot[entry[0]])
-    ##/
-    
-    ## Get secondary candidates (overlapranges, look outside top candidate)
-    # init qRanges
-    qname_qRanges = {} # qname -> ranges of query coordinates
-    for diamond_idx in input_diamond_idxs:
-        diamond_entry = diamond_idx_hits[diamond_idx]
-        taxid = diamond_entry['taxid']
-        qcoords = diamond_entry['qcoords']
-        qname = diamond_entry['qname']
-        ident = diamond_entry[identity_key_to_use]
-        rname = diamond_entry['rname']
-        
-        # check if user wants to filter out very poor alignments
-        if ident < ident_ignore_thresh: continue
-        #/
-        
-        global_functions.init(qname_qRanges,qname,[])
-        qname_qRanges[qname].append([qcoords[0],diamond_idx,qcoords[-1]])
-    #/
-    # compute overlaps, find secondary taxids
-    exclude_ranges = {} # qname -> ranges, keep track of which ranges were ignored due to input taxids to exclude
-    taxids_hits_ranges = {} # taxid -> [qstart,qname,qend], keep taxid hits as arrays to make convenient sorting
-    taxids_hits_idents = {} # taxid -> [rangee_ident]
-    diamond_idxs_data_saved = set() # keep track of which diamond idxs have been counted already to not double-count indxs that span multiple ovlpRanges
-    for qname,qRanges in qname_qRanges.items():
-        qOvlps = global_functions.computeOvlpRanges_wIdxs(qRanges)
-        for rangee in qOvlps:
-            # sort rangee members by taxid
-            taxid_diamond_idxs = {}
-            for diamond_idx in rangee[1]:
-                diamond_entry = diamond_idx_hits[diamond_idx]
-                taxid = diamond_entry['taxid']
-                global_functions.init(taxid_diamond_idxs,taxid,set())
-                taxid_diamond_idxs[taxid].add(diamond_idx)
-            #/
-            # if rangee contains a taxid to exclude (i.e., a previous winner taxid), then save rangee at "exclude_ranges". chain to previous rangee if adjacent.
-            if len(set(taxid_diamond_idxs).intersection(set(exclude_ranges_with_taxids))) > 0:
-                if exclude_ranges and qname in exclude_ranges and exclude_ranges[qname][-1][-1] == rangee[0]: # chain to previous
-                    exclude_ranges[qname][-1][-1] = rangee[-1]
-                else: # else, start new
-                    global_functions.init(exclude_ranges,qname,[])
-                    exclude_ranges[qname].append([rangee[0],rangee[-1]])
-                continue
-            #/
-            # save data
-            for taxid,diamond_idxs in taxid_diamond_idxs.items():
-                # get diamond entries
-                diamond_entries = []
-                for diamond_idx in diamond_idxs:
-                    diamond_entries.append(diamond_idx_hits[diamond_idx])
-                #/
-                # if multiple diamond-entries exist for this taxid at this range then get the best alignment
-                diamond_entry_select = sorted(diamond_entries,key=lambda x: x[identity_key_to_use],reverse=True)[0]
-                ident = diamond_entry_select[identity_key_to_use]
-                diamond_entry_select_idx = diamond_entry_select['idx']
-                #/
-                # save
-                if not diamond_entry_select_idx in diamond_idxs_data_saved:
-                    global_functions.init(taxids_hits_ranges,taxid,[])
-                    taxids_hits_ranges[taxid].append([rangee[0],qname,rangee[-1]])
-                    
-                    global_functions.init(taxids_hits_idents,taxid,[])
-                    taxids_hits_idents[taxid].append(ident)
-                    
-                    diamond_idxs_data_saved.add(diamond_entry_select_idx)
-                #/
-            #/
-    #/
-    # filter protein hits based on identity
-    taxids_hits_idents_filt = {} # taxid -> [rangee ident]
-    taxids_hits_ranges_filt = {} # taxid -> ranges
-    for taxid,idents in taxids_hits_idents.items():
-        # get filtered idents/ranges
-        idents_filt = []
-        ranges_filt = []
-        for enum,ident in enumerate(idents):
-            if ident > expected_ident:
-                idents_filt.append(ident)
-                
-                rangee = taxids_hits_ranges[taxid][enum]
-                ranges_filt.append(rangee)
-        #/
-        # save if there are valid entries
+
+    # First pass: candidate hit ranges/identities per taxid (secondary candidates too),
+    # excluding ranges owned by a previous winner.
+    _taxids_hits_ranges, taxids_hits_idents = _collect_candidate_hits(
+        input_diamond_idxs, ident_ignore_thresh, exclude_ranges_with_taxids)
+
+    # keep only taxids with at least one hit above the assignment identity threshold
+    taxids_hits_idents_filt = {}
+    for taxid, idents in taxids_hits_idents.items():
+        idents_filt = [ident for ident in idents if ident > expected_ident]
         if idents_filt:
             taxids_hits_idents_filt[taxid] = idents_filt
-            taxids_hits_ranges_filt[taxid] = ranges_filt
-        #/
-    #/
-    # calc numBP of filtered hits
-    taxids_hits_numBPs_filt = {}
-    for taxid,ranges in taxids_hits_ranges_filt.items():
-        for rangee in ranges:
-            global_functions.init(taxids_hits_numBPs_filt,taxid,0)
-            taxids_hits_numBPs_filt[taxid] += rangee[-1]-rangee[0]
-    #/
-    # sort candidates, based on 1/ most proteins assigned, 2/ highest mean identity, 3/ highest overall metric (identity/numBP/whatever)
-    sort_key_fn = _precompute_sort_key(taxids_hits_idents_filt, sort_method)
-    candidates_sorted = sorted(taxids_hits_idents_filt.items(),key=sort_key_fn,reverse=True)
-    #/
-    # return empty if there are no candidates
+
+    # sort candidates: 1/ most proteins assigned, 2/ highest mean identity, 3/ most mapped bp
+    candidates_sorted = sorted(taxids_hits_idents_filt.items(),
+                               key=_precompute_sort_key(taxids_hits_idents_filt, sort_method),
+                               reverse=True)
     if not candidates_sorted:
         return False
-    #/
-    # get best candidate
     candidate_winner = candidates_sorted[0][0]
-    #/
-    # compute the LCA over candidates whose median identity ties with the winner (within lca_margin).
-    # This exposes taxonomic ambiguity instead of silently committing to one best hit.
-    # Median (not mean) for consistency with assignment_confidence, which grades the
-    # same identity signal, and for robustness to a few outlier hits.
+
+    # LCA over candidates whose median identity ties with the winner (within lca_margin),
+    # exposing taxonomic ambiguity instead of silently committing to one best hit. Median
+    # (not mean) for consistency with assignment_confidence and robustness to outliers.
     winner_median_ident = median(taxids_hits_idents_filt[candidate_winner])
     tied_taxids = [taxid for taxid,idents in taxids_hits_idents_filt.items()
                    if median(idents) >= winner_median_ident - lca_margin]
     tied_lineages = [taxids_sID_entry[taxid]['organism_classification'] for taxid in tied_taxids
                      if taxid in taxids_sID_entry]
     lca_lineage = global_functions.lca_of_lineages(tied_lineages)
-    #/
-    ## get ranges for candidate
-    # init qranges
-    qname_qRanges = {} # qname -> ranges of query coordinates
-    for diamond_idx in input_diamond_idxs:
-        diamond_entry = diamond_idx_hits[diamond_idx]
-        taxid = diamond_entry['taxid']
-        # skip this entry if it was not the ctg winner or part of previous winners (exclude-taxids)
-        if not taxid == candidate_winner and not taxid in exclude_ranges_with_taxids: continue
-        #/
-        qcoords = diamond_entry['qcoords']
-        global_functions.init(qname_qRanges,qname,[])
-        qname_qRanges[qname].append([qcoords[0],diamond_idx,qcoords[-1]])
-    #/
-    # compute overlaps and get ranges for winner, excluding previous winners
-    qRanges_winner = {} # qname -> ranges, save ranges where winner exists (without ranges of exclude-ranges, if exclude-taxids is supplied to function)
-    diamond_idxs_winner = set() # save diamond_idxs of winner
-    for qname,qRanges in qname_qRanges.items():
-        qOvlps = global_functions.computeOvlpRanges_wIdxs(qRanges)
-        for rangee in qOvlps:
-            # sort rangee members by taxid
-            taxid_diamond_idxs = {}
-            for diamond_idx in rangee[1]:
-                diamond_entry = diamond_idx_hits[diamond_idx]
-                taxid = diamond_entry['taxid']
-                global_functions.init(taxid_diamond_idxs,taxid,set())
-                taxid_diamond_idxs[taxid].add(diamond_idx)
-            #/
-            # if rangee contains a taxid to exclude (i.e., a previous winner taxid) then skip
-            if len(set(taxid_diamond_idxs).intersection(set(exclude_ranges_with_taxids))) > 0:
-                continue
-            #/
-            # save data
-            for taxid,diamond_idxs in taxid_diamond_idxs.items():
-                ## save qRanges
-                # check if chain to previous
-                if qRanges_winner and qname in qRanges_winner and qRanges_winner[qname][-1][-1] == rangee[0]:
-                    qRanges_winner[qname][-1][-1] = rangee[-1]
-                #/
-                # else, start new
-                else:
-                    global_functions.init(qRanges_winner,qname,[])
-                    qRanges_winner[qname].append([rangee[0],rangee[-1]])
-                #/
-                ##/
-                # Save diamond idxs
-                diamond_idxs_winner.update(diamond_idxs)
-                #/
-                ## invariant: never expect a taxid that is not the winner here
-                if not taxid == candidate_winner:
-                    print('WARNING: While getting winner ranges and alignments, processed an entry from another taxid! This is not supposed to happen')
-                    sys.exit(1)
-                ##/
-            #/
-    #/
-    # Compute number of base pairs for ranges
-    qRanges_winner_numBP = 0
-    for qname,ranges in qRanges_winner.items():
-        for rangee in ranges:
-            qRanges_winner_numBP += rangee[-1]-rangee[0]
-    #/
-    ##/
-    # compile return
-    tmp_return = {'winner':candidate_winner,'ranges':qRanges_winner,'numBP':qRanges_winner_numBP,'diamond_idxs':diamond_idxs_winner,
-                  'lca_lineage':lca_lineage,'num_tied_candidates':len(tied_taxids),'tied_taxids':tied_taxids}
-    return tmp_return
 
-    #/
-##/
+    # Second pass: the winner's merged query ranges and its diamond indices.
+    qRanges_winner, diamond_idxs_winner = _winner_ranges(
+        input_diamond_idxs, candidate_winner, exclude_ranges_with_taxids)
+    qRanges_winner_numBP = sum(rangee[-1] - rangee[0]
+                               for ranges in qRanges_winner.values() for rangee in ranges)
+
+    return {'winner':candidate_winner,'ranges':qRanges_winner,'numBP':qRanges_winner_numBP,
+            'diamond_idxs':diamond_idxs_winner,'lca_lineage':lca_lineage,
+            'num_tied_candidates':len(tied_taxids),'tied_taxids':tied_taxids}
 
 
 ## Assign contigs with winner organisms (find best organism, mark regions as "taken", repeat until no new organisms are assigned)

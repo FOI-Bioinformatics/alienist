@@ -128,6 +128,32 @@ def test_get_winner_selects_organism_with_more_proteins(monkeypatch):
     assert result['diamond_idxs'] == {'d0', 'd1'}
 
 
+def test_get_winner_excludes_previous_winner(monkeypatch):
+    # taxid 1 (two hits) and taxid 2 (one hit) at disjoint ranges on one contig.
+    # A first pass wins taxid 1; re-running with taxid 1 excluded (the iterative
+    # assignment mechanism) must surface taxid 2 from the remaining ranges.
+    entries = {
+        'd0': _entry('d0', 1, 1, 100, 95.0),
+        'd1': _entry('d1', 1, 200, 300, 95.0),
+        'd2': _entry('d2', 2, 400, 500, 95.0),
+    }
+    monkeypatch.setattr(parse, 'diamond_idx_hits', entries, raising=False)
+    monkeypatch.setattr(parse, 'identity_key_to_use', 'ident_protein', raising=False)
+    monkeypatch.setattr(parse, 'lca_margin', 2.0, raising=False)
+    monkeypatch.setattr(parse, 'taxids_sID_entry', {
+        1: {'organism_classification': ['Bacteria', 'Proteobacteria', 'Escherichia']},
+        2: {'organism_classification': ['Bacteria', 'Firmicutes', 'Bacillus']},
+    }, raising=False)
+    monkeypatch.setattr(parse, 'taxids_numBP_mapped_tot', {1: 200, 2: 100}, raising=False)
+
+    first = parse.get_winner(set(entries), expected_ident=90)
+    assert first['winner'] == 1
+    second = parse.get_winner(set(entries), expected_ident=90,
+                              exclude_ranges_with_taxids={1})
+    assert second and second['winner'] == 2
+    assert second['diamond_idxs'] == {'d2'}
+
+
 def test_get_winner_returns_false_when_all_below_threshold(monkeypatch):
     entries = {'d0': _entry('d0', 1, 1, 100, 50.0)}   # below expected_ident
     monkeypatch.setattr(parse, 'diamond_idx_hits', entries, raising=False)
