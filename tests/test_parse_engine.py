@@ -1,0 +1,139 @@
+"""In-process unit tests for the parse engine.
+
+Tier-2 made alienist.parse importable with a main(argv) entry point, so the core
+engine can now be exercised WITHOUT shelling out. These tests call parse.main()
+directly (giving real line coverage of the engine) and unit-test get_winner's
+organism-selection logic against hand-built module state.
+
+No DIAMOND, no network; fully deterministic.
+"""
+
+import alienist.parse as parse
+from alienist import global_functions as gf
+
+
+# DIAMOND outfmt-6 columns parse.py expects:
+# qseqid sseqid pident length mismatch gapopen qstart qend sstart send
+# evalue bitscore qstrand qseq_gapped sseq_gapped
+HOST_QSEQ = 'M' * 40 + 'I' * 40 + 'M' * 40
+HOST_RSEQ = 'M' * 40 + '-' * 40 + 'M' * 40
+ECO = 'Bacteria;Proteobacteria;Gammaproteobacteria;Enterobacterales;Enterobacteriaceae;Escherichia'
+BAC = 'Bacteria;Firmicutes;Bacilli;Bacillales;Bacillaceae;Bacillus'
+
+
+def _row(fields):
+    return '\t'.join(str(f) for f in fields)
+
+
+def _write_fixture(tmp_path):
+    """A host gene with a 40-codon gap (insertion) and a different-family donor
+    covering the inserted region -> a detectable foreign insertion."""
+    blast = tmp_path / 'aln.blast'
+    blast.write_text('\n'.join([
+        _row(['ctg1', 'HOSTP', 70.0, 120, 0, 1, 1, 360, 1, 80, 1e-50, 200.0, '+', HOST_QSEQ, HOST_RSEQ]),
+        _row(['ctg1', 'FOREIGNP', 98.0, 40, 0, 0, 121, 240, 1, 40, 1e-40, 150.0, '+', 'F' * 40, 'F' * 40]),
+    ]) + '\n')
+    meta = tmp_path / 'metadata.tsv'
+    meta.write_text('\n'.join([
+        'id\ttaxonomy_id\torganism\torganism_classification\tsequence_length',
+        f'HOSTP\t100\tHost organism\t{ECO}\t80',
+        f'FOREIGNP\t200\tForeign organism\t{BAC}\t40',
+    ]) + '\n')
+    return str(blast), str(meta)
+
+
+def _read_tsv(path):
+    return gf.read_tsv(str(path))
+
+
+# ---- main(argv) in-process -------------------------------------------------
+
+def test_main_returns_zero_and_detects_foreign_insertion(tmp_path):
+    blast, meta = _write_fixture(tmp_path)
+    out = tmp_path / 'out'
+    rc = parse.main(['-i', blast, '-s', meta, '-o', str(out), '-b', 'x',
+                     '--metadata_format', 'tsv'])
+    assert rc == 0
+    ins = _read_tsv(out / 'x.ins.tsv')
+    foreign = [r for r in ins if r['ins_name'] == 'FOREIGNP']
+    assert foreign, f'foreign insertion not detected: {ins}'
+    assert foreign[0]['foreign_insertion'] == 'True'
+    assert foreign[0]['ins_site'] == 'HOSTP'
+
+
+def test_main_reports_lca_and_assignment_confidence(tmp_path):
+    blast, meta = _write_fixture(tmp_path)
+    out = tmp_path / 'out'
+    assert parse.main(['-i', blast, '-s', meta, '-o', str(out), '-b', 'x',
+                       '--metadata_format', 'tsv']) == 0
+    q = _read_tsv(out / 'x.query.tsv')
+    assert q, 'expected query rows'
+    # the reference-bias columns are emitted and the tied host/foreign share Bacteria
+    assert {'lca', 'num_tied_candidates', 'resolved_rank', 'assignment_confidence'} <= set(q[0])
+    assert any(r['lca'] == 'Bacteria' and int(r['num_tied_candidates']) >= 2 for r in q)
+
+
+def test_main_returns_one_on_missing_input(tmp_path):
+    rc = parse.main(['-i', str(tmp_path / 'nope.blast'), '-s', str(tmp_path / 'nope.tsv'),
+                     '-o', str(tmp_path / 'out')])
+    assert rc == 1
+
+
+def test_main_returns_one_on_bad_metadata_columns(tmp_path):
+    blast, _ = _write_fixture(tmp_path)
+    bad = tmp_path / 'bad.tsv'
+    bad.write_text('id\torganism\n' 'HOSTP\tHost\n')   # missing required columns
+    rc = parse.main(['-i', blast, '-s', str(bad), '-o', str(tmp_path / 'out'),
+                     '-b', 'x', '--metadata_format', 'tsv'])
+    assert rc == 1
+
+
+def test_main_is_repeatable_in_process(tmp_path):
+    # module-global engine state must be reset per call (Tier-2 guarantee)
+    blast, meta = _write_fixture(tmp_path)
+    for i in range(2):
+        out = tmp_path / f'out{i}'
+        assert parse.main(['-i', blast, '-s', meta, '-o', str(out), '-b', 'x',
+                           '--metadata_format', 'tsv']) == 0
+        ins = _read_tsv(out / 'x.ins.tsv')
+        assert any(r['ins_name'] == 'FOREIGNP' for r in ins)
+
+
+# ---- get_winner unit test (hand-built module state) ------------------------
+
+def _entry(idx, taxid, qstart, qend, ident):
+    return {'idx': idx, 'taxid': taxid, 'qname': 'ctg', 'qcoords': [qstart, qend],
+            'rname': f'r{idx}', 'ident_protein': ident}
+
+
+def test_get_winner_selects_organism_with_more_proteins(monkeypatch):
+    # taxid 1 has two non-overlapping high-identity hits, taxid 2 has one.
+    # get_winner sorts by (#proteins, mean identity, total mapped bp), so taxid 1 wins.
+    entries = {
+        'd0': _entry('d0', 1, 1, 100, 95.0),
+        'd1': _entry('d1', 1, 200, 300, 95.0),
+        'd2': _entry('d2', 2, 400, 500, 95.0),
+    }
+    monkeypatch.setattr(parse, 'diamond_idx_hits', entries, raising=False)
+    monkeypatch.setattr(parse, 'identity_key_to_use', 'ident_protein', raising=False)
+    monkeypatch.setattr(parse, 'lca_margin', 2.0, raising=False)
+    monkeypatch.setattr(parse, 'taxids_sID_entry', {
+        1: {'organism_classification': ['Bacteria', 'Proteobacteria', 'Escherichia']},
+        2: {'organism_classification': ['Bacteria', 'Firmicutes', 'Bacillus']},
+    }, raising=False)
+    monkeypatch.setattr(parse, 'taxids_numBP_mapped_tot', {1: 200, 2: 100}, raising=False)
+
+    result = parse.get_winner(set(entries), expected_ident=90)
+    assert result and result['winner'] == 1
+    assert result['diamond_idxs'] == {'d0', 'd1'}
+
+
+def test_get_winner_returns_false_when_all_below_threshold(monkeypatch):
+    entries = {'d0': _entry('d0', 1, 1, 100, 50.0)}   # below expected_ident
+    monkeypatch.setattr(parse, 'diamond_idx_hits', entries, raising=False)
+    monkeypatch.setattr(parse, 'identity_key_to_use', 'ident_protein', raising=False)
+    monkeypatch.setattr(parse, 'lca_margin', 2.0, raising=False)
+    monkeypatch.setattr(parse, 'taxids_sID_entry',
+                        {1: {'organism_classification': ['Bacteria']}}, raising=False)
+    monkeypatch.setattr(parse, 'taxids_numBP_mapped_tot', {1: 100}, raising=False)
+    assert parse.get_winner(set(entries), expected_ident=90) is False

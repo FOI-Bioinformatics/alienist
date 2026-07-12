@@ -32,7 +32,10 @@ jobs:
       - name: Run test suite
         # Unit/CLI/parse-fixture tests use synthetic fixtures and do not require
         # DIAMOND; the diamond-gated two-pass tests are skipped in this job.
-        run: python -m pytest -q
+        # A coverage floor guards against regressions in the non-DIAMOND paths
+        # (the engine sits at ~60% here; the DIAMOND-only modules are exercised
+        # in the integration job below).
+        run: python -m pytest -q --cov=alienist --cov-report=term-missing --cov-fail-under=55
 
   integration:
     # Exercises the two-pass `screen` workflow against a real DIAMOND binary.
