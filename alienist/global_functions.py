@@ -159,6 +159,11 @@ _STAT_DEFAULTS = {
     'region_nucleotide_bonus': 0.20,   # additive bonus when the nucleotide layer calls it foreign-to-host
     'region_high': 0.60,               # fused score >= -> 'high'
     'region_medium': 0.35,             # fused score >= -> 'medium', else 'low'
+    # a compositional anomaly with no taxonomic / protein corroboration is a weak,
+    # high-recall signal (real genomes have plenty of natural GC/tetranucleotide
+    # variation), so it is capped below the 'high' threshold: it can be a 'medium'
+    # candidate but not a confident foreign call on its own.
+    'region_composition_only_cap': 0.55,
 }
 
 

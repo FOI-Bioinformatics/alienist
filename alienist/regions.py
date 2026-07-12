@@ -87,7 +87,9 @@ def score_region(tax_distance, host_confidence, gc_z, tetra_z, mobility,
       - taxonomy:    host-vs-donor taxonomic distance in [0, 1], damped by the host
                      assignment confidence. Pass None when no donor family is known.
       - composition: normalised max of |gc_z| and |tetra_z| (window robust z-scores).
-                     Pass None for a signal that is unavailable.
+                     Pass None for a signal that is unavailable. On its own (no
+                     taxonomy), it is capped below the 'high' threshold, since a
+                     compositional anomaly with no corroboration is a weak signal.
     Corroborating signals (bounded additive bonuses; cannot reach a high call alone):
       - mobility:            a mobility gene / element overlaps the region (truthy).
       - nucleotide_relation: 'foreign' (bonus), 'host' or '' (none) from the sourmash layer.
@@ -118,6 +120,11 @@ def score_region(tax_distance, host_confidence, gc_z, tetra_z, mobility,
     if primary:
         wsum = sum(w for w, _, _ in primary)
         score = sum(w * v for w, v, _ in primary) / wsum
+        # composition with no taxonomic corroboration is a weak standalone signal:
+        # cap it below the 'high' threshold so a noisy anomaly cannot over-call. A
+        # mobility / nucleotide bonus below can still lift a corroborated region.
+        if tax_distance is None:
+            score = min(score, P['region_composition_only_cap'])
     else:
         score = 0.0
 
