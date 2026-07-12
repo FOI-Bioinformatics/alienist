@@ -99,6 +99,34 @@ def open_maybe_gzip(path):
     return gzip.open(path, 'rt') if path.endswith('.gz') else open(path, 'r')
 ###/
 
+### Read a TSV with a header row into a list of dict rows
+def read_tsv(path):
+    """Read a tab-separated file with a header row into a list of dicts.
+
+    Returns [] when the file is missing (so callers can treat an absent optional
+    output as empty). Short rows are padded with '' rather than None, so a
+    downstream `row.get(col)` never returns None for a truncated line."""
+    import csv
+    import os
+    if not os.path.exists(path):
+        return []
+    with open(path) as fo:
+        return list(csv.DictReader(fo, delimiter='\t', restval=''))
+###/
+
+### Parse a "start-end" coordinate string into an ordered (start, end) tuple
+def parse_coords(text):
+    """Parse a 'start-end' (or bare 'start') coordinate string into (start, end),
+    ordered low-high. Returns None when the string is not parseable."""
+    try:
+        parts = str(text).split('-')
+        start = int(parts[0])
+        end = int(parts[-1])
+        return min(start, end), max(start, end)
+    except (ValueError, IndexError):
+        return None
+###/
+
 ### Statistical constants and calibration
 # Single source of truth for the scoring thresholds and weights that were
 # previously scattered as inline magic numbers. Defaults below are the documented

@@ -4,7 +4,6 @@ import os
 import sys
 import argparse
 import re
-import gzip
 import sqlite3
 import json
 import ast
@@ -196,18 +195,12 @@ print(f'Using metadata format: {database_format}')
 ###/
 
 ### Parse uniprot database
-## Helper to open the DIAMOND alignment file (plain or gzipped)
-def open_diamond_file(path):
-    if path.endswith('.gz'):
-        return gzip.open(path,'rt')
-    return open(path,'r')
-##/
 ## First streaming pass: collect the subject IDs only (no buffering of full lines).
 # The file is streamed twice (here and during the parse below) rather than buffered
 # in memory, so the large gapped sequences are never held in two copies at once.
 print('Reading DIAMOND output (pass 1: collecting subject IDs)...',flush=True)
 swissprot_ids_to_import = set()
-fo = open_diamond_file(diamond_file_path)
+fo = global_functions.open_maybe_gzip(diamond_file_path)
 for line in fo:
     rname = line.strip('\n').split('\t')[1]
     sID = rname if do_not_split_id else rname.split('|')[-1]
@@ -262,11 +255,7 @@ elif database_format == 'uniprot_dat':
     print('Parsing Uniprot DB-file')
     
     # open file handle
-    swissdb_fo_raw = None
-    if swissprot_db_file.endswith('.gz'):
-        swissdb_fo_raw = gzip.open(swissprot_db_file,'rt')
-    else:
-        swissdb_fo_raw = open(swissprot_db_file,'r')
+    swissdb_fo_raw = global_functions.open_maybe_gzip(swissprot_db_file)
     #/
     # parse file
     swissdb_fo = SwissProt.parse(swissdb_fo_raw)
@@ -310,11 +299,7 @@ elif database_format == 'uniprot_dat':
 elif database_format == 'tsv':
     print('Parsing TSV metadata file')
     # open file handle
-    tsv_fo = None
-    if swissprot_db_file.endswith('.gz'):
-        tsv_fo = gzip.open(swissprot_db_file,'rt')
-    else:
-        tsv_fo = open(swissprot_db_file,'r')
+    tsv_fo = global_functions.open_maybe_gzip(swissprot_db_file)
     #/
     # parse file
     header_line = tsv_fo.readline().strip('\n').split('\t')
@@ -404,7 +389,7 @@ diamond_idx_hits = {} # idx -> diamond entry
 num_in_DB = 0
 num_not_in_DB = 0
 return_counts = {}
-diamond_fo = open_diamond_file(diamond_file_path)
+diamond_fo = global_functions.open_maybe_gzip(diamond_file_path)
 for ln,raw_line in enumerate(diamond_fo):
     qname,rname,perc_ident,alen,num_MM,num_GO,qstart,qend,rstart,rend,evalue,bitscore,reported_strand,qseq,rseq = raw_line.strip('\n').split('\t')
 
@@ -748,7 +733,7 @@ def get_winner(input_diamond_idxs,expected_ident=90,ident_ignore_thresh=0,exclud
                 # Save diamond idxs
                 diamond_idxs_winner.update(diamond_idxs)
                 #/
-                ## BUGCHECK: never expect a taxid that is not the winner here
+                ## invariant: never expect a taxid that is not the winner here
                 if not taxid == candidate_winner:
                     print('WARNING: While getting winner ranges and alignments, processed an entry from another taxid! This is not supposed to happen')
                     sys.exit(1)
@@ -1060,14 +1045,12 @@ print('###########################################')
 ##/
 
 # Print some stats
-if 1 and 'IDE-print':
-    print('Number of calls:')
-    print('Short deletions:                         '+str(len(INFO_small_dels_called)))
-    print('Large deletions:                         '+str(len(INFO_large_dels_called)))
-    print('Short insertions:                        '+str(len(INFO_small_ins_called)))
-    print('Large insertions:                        '+str(len(INFO_large_ins_called)))
-    print('Large insertions (identified sequence):  '+str(len(INFO_large_ins_called_identified)))
-#/
+print('Number of calls:')
+print('Short deletions:                         '+str(len(INFO_small_dels_called)))
+print('Large deletions:                         '+str(len(INFO_large_dels_called)))
+print('Short insertions:                        '+str(len(INFO_small_ins_called)))
+print('Large insertions:                        '+str(len(INFO_large_ins_called)))
+print('Large insertions (identified sequence):  '+str(len(INFO_large_ins_called_identified)))
 ###/
 
 ##### Functions to get family/genus from a taxid (single) or taxids (dict/array)
@@ -1145,14 +1128,14 @@ def resolve_assignment_rank(winner_taxid, tied_taxids, winner_family, winner_gen
         return 'family'
     return 'above_family'
 
-def assignment_confidence(idents_median, resolved_rank):
+def assignment_confidence(idents_median):
     """Confidence (high/medium/low) that the reported organism is correct.
 
-    Median hit identity is the primary signal: a genuine, well-covered organism is
+    Median hit identity is the sole signal: a genuine, well-covered organism is
     matched at high identity, whereas a reference-bias call (a genus absent from the
     database mapping to its nearest relative) shows a low median even if a few hits
-    are strong. resolved_rank (the rank the tied candidates share) is reported
-    alongside as the breadth of taxonomic ambiguity."""
+    are strong. The resolved_rank (the rank the tied candidates share) is reported
+    separately in the query output as the breadth of taxonomic ambiguity."""
     if idents_median >= global_functions.STAT_PARAMS['assignment_high_identity']:
         return 'high'
     if idents_median >= global_functions.STAT_PARAMS['assignment_medium_identity']:
@@ -1289,7 +1272,7 @@ with (open(output_path+'/'+output_basename+'.query.tsv','w') as nf_ctg,
             # reference-bias signalling: the rank the call is reliable to, and a confidence
             resolved_rank = resolve_assignment_rank(taxid, winner_data.get('tied_taxids'),
                                                     family, genus, winner_data.get('lca_lineage'))
-            assign_conf = assignment_confidence(idents_median, resolved_rank)
+            assign_conf = assignment_confidence(idents_median)
             #/
             # compile writeArr and write
             writeArr = [ ctg,family,genus,lineage,taxid_name,taxid,assigned_in_iteration,numBP,numBP_uniqRanges,num_uniqRanges,num_targets,idents_median,idents_min,idents_max,lca_str,num_tied,resolved_rank,assign_conf ]

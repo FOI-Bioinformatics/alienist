@@ -257,7 +257,7 @@ def main(argv=None):
 
             tmp_data[taxonomy_id_key] = taxonomy_id_arr[0]
         #/
-        # NTS: "accessions" is not always with x1, e.g. "['Q60885', 'Q8VGC0'] and ['Q60888', 'B9EJ08', 'Q7TRA8', 'Q8VEP7']"
+        # Note: "accessions" is not always a single entry, e.g. "['Q60885', 'Q8VGC0'] and ['Q60888', 'B9EJ08', 'Q7TRA8', 'Q8VEP7']"
         #/
         ##/
 
@@ -276,7 +276,7 @@ def main(argv=None):
                 if chunk[0] == 'STRING':
                     tmp_data[stringdb_key] = chunk[1]
 
-                    ## IDE-CHECK so so that chunk[2] is always empty ('-')
+                    ## sanity check that chunk[2] is always empty ('-')
                     if not chunk[2] == '-':
                         print(f'Found an unexpected symbol in field 2 of STRING entry: {chunk}')
                         print('Need to implement support')
