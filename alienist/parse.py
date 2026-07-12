@@ -49,504 +49,8 @@ software_description = '''
 
 ### Parse input arguments
 ## setup
-argparser = argparse.ArgumentParser(description=software_description)
-
-argparser.add_argument('-i','--input',required=True,help='Path to diamond output file')
-argparser.add_argument('-s','-db','--db','--database','--swissprot',required=True,help='Path to swissprot/uniprot data file (e.g. "uniprot_sprot.dat" or "uniprot_sprot.sql")')
-argparser.add_argument('-o','--output',required=True,help='Path to output folder')
-argparser.add_argument('-b','--basename',required=False,default='out',help='Basename for output files (default: "out")')
-
-argparser.add_argument('--do_not_split_id',required=False,default=False,action='store_true',help='If specified, will not split entry name by "|" in metadata. In UniProt, the sequence identifier (.faa) is a subset of the entry_name field. When using custom metadata, use this flag if your sequence collection have "|" signs in sequence headers (default: off)')
-
-argparser.add_argument('--metadata_format',required=False,default='auto',choices=('auto','uniprot_dat','uniprot_sql','tsv'),help='Format of the metadata database file. "auto" detects by file extension: .sql=uniprot_sql, .dat/.dat.gz=uniprot_dat, .tsv/.txt=tsv (default: "auto")')
-
-argparser.add_argument('--identity_key',required=False,default='ident_protein',choices=('ident_query','ident_protein'),help='[DO NOT USE: Experimental for read-input] Identity strategy to use (default: "ident_protein")')
-
-argparser.add_argument('--expected_ident',required=False,default=90,type=float,help='Minimum identity threshold for organism assignment (default: 90)')
-argparser.add_argument('--lca_margin',required=False,default=2.0,type=float,help='Identity margin (percent) within which competing organisms are treated as tied for the per-contig LCA reported in the query output (default: 2.0)')
-argparser.add_argument('--min_ins_del_size',required=False,default=100,type=int,help='Minimum size in base pairs to classify an insertion/deletion as "large" (default: 100)')
-argparser.add_argument('--query',required=False,default=None,help='Path to query FASTA file. When provided, enables GC content analysis of detected insertions')
-argparser.add_argument('--threads',required=False,default=1,type=int,help='Number of parallel processes for per-contig analysis (default: 1)')
-argparser.add_argument('--emit_ins_regions',required=False,default=False,action='store_true',help='Write <basename>.ins_regions.tsv listing large insertions whose inserted sequence was not identified. Used by the two-pass "screen" workflow to target a sensitive re-alignment (default: off)')
-argparser.add_argument('--taxdump',required=False,default=None,help='Path to an NCBI taxdump directory (containing nodes.dmp and names.dmp). When provided, family/genus are resolved by their true taxonomic rank and a foreign insertion is graded by how far the donor and host diverge. Without it, family/genus fall back to the positional last-two lineage entries (default: off)')
-argparser.add_argument('--foreign_rank_threshold',required=False,default='family',choices=tuple(taxonomy_module.STANDARD_RANKS),help='With --taxdump, the divergence rank at or above which an insertion is called foreign. e.g. "family" calls anything that does not share a family with its host foreign (default: "family")')
-argparser.add_argument('--composition_scan',required=False,default=False,action='store_true',help='Write <basename>.composition.tsv: a sliding-window GC/tetranucleotide anomaly scan of each contig (requires --query). Flags compositionally atypical regions independent of protein hits, complementing the protein-family foreign detection (default: off)')
-argparser.add_argument('--composition_window',required=False,default=5000,type=int,help='Window size in bp for --composition_scan (default: 5000)')
-argparser.add_argument('--composition_step',required=False,default=2500,type=int,help='Step size in bp between windows for --composition_scan (default: 2500)')
-argparser.add_argument('--composition_fdr',required=False,default=0.05,type=float,help='Benjamini-Hochberg false-discovery-rate q-value cutoff for flagging a window anomalous in --composition_scan. This is the primary significance gate (default: 0.05)')
-argparser.add_argument('--composition_background',required=False,default='contig',choices=('contig','local'),help='Background for the composition scan: "contig" (whole-contig profile) or "local" (a local flank around each window, SigHunt-style, excluding the window itself; better on large/variable genomes) (default: "contig")')
-argparser.add_argument('--composition_local_span',required=False,default=50000,type=int,help='Flank size in bp on each side for --composition_background local (default: 50000)')
-argparser.add_argument('--composition_informative',required=False,default=False,action='store_true',help='Weight tetranucleotides by their across-window variance (SigHunt TES-lite) to sharpen the composition signal (default: off)')
-argparser.add_argument('--composition_score',required=False,default='robust_z',choices=('robust_z','dias'),help='Per-window composition score: "robust_z" (max |z|) or "dias" (SigHunt graded accumulative score) (default: "robust_z")')
-argparser.add_argument('--composition_zthreshold',required=False,default=2.5,type=float,help='Optional secondary |z| gate (GC or tetranucleotide) for --composition_scan: a window also counts as anomalous if its score reaches this, regardless of FDR. Heuristic; set high to disable (default: 2.5)')
-
-##/
-## parse input
-args = argparser.parse_args()
-
-diamond_file_path = args.input
-swissprot_db_file = args.db
-output_basename = args.basename
-output_path = args.output
-
-do_not_split_id = args.do_not_split_id
-
-metadata_format = args.metadata_format
-
-identity_key_to_use = args.identity_key
-expected_ident = args.expected_ident
-lca_margin = args.lca_margin
-min_ins_del_size = args.min_ins_del_size
-
-fasta_query_file = args.query
-num_threads = args.threads
-emit_ins_regions = args.emit_ins_regions
-taxdump_dir = args.taxdump
-foreign_rank_threshold = args.foreign_rank_threshold
-composition_scan = args.composition_scan
-composition_window = args.composition_window
-composition_step = args.composition_step
-composition_fdr = args.composition_fdr
-composition_zthreshold = args.composition_zthreshold
-composition_background = args.composition_background
-composition_local_span = args.composition_local_span
-composition_informative = args.composition_informative
-composition_score = args.composition_score
-##/
-## Load optional NCBI taxonomy for rank-aware family/genus and graded foreign calls
-taxonomy_db = None
-if taxdump_dir is not None:
-    if not os.path.isdir(taxdump_dir):
-        print(f'Could not locate taxdump directory at path {taxdump_dir}')
-        print('Terminating!')
-        sys.exit(1)
-    print(f'Loading NCBI taxonomy from {taxdump_dir} ...')
-    taxonomy_db = taxonomy_module.Taxonomy.load(taxdump_dir)
-    print(f'... done! Loaded {len(taxonomy_db.parent)} taxa')
-##/
-## Validate
-# database file
-if not os.path.exists(swissprot_db_file):
-    print(f'Could not locate database file at path {swissprot_db_file}')
-    print('Terminating!')
-    sys.exit(1)
-#/
-# diamond alignment file
-if not os.path.exists(diamond_file_path):
-    print(f'Could not locate diamond alignment file at path {diamond_file_path}')
-    print('Terminating!')
-    sys.exit(1)
-#/
-##/
-###/
 
 
-""" SWISSDB ENTRIES (entries on rows)
-Line code	Content	Occurrence in an entry
-ID	Identification	Once; starts the entry
-AC	Accession number(s)	Once or more
-DT	Date	Three times
-DE	Description	Once or more
-GN	Gene name(s)	Optional
-OS	Organism species	Once or more
-OG	Organelle	Optional
-OC	Organism classification	Once or more
-OX	Taxonomy cross-reference	Once
-OH	Organism host	Optional
-RN	Reference number	Once or more
-RP	Reference position	Once or more
-RC	Reference comment(s)	Optional
-RX	Reference cross-reference(s)	Optional
-RG	Reference group	Once or more (Optional if RA line)
-RA	Reference authors	Once or more (Optional if RG line)
-RT	Reference title	Optional
-RL	Reference location	Once or more
-CC	Comments or notes	Optional
-DR	Database cross-references	Optional
-PE	Protein existence	Once
-KW	Keywords	Optional
-FT	Feature table data	Once or more in Swiss-Prot, optional in TrEMBL
-SQ	Sequence header	Once
-(blanks)	Sequence data	Once or more
-//	Termination line	Once; ends the entry
-"""
-
-### Determine database format
-database_format = metadata_format # 'auto', 'uniprot_dat', 'uniprot_sql', 'tsv'
-if database_format == 'auto':
-    if swissprot_db_file.endswith('.sql'):
-        database_format = 'uniprot_sql'
-    elif swissprot_db_file.endswith('.tsv') or swissprot_db_file.endswith('.txt'):
-        database_format = 'tsv'
-    else:
-        # try SQL detection for .dat/.dat.gz or unknown extensions
-        try:
-            print('Checking if database is SQL formatted')
-            conn = sqlite3.connect(swissprot_db_file)
-            cursor = conn.cursor()
-            cursor.execute("SELECT name FROM sqlite_master WHERE type='table';")
-            conn.close()
-            database_format = 'uniprot_sql'
-            print('SQL format detected')
-        except sqlite3.Error:
-            print('Database does not seem to be SQL formatted, will proceed assuming it is the native uniprot .dat file format')
-            database_format = 'uniprot_dat'
-print(f'Using metadata format: {database_format}')
-###/
-
-### Parse uniprot database
-## First streaming pass: collect the subject IDs only (no buffering of full lines).
-# The file is streamed twice (here and during the parse below) rather than buffered
-# in memory, so the large gapped sequences are never held in two copies at once.
-print('Reading DIAMOND output (pass 1: collecting subject IDs)...',flush=True)
-swissprot_ids_to_import = set()
-fo = global_functions.open_maybe_gzip(diamond_file_path)
-for line in fo:
-    rname = line.strip('\n').split('\t')[1]
-    sID = rname if do_not_split_id else rname.split('|')[-1]
-    swissprot_ids_to_import.add(sID)
-fo.close()
-
-print('Number of swissprot IDs to import determined at '+str(len(swissprot_ids_to_import)))
-##/
-
-swissprot_data = {}
-
-## If database IS sql, parse .sql file
-if database_format == 'uniprot_sql':
-    # open db handle
-    conn = sqlite3.connect(swissprot_db_file)
-    cursor = conn.cursor()
-    #/
-    
-    # SQL query using temp table + JOIN (avoids parameter count limits and batching overhead)
-    cursor.execute('CREATE TEMP TABLE tmp_ids (entry_name TEXT PRIMARY KEY)')
-    cursor.executemany('INSERT INTO tmp_ids VALUES (?)', [(sid,) for sid in swissprot_ids_to_import])
-    # 'description' (protein name) is optional: older databases were built without it.
-    has_description = any(row[1] == 'description' for row in cursor.execute('PRAGMA table_info(uniprot)').fetchall())
-    desc_col = 'u.description' if has_description else "'' AS description"
-    cursor.execute(f'''
-        SELECT u.entry_name, u.taxonomy_id, u.organism, u.organism_classification, u.sequence_length, {desc_col}
-        FROM uniprot u
-        INNER JOIN tmp_ids t ON u.entry_name = t.entry_name
-    ''')
-    results = cursor.fetchall()
-    for result in results:
-        entry_name, taxonomy_id, organism, organism_classification, sequence_length, description = result
-        swissprot_data[entry_name] = {
-            'entry_name': entry_name,
-            'taxonomy_id': int(taxonomy_id),
-            'organism': organism,
-            'organism_classification': json.loads(organism_classification) if organism_classification.startswith('[') else ast.literal_eval(organism_classification),
-            'sequence_length': sequence_length,
-            'description': description or ''
-        }
-    cursor.execute('DROP TABLE tmp_ids')
-    #/
-    
-    # close
-    conn.close()
-    #/
-##/
-
-## If database was NOT sql, parse .dat file
-elif database_format == 'uniprot_dat':
-    ## Import Swissprot db (should be compiled to SQLite database later)
-    print('Parsing Uniprot DB-file')
-    
-    # open file handle
-    swissdb_fo_raw = global_functions.open_maybe_gzip(swissprot_db_file)
-    #/
-    # parse file
-    swissdb_fo = SwissProt.parse(swissdb_fo_raw)
-    swissprot_data = {} # swissprot_id -> data
-    swissprot_ids_not_imported = set() # for IDE stats
-    for entry in swissdb_fo:
-        sID = entry.entry_name
-        
-        # check if this swissprot had an alignment to it
-        if not sID in swissprot_ids_to_import:
-            swissprot_ids_not_imported.add(sID)
-            continue
-        #/
-        
-        # check if this swissprot id was already added
-        if sID in swissprot_data:
-            print('WARNING: already had an entry for swissprot entry_name (ID) '+sID+'. This is not expected')
-            print('Terminating!')
-            sys.exit(1)
-        #/
-        
-        # save only the fields used downstream
-        swissprot_data[sID] = {
-            'entry_name': entry.entry_name,
-            'taxonomy_id': int(entry.taxonomy_id[0]),
-            'organism': entry.organism,
-            'organism_classification': entry.organism_classification,
-            'sequence_length': entry.sequence_length,
-            'description': getattr(entry, 'description', '') or '',
-        }
-        #/
-    #/
-    # close file handle
-    swissdb_fo_raw.close()
-    #/
-    print('... done!')
-    print('Imported '+str(len(swissprot_data))+' swissprot entries and skipped '+str(len(swissprot_ids_not_imported))+' that did not have an alignment')
-    ##/
-
-## If database is TSV format
-elif database_format == 'tsv':
-    print('Parsing TSV metadata file')
-    # open file handle
-    tsv_fo = global_functions.open_maybe_gzip(swissprot_db_file)
-    #/
-    # parse file
-    header_line = tsv_fo.readline().strip('\n').split('\t')
-    # validate required columns
-    required_columns = {'id','taxonomy_id','organism','organism_classification','sequence_length'}
-    missing_columns = required_columns - set(header_line)
-    if missing_columns:
-        print(f'ERROR: TSV metadata file is missing required columns: {missing_columns}')
-        print(f'Required columns: {required_columns}')
-        print(f'Found columns: {set(header_line)}')
-        print('Terminating!')
-        sys.exit(1)
-    #/
-    # get column indices
-    col_idx = {col: idx for idx, col in enumerate(header_line)}
-    #/
-    # read data
-    num_ids_not_imported = 0
-    for line in tsv_fo:
-        fields = line.strip('\n').split('\t')
-        sID = fields[col_idx['id']]
-        # check if this ID had an alignment to it
-        if sID not in swissprot_ids_to_import:
-            num_ids_not_imported += 1
-            continue
-        #/
-        # check for duplicates
-        if sID in swissprot_data:
-            print(f'WARNING: duplicate entry for ID {sID} in TSV metadata. Skipping.')
-            continue
-        #/
-        # parse organism_classification from semicolon-separated to list
-        org_class_raw = fields[col_idx['organism_classification']]
-        org_class = [x.strip() for x in org_class_raw.split(';') if x.strip()]
-        #/
-        # optional protein name/description (for mobility-element corroboration)
-        desc = ''
-        for desc_col in ('protein_name', 'description'):
-            if desc_col in col_idx and col_idx[desc_col] < len(fields):
-                desc = fields[col_idx[desc_col]]
-                break
-        #/
-        # save
-        swissprot_data[sID] = {
-            'entry_name': sID,
-            'taxonomy_id': int(fields[col_idx['taxonomy_id']]),
-            'organism': fields[col_idx['organism']],
-            'organism_classification': org_class,
-            'sequence_length': int(fields[col_idx['sequence_length']]),
-            'description': desc
-        }
-        #/
-    #/
-    # close
-    tsv_fo.close()
-    #/
-    print(f'Imported {len(swissprot_data)} entries from TSV metadata, skipped {num_ids_not_imported} without alignments')
-##/
-###/
-
-# Check that number of ids to import equals to the number returned (i.e. does the SQL query truncate on very long "swissprot_ids_to_import" lists?)
-if not len(swissprot_ids_to_import) == len(swissprot_data):
-    print(f'WARNING: The number of IDs queried does not match the number returned (N={len(swissprot_ids_to_import)} vs. N={len(swissprot_data)}). If you use custom metadata and your .faa sequences have "|" signs in the header, try again using --do_not_split_id flag')
-    sys.exit(1)
-#/
-
-### Load query FASTA for GC content analysis (optional)
-query_sequences = {}
-if fasta_query_file:
-    if not os.path.exists(fasta_query_file):
-        print(f'WARNING: Could not locate query FASTA file at path: {fasta_query_file}')
-        print('GC content analysis will be skipped')
-    else:
-        print('Loading query FASTA for GC content analysis...',flush=True)
-        for record in SeqIO.parse(fasta_query_file, 'fasta'):
-            query_sequences[record.id] = record.seq
-        print(f'Loaded {len(query_sequences)} sequences from query FASTA')
-###/
-
-### qlens placeholder (not currently used; reserved for read-input strategy)
-qlens = {}
-###/
-
-### Parse DIAMOND output (second streaming pass over the file)
-print('Parsing DIAMOND output (pass 2)')
-diamond_idx_hits = {} # idx -> diamond entry
-num_in_DB = 0
-num_not_in_DB = 0
-return_counts = {}
-diamond_fo = global_functions.open_maybe_gzip(diamond_file_path)
-for ln,raw_line in enumerate(diamond_fo):
-    qname,rname,perc_ident,alen,num_MM,num_GO,qstart,qend,rstart,rend,evalue,bitscore,reported_strand,qseq,rseq = raw_line.strip('\n').split('\t')
-
-    perc_ident = float(perc_ident)
-    alen,num_MM,num_GO = map(int,[alen,num_MM,num_GO])
-    qstart,qend,rstart,rend = map(int,[qstart,qend,rstart,rend])
-    evalue = float(evalue)
-    bitscore = float(bitscore)
-    #/
-    # check if correct coords/seq for strand
-    strand = '+'
-    tmp_qstart = qstart
-    tmp_qend = qend
-    if tmp_qstart > tmp_qend:
-        strand = '-'
-        qstart = tmp_qend
-        qend = tmp_qstart
-        
-        rseq = rseq[::-1]
-        qseq = qseq[::-1]
-        
-    if not strand == reported_strand: # ensure that this logic match diamond output
-        print('Strands do not match!')
-    #/
-    # get the sID from rname
-    sID = rname.split('|')[-1] # the sID is the last entry in e.g. "sp|Q9HI70|NDRZ_THEAC"
-    if do_not_split_id: # check if the user has custom dataset with "|" signs in the .faa sequence header
-        sID = rname
-    #/
-    # verify that sID exists in database
-    if not sID in swissprot_data:
-        print('WARNING: did not find swissprot ID in the database: '+sID)
-        print('Will pretend that this did not happen and moving on...')
-        num_not_in_DB += 1
-        continue
-    else:
-        num_in_DB += 1
-    #/
-    # get some swissprot data
-    sID_data = swissprot_data[sID]
-    rlen = sID_data['sequence_length'] # length of protein in swissdb
-    organism = sID_data['organism']
-    
-    taxid = sID_data['taxonomy_id']
-    #/
-    # compute aln_fraction
-    aln_frac = alen/rlen
-    #/
-    # compute identity based on mismatches and without gaps (gaps can be inserted sequences and an insertion of e.g. 1kbp will drastically reduce the reported "perc_ident")
-    ident_MM = ((alen - num_MM) / alen ) * 100
-    #/
-    # compute identity to overall protein, i.e. partial matches will recieve great punishment for not covering the full protien
-    ident_protein = min(aln_frac,1) * ident_MM  # use "min" to never give bonuses to inserted sequences (it will increase the rcoords span and thus the "r_aln_frac" becomes >1)
-    #/
-    # compute identity to overall query (will try to see if this works in a read-input strategy)
-    qlen = -1
-    if qname in qlens:
-        qlen = qlens[qname]
-    q_aln_frac = (alen*3)/qlen # multiply by 3 to convert alen from AA (rlen) to nucleotide (qlen)
-    ident_query = min(q_aln_frac,1) * ident_MM
-    #/
-    # compute number of base pairs excluding gaps (insertion/deletion)
-    q_numBP_gaps = qseq.count('-')
-    r_numBP_gaps = rseq.count('-')
-    numBP_gaps = q_numBP_gaps + r_numBP_gaps
-    numBP_aligned_noGaps = len(qseq) - numBP_gaps
-    #/
-    # save
-    tmp_save = {'qname':qname,'qcoords':[qstart,qend],
-                'sID':sID,'rname':rname,'rcoords':[rstart,rend],
-                'perc_ident':perc_ident,'num_MM':num_MM,'num_GO':num_GO,
-                'ident_MM':ident_MM,'ident_protein':ident_protein,'ident_query':ident_query,
-                'alen':alen, 'r_aln_frac':aln_frac,'strand':strand,
-                'numBP_aligned_noGaps':numBP_aligned_noGaps,'numBP_gaps':numBP_gaps,
-                'r_numBP_gaps':r_numBP_gaps,'q_numBP_gaps':q_numBP_gaps,
-                'eval':evalue,'bitscore':bitscore,
-                'idx':'diamond:'+str(ln),
-                'taxid':taxid,'organism':organism,
-                'rseq':rseq,'qseq':qseq}
-    
-    diamond_idx_hits[tmp_save['idx']] = tmp_save
-    #/
-#/
-diamond_fo.close()
-print('... done! Parsed '+str(num_in_DB)+' entries')
-###/
-
-### Generate auxillary data: (*) taxid<->organism, (*) organism<->taxid maps, (*) taxonomy, saved as taxid -> sID_entry. Can parse taxlevel/lineage from sID_entry['organism_classification']
-taxid2organism = {}
-organism2taxid = {}
-taxids_sID_entry = {}
-for entry_idx,entry in diamond_idx_hits.items():
-    # get taxid/organism
-    taxid = entry['taxid']
-    organism = entry['organism']
-    taxid2organism[taxid] = organism
-    organism2taxid[organism] = taxid
-    #/
-    # save pointer to sID entry (e.g. for taxonomy) for taxid
-    if not taxid in taxids_sID_entry:
-        taxids_sID_entry[taxid] = swissprot_data[entry['sID']]
-    #/
-
-lineages_data = {} # lineage_entry -> upstream linages, e.g. "francisella" -> francisellaceae,...,bacteria,root
-for sID in swissprot_data.values():
-    lineage = sID['organism_classification']
-    
-    for idx,organism in enumerate(lineage):
-        upstream_lineage = ', '.join(lineage[:idx])
-        
-        # save
-        if not organism in lineages_data:
-            lineages_data[organism] = upstream_lineage
-        #/
-###/
-
-### Group diamond-entry-idx per organism and per contig
-ctg_diamond_idxs = defaultdict(set)
-organism_diamond_idxs = defaultdict(set)
-for entry_idx,entry in diamond_idx_hits.items():
-    ctg = entry['qname']
-    organism = entry['organism']
-
-    ctg_diamond_idxs[ctg].add(entry_idx)
-    organism_diamond_idxs[organism].add(entry_idx)
-
-## Build sorted coordinate index per contig for fast overlap queries during insertion identification
-# Each entry: (qstart, qend, diamond_idx). Sorted by qstart for bisect.
-ctg_coord_index = {}
-for ctg_name, idx_set in ctg_diamond_idxs.items():
-    entries = []
-    for idx in idx_set:
-        e = diamond_idx_hits[idx]
-        entries.append((e['qcoords'][0], e['qcoords'][1], idx))
-    entries.sort()
-    ctg_coord_index[ctg_name] = entries
-# Pre-extract just the qstart values per contig for bisect_left/bisect_right
-ctg_coord_starts = {ctg_name: [e[0] for e in entries] for ctg_name, entries in ctg_coord_index.items()}
-##/
-###/
-
-### Per contig, find best assigned organism (one winner) or if there are multiple organisms (secondary candidates exist).
-## pre: compute overall (1) identity and (2) numBP across all contigs (will be used e.g. sorting variable below to discriminate between highly similar sequences at each contig)
-taxids_ident_tot = defaultdict(list)
-taxids_numBP_mapped_tot = defaultdict(int)
-taxids_numBP_mapped_per_ctg = defaultdict(lambda: defaultdict(int))
-taxids_ident_tot_per_ctg = defaultdict(lambda: defaultdict(list))
-for diamond_idx,diamond_entry in diamond_idx_hits.items():
-    taxid = diamond_entry['taxid']
-    ident = diamond_entry[identity_key_to_use]
-    numBP_mapped = diamond_entry['numBP_aligned_noGaps']
-    ctg = diamond_entry['qname']
-
-    taxids_ident_tot[taxid].append(ident)
-    taxids_numBP_mapped_tot[taxid] += numBP_mapped
-    taxids_numBP_mapped_per_ctg[taxid][ctg] += numBP_mapped
-    taxids_ident_tot_per_ctg[taxid][ctg].append(ident)
 ##/
 
 ## Function to execute strategy
@@ -751,6 +255,7 @@ def get_winner(input_diamond_idxs,expected_ident=90,ident_ignore_thresh=0,exclud
     tmp_return = {'winner':candidate_winner,'ranges':qRanges_winner,'numBP':qRanges_winner_numBP,'diamond_idxs':diamond_idxs_winner,
                   'lca_lineage':lca_lineage,'num_tied_candidates':len(tied_taxids),'tied_taxids':tied_taxids}
     return tmp_return
+
     #/
 ##/
 
@@ -774,283 +279,6 @@ def _assign_winners_for_contig(args_tuple):
         iteration += 1
     return ctg, {'winners':organisms_winners,'winners_data':organisms_winner_data,'iterations_organisms':iterations_organisms}
 
-ctgs_organisms_assignments_data = {}
-# Per-contig assignment is parallelised with fork-based multiprocessing so workers
-# inherit the large shared lookups (diamond_idx_hits etc.) via copy-on-write. fork is
-# the default start method on Linux; it is not available on Windows and is unreliable
-# on macOS. Where fork is unavailable we fall back to sequential processing rather than
-# fail, since the spawn start method would re-execute this module in each worker.
-mp_context = None
-if num_threads > 1:
-    try:
-        mp_context = multiprocessing.get_context('fork')
-    except ValueError:
-        print('[WARNING] fork-based multiprocessing is unavailable on this platform; '
-              'running per-contig analysis sequentially (--threads ignored)')
-        mp_context = None
-
-if mp_context is not None:
-    with mp_context.Pool(processes=num_threads) as pool:
-        results = pool.imap_unordered(_assign_winners_for_contig, ctg_diamond_idxs.items(), chunksize=1)
-        for ctg, data in results:
-            ctgs_organisms_assignments_data[ctg] = data
-else:
-    # Sequential (default, no overhead)
-    for ctg,diamond_idxs in ctg_diamond_idxs.items():
-        _, data = _assign_winners_for_contig((ctg, diamond_idxs))
-        ctgs_organisms_assignments_data[ctg] = data
-##/
-###/
-
-### (1) Setup strategy to identify intra-protein insertions/deletions
-#   (2) Setup strategy to identify which contigs have conflicting organism assignments [hypothesis: the dataset is a pool of genotypes, assembled to contigs]
-#       Make it general so the full dataset can be input to check for conflicts between contigs [hypothesis: the dataset is an isolate]
-#       Method: Use the 'organism_classification' field in swissprot data
-#
-#
-###/
-
-### (1) "Scan" winner diamond-idxs for deletions/insertions. For insertions, mark "small" ones and for "large" ones, get the coordinates fo the insertion and check if there is blast hits within those coordinates
-large_INS_DEL_threshold = min_ins_del_size # numBP to classify "large" INS/DEL
-
-INFO_small_dels_called = [] # str(ctg||del_enum)
-INFO_large_dels_called = [] # str(ctg||del_enum)
-INFO_small_ins_called = [] # str(ctg||ins_enum)
-INFO_large_ins_called = [] # str(ctg||ins_enum)
-INFO_large_ins_called_identified = [] # str(ctg||ins_enum) # save large inses where the inserted sequence "identified", i.e. mapped to a protein
-
-## Function to call INS/DEL given alignment between two sequences (now in global_functions for testability)
-get_seq2_content_ranges_in_seq1_gaps = global_functions.get_seq2_content_ranges_in_seq1_gaps
-##/
-
-for ctg,assignment_data in ctgs_organisms_assignments_data.items():
-    ##
-    ## Init placeholders for INS/DEL calls
-    assignment_data['INS_short'] = []
-    assignment_data['DEL_short'] = []
-    assignment_data['DEL_large'] = []
-    assignment_data['INS_large'] = []
-    assignment_data['INS_large_identified'] = []
-    ##/
-
-    ## Run (1)
-    for iteration,organism in assignment_data['iterations_organisms'].items():
-        # get data for organism at this iteration
-        organism_winner_data = assignment_data['winners_data'][organism]
-        #/
-        ## Traverse diamond idxs of the winner and check if there are insertions/deletions. For large insertions, check if there is inserted proteins.
-        DEL_short = [] # array of dicts: {'qcoords':[qstart,qend],'called_within':diamond_idx}
-        DEL_large = [] # array of dicts: {'qcoords':[qstart,qend],'called_within':diamond_idx}
-        INS_short = [] # array of dicts: {'qcoords':[qstart,qend],'called_within':diamond_idx}
-        INS_large = [] # for insertions where the inserted sequence was not mapped to a protein, array of dicts: {'qcoords':[qstart,qend],'called_within':diamond_idx}
-        INS_large_identified = [] # array of dicts: {'qcoords':[qstart,qend],'called_within':diamond_idx,'called_from':diamond_idx2,'insertion_data':<data>}
-        for diamond_idx in organism_winner_data['diamond_idxs']:
-            # get diamond entry
-            diamond_entry = diamond_idx_hits[diamond_idx]
-            #/
-            # get rseq/qseq
-            rseq = diamond_entry['rseq']
-            qseq = diamond_entry['qseq']
-            #/
-            # get insertions in this alignment
-            ins_ranges = get_seq2_content_ranges_in_seq1_gaps(rseq,qseq,msa_base_coord=diamond_entry['qcoords'][0],seq1_base_coord=diamond_entry['qcoords'][0],seq2_base_coord=diamond_entry['rcoords'][0])
-            #/
-            # get deletions in this alignment
-            del_ranges = get_seq2_content_ranges_in_seq1_gaps(qseq,rseq,msa_base_coord=diamond_entry['rcoords'][0],seq1_base_coord=diamond_entry['rcoords'][0],seq2_base_coord=diamond_entry['qcoords'][0])
-            #/
-            ## Group deletions as "small" or "large"
-            large_dels = []
-            short_dels = []
-            for del_range in del_ranges:
-                if del_range[-1] - del_range[0] >= large_INS_DEL_threshold:
-                    large_dels.append(del_range)
-                else:
-                    short_dels.append(del_range)
-            ##/
-            ## Check insertions, group as "small" or "large. For large insertions, check if there is diamond mappings that match the insertion coordinates
-            # sort inses
-            large_inses = []
-            short_inses = []
-            for ins_range in ins_ranges:
-                if ins_range[-1] - ins_range[0] >= large_INS_DEL_threshold:
-                    large_inses.append(ins_range)
-                else:
-                    short_inses.append(ins_range)
-            #/
-            # check large inses for inserted sequence match to protein
-            ins_protein_completeness_threshold_frac = 0.7 # ignore proteins that are too large to be inserted fully (i.e. if set to 0.7, it will consider all proteins that can fit with >70% of their sequence)
-            ins_ranges_insertions = {} # ins_range enum -> best candidate insertion
-            # get coordinate index for this contig (for fast overlap lookup)
-            ctg_qname = diamond_entry['qname']
-            coord_index = ctg_coord_index.get(ctg_qname, [])
-            coord_starts = ctg_coord_starts.get(ctg_qname, [])
-            for ins_range_enum,ins_range in enumerate(large_inses):
-                # Spatial filter uses the insertion's QUERY span (ins_range[0]..ins_range[-1]).
-                # Do NOT use the reference-side seq1_start/seq1_end: for an insertion the
-                # reference does not advance through the gap, so they collapse to the insertion
-                # START point, which wrongly excludes a donor protein that begins inside the
-                # insertion (e.g. an inserted gene aligning from just past the gap start).
-                ins_qstart = ins_range[0]
-                ins_qend = ins_range[-1]
-                ins_len = ins_qend - ins_qstart
-                if ins_len == 0: continue
-                # find candidates using bisect: any hit whose qstart <= insertion end could overlap
-                right_bound = bisect_right(coord_starts, ins_qend)
-                # find candidates for insertion
-                best_insertion_candidate = None
-                best_insertion_candidate_ident = None
-                for ci in range(right_bound):
-                    cand_qstart, cand_qend, diamond_idx2 = coord_index[ci]
-                    # skip the host alignment we are calling the insertion within: it spans the
-                    # gap with reference gaps, so it would be a spurious 0%-identity "self" match
-                    if diamond_idx2 == diamond_idx: continue
-                    #/
-                    # skip if candidate ends before insertion starts (no overlap)
-                    if cand_qend < ins_qstart: continue
-                    #/
-                    diamond_entry2 = diamond_idx_hits[diamond_idx2]
-                    # skip the diamond_entry2 if the inserted size deviates too much from the protein size
-                    diamond_entry2_swissprot = swissprot_data[diamond_entry2['sID']]
-                    diamond_entry2_rlen = diamond_entry2_swissprot['sequence_length']*3
-                    if diamond_entry2_rlen < ins_len*ins_protein_completeness_threshold_frac: continue
-                    #/
-                    # compute overlap
-                    ins_candidate_numBP_ovlp = global_functions.getRangeOvlp([ins_qstart,ins_qend],diamond_entry2['qcoords'])
-                    if ins_candidate_numBP_ovlp < 0: continue
-                    #/
-                    # compute identity within insertion range using coordinate arithmetic
-                    # determine MSA position range that maps to the insertion coordinates
-                    qseq2 = diamond_entry2['qseq']
-                    rseq2 = diamond_entry2['rseq']
-                    qstart2 = diamond_entry2['qcoords'][0]
-                    diamond_entry2_ins_numBP_match = 0
-                    for MSA_pos,(rnucl,qnucl) in enumerate(zip(rseq2,qseq2)):
-                        qpos = qstart2 + MSA_pos*3
-                        if qpos > ins_range[-1]: break # early exit: past insertion end
-                        if qpos < ins_range[0]: continue # before insertion start
-                        if rnucl != '-' and rnucl == qnucl:
-                            diamond_entry2_ins_numBP_match += 3
-                    #/
-                    # identity within the insertion window, as a percentage
-                    diamond_entry2_ins_ident = (diamond_entry2_ins_numBP_match / ins_len) * 100
-                    # a candidate with no matching bases in the insertion window is not an
-                    # identification (guards against spurious 0%-identity calls)
-                    if diamond_entry2_ins_numBP_match == 0: continue
-                    # keep the candidate with the highest within-window identity. (Both sides are
-                    # percentages: a prior version compared a fraction against a percentage, so the
-                    # first candidate always won and the true donor could be missed.)
-                    if best_insertion_candidate_ident == None or diamond_entry2_ins_ident > best_insertion_candidate_ident:
-                        best_insertion_candidate = diamond_entry2
-                        best_insertion_candidate_ident = diamond_entry2_ins_ident
-                    #/
-                #/
-                # save to outer
-                if best_insertion_candidate:
-                    ins_ranges_insertions[ins_range_enum] = {'winner':best_insertion_candidate,'ident':best_insertion_candidate_ident}
-                #/
-            #/
-            ##/
-            ## Save to outer
-            # save short deletions
-            for del_range  in short_dels:
-                tmp_save = {'rcoords':del_range,'len':del_range[1]['seq2_end']-del_range[1]['seq2_start']+1,'called_within':diamond_idx}
-                DEL_short.append(tmp_save)
-            #/
-            # save large deletions
-            for del_range  in large_dels:
-                tmp_save = {'rcoords':del_range,'len':del_range[1]['seq2_end']-del_range[1]['seq2_start']+1,'called_within':diamond_idx}
-                DEL_large.append(tmp_save)
-            #/
-            # save short insertions
-            for short_ins in short_inses:
-                tmp_save = {'qcoords':short_ins,'len':short_ins[1]['seq1_end']-short_ins[1]['seq1_start']+1,'called_within':diamond_idx}
-                INS_short.append(tmp_save)
-            #/
-            # save large insertions
-            for ins_range_enum,ins_range in enumerate(large_inses):
-                tmp_save = {'qcoords':ins_range,'len':ins_range[1]['seq1_end']-ins_range[1]['seq1_start']+1,'called_within':diamond_idx}
-                # compute compositional signals (GC + tetranucleotide deviation) if query FASTA available.
-                # The insertion's query span is ins_range[0]..ins_range[-1] (MSA-derived); the reference-side
-                # seq1_start/seq1_end collapse to a point for an insertion, so they cannot be used here.
-                if query_sequences:
-                    qname = diamond_entry['qname']
-                    ins_qstart = ins_range[0]
-                    ins_qend = ins_range[-1]
-                    if qname in query_sequences and 0 < ins_qstart <= ins_qend <= len(query_sequences[qname]):
-                        host_seq = query_sequences[qname]
-                        ins_seq = host_seq[ins_qstart-1:ins_qend]
-                        tmp_save['insertion_gc'] = global_functions.gc_content(ins_seq)
-                        tmp_save['host_gc'] = global_functions.gc_content(host_seq)
-                        tmp_save['gc_deviation'] = round(tmp_save['insertion_gc'] - tmp_save['host_gc'], 4)
-                        # tetranucleotide-usage-deviation z of the insert vs the host's own
-                        # variability; None when the insert is too short to trust (length gate)
-                        tmp_save['tetra_zscore'] = global_functions.tetranucleotide_zscore(ins_seq, host_seq)
-                #/
-                # if there was no info about what was inserted, then save it and move on
-                if not ins_range_enum in ins_ranges_insertions:
-                    INS_large.append(tmp_save)
-                #/
-                # check if there is data about what was inserted
-                if ins_range_enum in ins_ranges_insertions:
-                    tmp_save['called_from'] = ins_ranges_insertions[ins_range_enum]['winner']['idx']
-                    tmp_save['insertion'] = ins_ranges_insertions[ins_range_enum]['winner']['sID']
-                    tmp_save['insertion_data'] = ins_ranges_insertions[ins_range_enum]['winner']
-                    tmp_save['insertion_ident'] = ins_ranges_insertions[ins_range_enum]['ident']
-                    INS_large_identified.append(tmp_save)
-                #/
-            #/
-            ##/
-        ##/
-        ## Save to outer
-        assignment_data['INS_short'] += INS_short
-        assignment_data['DEL_short'] += DEL_short
-        assignment_data['DEL_large'] += DEL_large
-        assignment_data['INS_large'] += INS_large
-        assignment_data['INS_large_identified'] += INS_large_identified
-        ##/
-        ## Save some INFO
-        for enum,INS in enumerate(DEL_short):
-            INFO_small_dels_called.append(ctg+'||'+str(enum))
-        for enum,INS in enumerate(DEL_large):
-            INFO_large_dels_called.append(ctg+'||'+str(enum))
-        for enum,INS in enumerate(INS_short):
-            INFO_small_ins_called.append(ctg+'||'+str(enum))
-        for enum,INS in enumerate(INS_large):
-            INFO_large_ins_called.append(ctg+'||'+str(enum))
-        for enum,INS in enumerate(INS_large_identified):
-            INFO_large_ins_called_identified.append(ctg+'||'+str(enum))
-        ##/
-    ##/
-
-## Free gapped sequences from memory (no longer needed after insertion detection)
-for _entry in diamond_idx_hits.values():
-    _entry.pop('rseq', None)
-    _entry.pop('qseq', None)
-##/
-
-## Print large identified insertions
-print('########## LARGE INSES FOUND AND IDENTIFIED:')
-for ctg,assignment_data in ctgs_organisms_assignments_data.items():
-    # skip ctg if it did not have LARGE ins that was identified
-    CK = 'INS_large_identified'
-    if not CK in assignment_data: continue
-    INS_large_identified = assignment_data['INS_large_identified']
-    if not INS_large_identified: continue
-    #/
-    
-    # print found INSes
-    for INS in INS_large_identified:
-        print(f"ctg={ctg}\t name={INS['insertion']}\t start,end={INS['qcoords'][0]},{INS['qcoords'][-1]}\t foreign_organism={INS['insertion_data']['organism']}\t ident={INS['insertion_data']['perc_ident']}")
-print('###########################################')
-##/
-
-# Print some stats
-print('Number of calls:')
-print('Short deletions:                         '+str(len(INFO_small_dels_called)))
-print('Large deletions:                         '+str(len(INFO_large_dels_called)))
-print('Short insertions:                        '+str(len(INFO_small_ins_called)))
-print('Large insertions:                        '+str(len(INFO_large_ins_called)))
-print('Large insertions (identified sequence):  '+str(len(INFO_large_ins_called_identified)))
 ###/
 
 ##### Functions to get family/genus from a taxid (single) or taxids (dict/array)
@@ -1107,6 +335,7 @@ def get_family_genus_from_taxids_input(input_taxids,return_dict_keys=False,input
     #/
     # return
     return families_found,genuses_found
+
     #/
 
 def resolve_assignment_rank(winner_taxid, tied_taxids, winner_family, winner_genus, lca_lineage):
@@ -1128,6 +357,7 @@ def resolve_assignment_rank(winner_taxid, tied_taxids, winner_family, winner_gen
         return 'family'
     return 'above_family'
 
+
 def assignment_confidence(idents_median):
     """Confidence (high/medium/low) that the reported organism is correct.
 
@@ -1141,6 +371,7 @@ def assignment_confidence(idents_median):
     if idents_median >= global_functions.STAT_PARAMS['assignment_medium_identity']:
         return 'medium'
     return 'low'
+
 
 def get_taxids_from_ctgs_and_insertions(contigs_to_include,parse_contigs=True,parse_insertions=True):
     taxids_found = {} # taxid -> "source" [contig or INS]
@@ -1167,431 +398,1217 @@ def get_taxids_from_ctgs_and_insertions(contigs_to_include,parse_contigs=True,pa
     #/
     # return
     return taxids_found
+
+
+def main(argv=None):
+    global ctgs_organisms_assignments_data, diamond_idx_hits, expected_ident, identity_key_to_use, lca_margin, taxid2organism, taxids_numBP_mapped_tot, taxids_sID_entry, taxonomy_db
+    argparser = argparse.ArgumentParser(description=software_description)
+
+    argparser.add_argument('-i','--input',required=True,help='Path to diamond output file')
+    argparser.add_argument('-s','-db','--db','--database','--swissprot',required=True,help='Path to swissprot/uniprot data file (e.g. "uniprot_sprot.dat" or "uniprot_sprot.sql")')
+    argparser.add_argument('-o','--output',required=True,help='Path to output folder')
+    argparser.add_argument('-b','--basename',required=False,default='out',help='Basename for output files (default: "out")')
+
+    argparser.add_argument('--do_not_split_id',required=False,default=False,action='store_true',help='If specified, will not split entry name by "|" in metadata. In UniProt, the sequence identifier (.faa) is a subset of the entry_name field. When using custom metadata, use this flag if your sequence collection have "|" signs in sequence headers (default: off)')
+
+    argparser.add_argument('--metadata_format',required=False,default='auto',choices=('auto','uniprot_dat','uniprot_sql','tsv'),help='Format of the metadata database file. "auto" detects by file extension: .sql=uniprot_sql, .dat/.dat.gz=uniprot_dat, .tsv/.txt=tsv (default: "auto")')
+
+    argparser.add_argument('--identity_key',required=False,default='ident_protein',choices=('ident_query','ident_protein'),help='[DO NOT USE: Experimental for read-input] Identity strategy to use (default: "ident_protein")')
+
+    argparser.add_argument('--expected_ident',required=False,default=90,type=float,help='Minimum identity threshold for organism assignment (default: 90)')
+    argparser.add_argument('--lca_margin',required=False,default=2.0,type=float,help='Identity margin (percent) within which competing organisms are treated as tied for the per-contig LCA reported in the query output (default: 2.0)')
+    argparser.add_argument('--min_ins_del_size',required=False,default=100,type=int,help='Minimum size in base pairs to classify an insertion/deletion as "large" (default: 100)')
+    argparser.add_argument('--query',required=False,default=None,help='Path to query FASTA file. When provided, enables GC content analysis of detected insertions')
+    argparser.add_argument('--threads',required=False,default=1,type=int,help='Number of parallel processes for per-contig analysis (default: 1)')
+    argparser.add_argument('--emit_ins_regions',required=False,default=False,action='store_true',help='Write <basename>.ins_regions.tsv listing large insertions whose inserted sequence was not identified. Used by the two-pass "screen" workflow to target a sensitive re-alignment (default: off)')
+    argparser.add_argument('--taxdump',required=False,default=None,help='Path to an NCBI taxdump directory (containing nodes.dmp and names.dmp). When provided, family/genus are resolved by their true taxonomic rank and a foreign insertion is graded by how far the donor and host diverge. Without it, family/genus fall back to the positional last-two lineage entries (default: off)')
+    argparser.add_argument('--foreign_rank_threshold',required=False,default='family',choices=tuple(taxonomy_module.STANDARD_RANKS),help='With --taxdump, the divergence rank at or above which an insertion is called foreign. e.g. "family" calls anything that does not share a family with its host foreign (default: "family")')
+    argparser.add_argument('--composition_scan',required=False,default=False,action='store_true',help='Write <basename>.composition.tsv: a sliding-window GC/tetranucleotide anomaly scan of each contig (requires --query). Flags compositionally atypical regions independent of protein hits, complementing the protein-family foreign detection (default: off)')
+    argparser.add_argument('--composition_window',required=False,default=5000,type=int,help='Window size in bp for --composition_scan (default: 5000)')
+    argparser.add_argument('--composition_step',required=False,default=2500,type=int,help='Step size in bp between windows for --composition_scan (default: 2500)')
+    argparser.add_argument('--composition_fdr',required=False,default=0.05,type=float,help='Benjamini-Hochberg false-discovery-rate q-value cutoff for flagging a window anomalous in --composition_scan. This is the primary significance gate (default: 0.05)')
+    argparser.add_argument('--composition_background',required=False,default='contig',choices=('contig','local'),help='Background for the composition scan: "contig" (whole-contig profile) or "local" (a local flank around each window, SigHunt-style, excluding the window itself; better on large/variable genomes) (default: "contig")')
+    argparser.add_argument('--composition_local_span',required=False,default=50000,type=int,help='Flank size in bp on each side for --composition_background local (default: 50000)')
+    argparser.add_argument('--composition_informative',required=False,default=False,action='store_true',help='Weight tetranucleotides by their across-window variance (SigHunt TES-lite) to sharpen the composition signal (default: off)')
+    argparser.add_argument('--composition_score',required=False,default='robust_z',choices=('robust_z','dias'),help='Per-window composition score: "robust_z" (max |z|) or "dias" (SigHunt graded accumulative score) (default: "robust_z")')
+    argparser.add_argument('--composition_zthreshold',required=False,default=2.5,type=float,help='Optional secondary |z| gate (GC or tetranucleotide) for --composition_scan: a window also counts as anomalous if its score reaches this, regardless of FDR. Heuristic; set high to disable (default: 2.5)')
+
+    ##/
+    ## parse input
+    args = argparser.parse_args(argv)
+
+    diamond_file_path = args.input
+    swissprot_db_file = args.db
+    output_basename = args.basename
+    output_path = args.output
+
+    do_not_split_id = args.do_not_split_id
+
+    metadata_format = args.metadata_format
+
+    identity_key_to_use = args.identity_key
+    expected_ident = args.expected_ident
+    lca_margin = args.lca_margin
+    min_ins_del_size = args.min_ins_del_size
+
+    fasta_query_file = args.query
+    num_threads = args.threads
+    emit_ins_regions = args.emit_ins_regions
+    taxdump_dir = args.taxdump
+    foreign_rank_threshold = args.foreign_rank_threshold
+    composition_scan = args.composition_scan
+    composition_window = args.composition_window
+    composition_step = args.composition_step
+    composition_fdr = args.composition_fdr
+    composition_zthreshold = args.composition_zthreshold
+    composition_background = args.composition_background
+    composition_local_span = args.composition_local_span
+    composition_informative = args.composition_informative
+    composition_score = args.composition_score
+    ##/
+    ## Load optional NCBI taxonomy for rank-aware family/genus and graded foreign calls
+    taxonomy_db = None
+    if taxdump_dir is not None:
+        if not os.path.isdir(taxdump_dir):
+            print(f'Could not locate taxdump directory at path {taxdump_dir}')
+            print('Terminating!')
+            return 1
+        print(f'Loading NCBI taxonomy from {taxdump_dir} ...')
+        taxonomy_db = taxonomy_module.Taxonomy.load(taxdump_dir)
+        print(f'... done! Loaded {len(taxonomy_db.parent)} taxa')
+    ##/
+    ## Validate
+    # database file
+    if not os.path.exists(swissprot_db_file):
+        print(f'Could not locate database file at path {swissprot_db_file}')
+        print('Terminating!')
+        return 1
     #/
-#####/
-
-
-### Write output
-# init outdir
-if not os.path.exists(output_path):         os.makedirs(output_path)
-
-## Write summary
-with open(output_path+'/'+output_basename+'.calls_overview.tsv','w') as nf:
-    writeArr = []
-    writeArr.append('Number of calls:')
-    writeArr.append('Short deletions:\t'+str(len(INFO_small_dels_called)))
-    writeArr.append('Large deletions:\t'+str(len(INFO_large_dels_called)))
-    writeArr.append('Short insertions:\t'+str(len(INFO_small_ins_called)))
-    writeArr.append('Large insertions:\t'+str(len(INFO_large_ins_called)))
-    writeArr.append('Large insertions (identified sequence):\t'+str(len(INFO_large_ins_called_identified)))
-    
-    nf.write('\n'.join(map(str,writeArr))+'\n')
-##/
-
-## Write unidentified large-insertion regions (ROIs for the two-pass "screen" workflow)
-if emit_ins_regions:
-    with open(output_path+'/'+output_basename+'.ins_regions.tsv','w') as nf_regions:
-        nf_regions.write('\t'.join(['contig','start','end'])+'\n')
-        for ctg,assignment_data in ctgs_organisms_assignments_data.items():
-            for INS in assignment_data.get('INS_large',[]):
-                qcoords = INS['qcoords']
-                nf_regions.write('\t'.join(map(str,[ctg,qcoords[0],qcoords[-1]]))+'\n')
-##/
-
-## Accumulate stats for the run summary (populated during the writes below)
-summary_organism_numBP = defaultdict(int)    # organism name -> total uniq bp assigned
-summary_organism_contigs = defaultdict(set)  # organism name -> contigs assigned
-summary_num_conflict_contigs = 0
-summary_insertions = []                       # for ranking foreign insertions
-summary_assignment_confidence = []            # (numBP, organism, resolved_rank, confidence) per winner
-num_contigs = len(ctgs_organisms_assignments_data)
-##/
-
-## Write something like.... Write output per contig per row:    winner organism, winner family, genus, lineage, number of uniqRanges, number of basepairs in uniq numBP, number of basepairs under swissprot hits (diamond idxs), number of swissprots hit (diamond idxs)
-with (open(output_path+'/'+output_basename+'.query.tsv','w') as nf_ctg,
-      open(output_path+'/'+output_basename+'.ins.tsv','w') as nf_ins,
-      open(output_path+'/'+output_basename+'.query_conflicts.tsv','w') as nf_conflict):
-    
-    # write headers
-    header = ['query','family','genus','lineage','name','taxid','assignment_iteration','numBP','numBP_uniq','num_uniq_ranges','num_targets','identity_global_median','identity_global_min','identity_global_max','lca','num_tied_candidates','resolved_rank','assignment_confidence']
-    nf_ctg.write('\t'.join(map(str,header))+'\n')
-    
-    header = ['ins_name','ins_site','ins_loci_name','ins_loci_coordinates',
-              'ins_family','ins_genus','ins_lineage','ins_organism','ins_taxid',
-              'target_family','target_genus','target_lineage','target_name','target_taxid','foreign_insertion',
-              'divergence_rank','foreign_call',
-              'identity_global','alen_AA','alen_nucl',
-              'insertion_gc','host_gc','gc_deviation','tetra_zscore',
-              'taxonomic_distance','confidence','call','n_signals','evidence','mobility_evidence']
-
-    nf_ins.write('\t'.join(map(str,header))+'\n')
-    
-    header = ['ctg','families_numBPs_uniq','genuses_numBPs_uniq','families_uniqRanges','genuses_uniqRanges']
-    nf_conflict.write('\t'.join(map(str,header))+'\n')
+    # diamond alignment file
+    if not os.path.exists(diamond_file_path):
+        print(f'Could not locate diamond alignment file at path {diamond_file_path}')
+        print('Terminating!')
+        return 1
     #/
-    # write data
+    ##/
+    ###/
+
+
+    """ SWISSDB ENTRIES (entries on rows)
+    Line code	Content	Occurrence in an entry
+    ID	Identification	Once; starts the entry
+    AC	Accession number(s)	Once or more
+    DT	Date	Three times
+    DE	Description	Once or more
+    GN	Gene name(s)	Optional
+    OS	Organism species	Once or more
+    OG	Organelle	Optional
+    OC	Organism classification	Once or more
+    OX	Taxonomy cross-reference	Once
+    OH	Organism host	Optional
+    RN	Reference number	Once or more
+    RP	Reference position	Once or more
+    RC	Reference comment(s)	Optional
+    RX	Reference cross-reference(s)	Optional
+    RG	Reference group	Once or more (Optional if RA line)
+    RA	Reference authors	Once or more (Optional if RG line)
+    RT	Reference title	Optional
+    RL	Reference location	Once or more
+    CC	Comments or notes	Optional
+    DR	Database cross-references	Optional
+    PE	Protein existence	Once
+    KW	Keywords	Optional
+    FT	Feature table data	Once or more in Swiss-Prot, optional in TrEMBL
+    SQ	Sequence header	Once
+    (blanks)	Sequence data	Once or more
+    //	Termination line	Once; ends the entry
+    """
+
+    ### Determine database format
+    database_format = metadata_format # 'auto', 'uniprot_dat', 'uniprot_sql', 'tsv'
+    if database_format == 'auto':
+        if swissprot_db_file.endswith('.sql'):
+            database_format = 'uniprot_sql'
+        elif swissprot_db_file.endswith('.tsv') or swissprot_db_file.endswith('.txt'):
+            database_format = 'tsv'
+        else:
+            # try SQL detection for .dat/.dat.gz or unknown extensions
+            try:
+                print('Checking if database is SQL formatted')
+                conn = sqlite3.connect(swissprot_db_file)
+                cursor = conn.cursor()
+                cursor.execute("SELECT name FROM sqlite_master WHERE type='table';")
+                conn.close()
+                database_format = 'uniprot_sql'
+                print('SQL format detected')
+            except sqlite3.Error:
+                print('Database does not seem to be SQL formatted, will proceed assuming it is the native uniprot .dat file format')
+                database_format = 'uniprot_dat'
+    print(f'Using metadata format: {database_format}')
+    ###/
+
+    ### Parse uniprot database
+    ## First streaming pass: collect the subject IDs only (no buffering of full lines).
+    # The file is streamed twice (here and during the parse below) rather than buffered
+    # in memory, so the large gapped sequences are never held in two copies at once.
+    print('Reading DIAMOND output (pass 1: collecting subject IDs)...',flush=True)
+    swissprot_ids_to_import = set()
+    fo = global_functions.open_maybe_gzip(diamond_file_path)
+    for line in fo:
+        rname = line.strip('\n').split('\t')[1]
+        sID = rname if do_not_split_id else rname.split('|')[-1]
+        swissprot_ids_to_import.add(sID)
+    fo.close()
+
+    print('Number of swissprot IDs to import determined at '+str(len(swissprot_ids_to_import)))
+    ##/
+
+    swissprot_data = {}
+
+    ## If database IS sql, parse .sql file
+    if database_format == 'uniprot_sql':
+        # open db handle
+        conn = sqlite3.connect(swissprot_db_file)
+        cursor = conn.cursor()
+        #/
+
+        # SQL query using temp table + JOIN (avoids parameter count limits and batching overhead)
+        cursor.execute('CREATE TEMP TABLE tmp_ids (entry_name TEXT PRIMARY KEY)')
+        cursor.executemany('INSERT INTO tmp_ids VALUES (?)', [(sid,) for sid in swissprot_ids_to_import])
+        # 'description' (protein name) is optional: older databases were built without it.
+        has_description = any(row[1] == 'description' for row in cursor.execute('PRAGMA table_info(uniprot)').fetchall())
+        desc_col = 'u.description' if has_description else "'' AS description"
+        cursor.execute(f'''
+            SELECT u.entry_name, u.taxonomy_id, u.organism, u.organism_classification, u.sequence_length, {desc_col}
+            FROM uniprot u
+            INNER JOIN tmp_ids t ON u.entry_name = t.entry_name
+        ''')
+        results = cursor.fetchall()
+        for result in results:
+            entry_name, taxonomy_id, organism, organism_classification, sequence_length, description = result
+            swissprot_data[entry_name] = {
+                'entry_name': entry_name,
+                'taxonomy_id': int(taxonomy_id),
+                'organism': organism,
+                'organism_classification': json.loads(organism_classification) if organism_classification.startswith('[') else ast.literal_eval(organism_classification),
+                'sequence_length': sequence_length,
+                'description': description or ''
+            }
+        cursor.execute('DROP TABLE tmp_ids')
+        #/
+
+        # close
+        conn.close()
+        #/
+    ##/
+
+    ## If database was NOT sql, parse .dat file
+    elif database_format == 'uniprot_dat':
+        ## Import Swissprot db (should be compiled to SQLite database later)
+        print('Parsing Uniprot DB-file')
+
+        # open file handle
+        swissdb_fo_raw = global_functions.open_maybe_gzip(swissprot_db_file)
+        #/
+        # parse file
+        swissdb_fo = SwissProt.parse(swissdb_fo_raw)
+        swissprot_data = {} # swissprot_id -> data
+        swissprot_ids_not_imported = set() # for IDE stats
+        for entry in swissdb_fo:
+            sID = entry.entry_name
+
+            # check if this swissprot had an alignment to it
+            if not sID in swissprot_ids_to_import:
+                swissprot_ids_not_imported.add(sID)
+                continue
+            #/
+
+            # check if this swissprot id was already added
+            if sID in swissprot_data:
+                print('WARNING: already had an entry for swissprot entry_name (ID) '+sID+'. This is not expected')
+                print('Terminating!')
+                return 1
+            #/
+
+            # save only the fields used downstream
+            swissprot_data[sID] = {
+                'entry_name': entry.entry_name,
+                'taxonomy_id': int(entry.taxonomy_id[0]),
+                'organism': entry.organism,
+                'organism_classification': entry.organism_classification,
+                'sequence_length': entry.sequence_length,
+                'description': getattr(entry, 'description', '') or '',
+            }
+            #/
+        #/
+        # close file handle
+        swissdb_fo_raw.close()
+        #/
+        print('... done!')
+        print('Imported '+str(len(swissprot_data))+' swissprot entries and skipped '+str(len(swissprot_ids_not_imported))+' that did not have an alignment')
+        ##/
+
+    ## If database is TSV format
+    elif database_format == 'tsv':
+        print('Parsing TSV metadata file')
+        # open file handle
+        tsv_fo = global_functions.open_maybe_gzip(swissprot_db_file)
+        #/
+        # parse file
+        header_line = tsv_fo.readline().strip('\n').split('\t')
+        # validate required columns
+        required_columns = {'id','taxonomy_id','organism','organism_classification','sequence_length'}
+        missing_columns = required_columns - set(header_line)
+        if missing_columns:
+            print(f'ERROR: TSV metadata file is missing required columns: {missing_columns}')
+            print(f'Required columns: {required_columns}')
+            print(f'Found columns: {set(header_line)}')
+            print('Terminating!')
+            return 1
+        #/
+        # get column indices
+        col_idx = {col: idx for idx, col in enumerate(header_line)}
+        #/
+        # read data
+        num_ids_not_imported = 0
+        for line in tsv_fo:
+            fields = line.strip('\n').split('\t')
+            sID = fields[col_idx['id']]
+            # check if this ID had an alignment to it
+            if sID not in swissprot_ids_to_import:
+                num_ids_not_imported += 1
+                continue
+            #/
+            # check for duplicates
+            if sID in swissprot_data:
+                print(f'WARNING: duplicate entry for ID {sID} in TSV metadata. Skipping.')
+                continue
+            #/
+            # parse organism_classification from semicolon-separated to list
+            org_class_raw = fields[col_idx['organism_classification']]
+            org_class = [x.strip() for x in org_class_raw.split(';') if x.strip()]
+            #/
+            # optional protein name/description (for mobility-element corroboration)
+            desc = ''
+            for desc_col in ('protein_name', 'description'):
+                if desc_col in col_idx and col_idx[desc_col] < len(fields):
+                    desc = fields[col_idx[desc_col]]
+                    break
+            #/
+            # save
+            swissprot_data[sID] = {
+                'entry_name': sID,
+                'taxonomy_id': int(fields[col_idx['taxonomy_id']]),
+                'organism': fields[col_idx['organism']],
+                'organism_classification': org_class,
+                'sequence_length': int(fields[col_idx['sequence_length']]),
+                'description': desc
+            }
+            #/
+        #/
+        # close
+        tsv_fo.close()
+        #/
+        print(f'Imported {len(swissprot_data)} entries from TSV metadata, skipped {num_ids_not_imported} without alignments')
+    ##/
+    ###/
+
+    # Check that number of ids to import equals to the number returned (i.e. does the SQL query truncate on very long "swissprot_ids_to_import" lists?)
+    if not len(swissprot_ids_to_import) == len(swissprot_data):
+        print(f'WARNING: The number of IDs queried does not match the number returned (N={len(swissprot_ids_to_import)} vs. N={len(swissprot_data)}). If you use custom metadata and your .faa sequences have "|" signs in the header, try again using --do_not_split_id flag')
+        return 1
+    #/
+
+    ### Load query FASTA for GC content analysis (optional)
+    query_sequences = {}
+    if fasta_query_file:
+        if not os.path.exists(fasta_query_file):
+            print(f'WARNING: Could not locate query FASTA file at path: {fasta_query_file}')
+            print('GC content analysis will be skipped')
+        else:
+            print('Loading query FASTA for GC content analysis...',flush=True)
+            for record in SeqIO.parse(fasta_query_file, 'fasta'):
+                query_sequences[record.id] = record.seq
+            print(f'Loaded {len(query_sequences)} sequences from query FASTA')
+    ###/
+
+    ### qlens placeholder (not currently used; reserved for read-input strategy)
+    qlens = {}
+    ###/
+
+    ### Parse DIAMOND output (second streaming pass over the file)
+    print('Parsing DIAMOND output (pass 2)')
+    diamond_idx_hits = {} # idx -> diamond entry
+    num_in_DB = 0
+    num_not_in_DB = 0
+    return_counts = {}
+    diamond_fo = global_functions.open_maybe_gzip(diamond_file_path)
+    for ln,raw_line in enumerate(diamond_fo):
+        qname,rname,perc_ident,alen,num_MM,num_GO,qstart,qend,rstart,rend,evalue,bitscore,reported_strand,qseq,rseq = raw_line.strip('\n').split('\t')
+
+        perc_ident = float(perc_ident)
+        alen,num_MM,num_GO = map(int,[alen,num_MM,num_GO])
+        qstart,qend,rstart,rend = map(int,[qstart,qend,rstart,rend])
+        evalue = float(evalue)
+        bitscore = float(bitscore)
+        #/
+        # check if correct coords/seq for strand
+        strand = '+'
+        tmp_qstart = qstart
+        tmp_qend = qend
+        if tmp_qstart > tmp_qend:
+            strand = '-'
+            qstart = tmp_qend
+            qend = tmp_qstart
+
+            rseq = rseq[::-1]
+            qseq = qseq[::-1]
+
+        if not strand == reported_strand: # ensure that this logic match diamond output
+            print('Strands do not match!')
+        #/
+        # get the sID from rname
+        sID = rname.split('|')[-1] # the sID is the last entry in e.g. "sp|Q9HI70|NDRZ_THEAC"
+        if do_not_split_id: # check if the user has custom dataset with "|" signs in the .faa sequence header
+            sID = rname
+        #/
+        # verify that sID exists in database
+        if not sID in swissprot_data:
+            print('WARNING: did not find swissprot ID in the database: '+sID)
+            print('Will pretend that this did not happen and moving on...')
+            num_not_in_DB += 1
+            continue
+        else:
+            num_in_DB += 1
+        #/
+        # get some swissprot data
+        sID_data = swissprot_data[sID]
+        rlen = sID_data['sequence_length'] # length of protein in swissdb
+        organism = sID_data['organism']
+
+        taxid = sID_data['taxonomy_id']
+        #/
+        # compute aln_fraction
+        aln_frac = alen/rlen
+        #/
+        # compute identity based on mismatches and without gaps (gaps can be inserted sequences and an insertion of e.g. 1kbp will drastically reduce the reported "perc_ident")
+        ident_MM = ((alen - num_MM) / alen ) * 100
+        #/
+        # compute identity to overall protein, i.e. partial matches will recieve great punishment for not covering the full protien
+        ident_protein = min(aln_frac,1) * ident_MM  # use "min" to never give bonuses to inserted sequences (it will increase the rcoords span and thus the "r_aln_frac" becomes >1)
+        #/
+        # compute identity to overall query (will try to see if this works in a read-input strategy)
+        qlen = -1
+        if qname in qlens:
+            qlen = qlens[qname]
+        q_aln_frac = (alen*3)/qlen # multiply by 3 to convert alen from AA (rlen) to nucleotide (qlen)
+        ident_query = min(q_aln_frac,1) * ident_MM
+        #/
+        # compute number of base pairs excluding gaps (insertion/deletion)
+        q_numBP_gaps = qseq.count('-')
+        r_numBP_gaps = rseq.count('-')
+        numBP_gaps = q_numBP_gaps + r_numBP_gaps
+        numBP_aligned_noGaps = len(qseq) - numBP_gaps
+        #/
+        # save
+        tmp_save = {'qname':qname,'qcoords':[qstart,qend],
+                    'sID':sID,'rname':rname,'rcoords':[rstart,rend],
+                    'perc_ident':perc_ident,'num_MM':num_MM,'num_GO':num_GO,
+                    'ident_MM':ident_MM,'ident_protein':ident_protein,'ident_query':ident_query,
+                    'alen':alen, 'r_aln_frac':aln_frac,'strand':strand,
+                    'numBP_aligned_noGaps':numBP_aligned_noGaps,'numBP_gaps':numBP_gaps,
+                    'r_numBP_gaps':r_numBP_gaps,'q_numBP_gaps':q_numBP_gaps,
+                    'eval':evalue,'bitscore':bitscore,
+                    'idx':'diamond:'+str(ln),
+                    'taxid':taxid,'organism':organism,
+                    'rseq':rseq,'qseq':qseq}
+
+        diamond_idx_hits[tmp_save['idx']] = tmp_save
+        #/
+    #/
+    diamond_fo.close()
+    print('... done! Parsed '+str(num_in_DB)+' entries')
+    ###/
+
+    ### Generate auxillary data: (*) taxid<->organism, (*) organism<->taxid maps, (*) taxonomy, saved as taxid -> sID_entry. Can parse taxlevel/lineage from sID_entry['organism_classification']
+    taxid2organism = {}
+    organism2taxid = {}
+    taxids_sID_entry = {}
+    for entry_idx,entry in diamond_idx_hits.items():
+        # get taxid/organism
+        taxid = entry['taxid']
+        organism = entry['organism']
+        taxid2organism[taxid] = organism
+        organism2taxid[organism] = taxid
+        #/
+        # save pointer to sID entry (e.g. for taxonomy) for taxid
+        if not taxid in taxids_sID_entry:
+            taxids_sID_entry[taxid] = swissprot_data[entry['sID']]
+        #/
+
+    lineages_data = {} # lineage_entry -> upstream linages, e.g. "francisella" -> francisellaceae,...,bacteria,root
+    for sID in swissprot_data.values():
+        lineage = sID['organism_classification']
+
+        for idx,organism in enumerate(lineage):
+            upstream_lineage = ', '.join(lineage[:idx])
+
+            # save
+            if not organism in lineages_data:
+                lineages_data[organism] = upstream_lineage
+            #/
+    ###/
+
+    ### Group diamond-entry-idx per organism and per contig
+    ctg_diamond_idxs = defaultdict(set)
+    organism_diamond_idxs = defaultdict(set)
+    for entry_idx,entry in diamond_idx_hits.items():
+        ctg = entry['qname']
+        organism = entry['organism']
+
+        ctg_diamond_idxs[ctg].add(entry_idx)
+        organism_diamond_idxs[organism].add(entry_idx)
+
+    ## Build sorted coordinate index per contig for fast overlap queries during insertion identification
+    # Each entry: (qstart, qend, diamond_idx). Sorted by qstart for bisect.
+    ctg_coord_index = {}
+    for ctg_name, idx_set in ctg_diamond_idxs.items():
+        entries = []
+        for idx in idx_set:
+            e = diamond_idx_hits[idx]
+            entries.append((e['qcoords'][0], e['qcoords'][1], idx))
+        entries.sort()
+        ctg_coord_index[ctg_name] = entries
+    # Pre-extract just the qstart values per contig for bisect_left/bisect_right
+    ctg_coord_starts = {ctg_name: [e[0] for e in entries] for ctg_name, entries in ctg_coord_index.items()}
+    ##/
+    ###/
+
+    ### Per contig, find best assigned organism (one winner) or if there are multiple organisms (secondary candidates exist).
+    ## pre: compute overall (1) identity and (2) numBP across all contigs (will be used e.g. sorting variable below to discriminate between highly similar sequences at each contig)
+    taxids_ident_tot = defaultdict(list)
+    taxids_numBP_mapped_tot = defaultdict(int)
+    taxids_numBP_mapped_per_ctg = defaultdict(lambda: defaultdict(int))
+    taxids_ident_tot_per_ctg = defaultdict(lambda: defaultdict(list))
+    for diamond_idx,diamond_entry in diamond_idx_hits.items():
+        taxid = diamond_entry['taxid']
+        ident = diamond_entry[identity_key_to_use]
+        numBP_mapped = diamond_entry['numBP_aligned_noGaps']
+        ctg = diamond_entry['qname']
+
+        taxids_ident_tot[taxid].append(ident)
+        taxids_numBP_mapped_tot[taxid] += numBP_mapped
+        taxids_numBP_mapped_per_ctg[taxid][ctg] += numBP_mapped
+        taxids_ident_tot_per_ctg[taxid][ctg].append(ident)
+
+    ctgs_organisms_assignments_data = {}
+    # Per-contig assignment is parallelised with fork-based multiprocessing so workers
+    # inherit the large shared lookups (diamond_idx_hits etc.) via copy-on-write. fork is
+    # the default start method on Linux; it is not available on Windows and is unreliable
+    # on macOS. Where fork is unavailable we fall back to sequential processing rather than
+    # fail, since the spawn start method would re-execute this module in each worker.
+    mp_context = None
+    if num_threads > 1:
+        try:
+            mp_context = multiprocessing.get_context('fork')
+        except ValueError:
+            print('[WARNING] fork-based multiprocessing is unavailable on this platform; '
+                  'running per-contig analysis sequentially (--threads ignored)')
+            mp_context = None
+
+    if mp_context is not None:
+        with mp_context.Pool(processes=num_threads) as pool:
+            results = pool.imap_unordered(_assign_winners_for_contig, ctg_diamond_idxs.items(), chunksize=1)
+            for ctg, data in results:
+                ctgs_organisms_assignments_data[ctg] = data
+    else:
+        # Sequential (default, no overhead)
+        for ctg,diamond_idxs in ctg_diamond_idxs.items():
+            _, data = _assign_winners_for_contig((ctg, diamond_idxs))
+            ctgs_organisms_assignments_data[ctg] = data
+    ##/
+    ###/
+
+    ### (1) Setup strategy to identify intra-protein insertions/deletions
+    #   (2) Setup strategy to identify which contigs have conflicting organism assignments [hypothesis: the dataset is a pool of genotypes, assembled to contigs]
+    #       Make it general so the full dataset can be input to check for conflicts between contigs [hypothesis: the dataset is an isolate]
+    #       Method: Use the 'organism_classification' field in swissprot data
+    #
+    #
+    ###/
+
+    ### (1) "Scan" winner diamond-idxs for deletions/insertions. For insertions, mark "small" ones and for "large" ones, get the coordinates fo the insertion and check if there is blast hits within those coordinates
+    large_INS_DEL_threshold = min_ins_del_size # numBP to classify "large" INS/DEL
+
+    INFO_small_dels_called = [] # str(ctg||del_enum)
+    INFO_large_dels_called = [] # str(ctg||del_enum)
+    INFO_small_ins_called = [] # str(ctg||ins_enum)
+    INFO_large_ins_called = [] # str(ctg||ins_enum)
+    INFO_large_ins_called_identified = [] # str(ctg||ins_enum) # save large inses where the inserted sequence "identified", i.e. mapped to a protein
+
+    ## Function to call INS/DEL given alignment between two sequences (now in global_functions for testability)
+    get_seq2_content_ranges_in_seq1_gaps = global_functions.get_seq2_content_ranges_in_seq1_gaps
+    ##/
+
     for ctg,assignment_data in ctgs_organisms_assignments_data.items():
-        # write taxid ctg winners
-        families_numBPs_uniq = {} # keep track of which genuses/families were written for contig. If multiple families then write it in separate file
-        genuses_numBPs_uniq = {}
-        families_numBPs_uniqRanges = {} # keep track of which genuses/families were written for contig. If multiple families then write it in separate file
-        genuses_numBPs_uniqRanges = {}
-        for taxid,winner_data in assignment_data['winners_data'].items():
-            # get which iteration this taxid was a winner
-            assigned_in_iteration = assignment_data['winners'][taxid]
+        ##
+        ## Init placeholders for INS/DEL calls
+        assignment_data['INS_short'] = []
+        assignment_data['DEL_short'] = []
+        assignment_data['DEL_large'] = []
+        assignment_data['INS_large'] = []
+        assignment_data['INS_large_identified'] = []
+        ##/
+
+        ## Run (1)
+        for iteration,organism in assignment_data['iterations_organisms'].items():
+            # get data for organism at this iteration
+            organism_winner_data = assignment_data['winners_data'][organism]
             #/
-            # get winner genus/family
-            taxid_name = taxid2organism[taxid]
-            family,genus = get_family_genus_from_taxids_input( taxid, input_is_single=True )
-            #/
-            # get lineage
-            lineage = lineages_data[genus]
-            #/
-            # count number of BPs [all mapped and uniqranges], uniqranges, number of swissprots hits, identities of hits
-            num_targets = len(winner_data['diamond_idxs'])
-            numBP = 0
-            idents = []
-            for diamond_idx in winner_data['diamond_idxs']:
+            ## Traverse diamond idxs of the winner and check if there are insertions/deletions. For large insertions, check if there is inserted proteins.
+            DEL_short = [] # array of dicts: {'qcoords':[qstart,qend],'called_within':diamond_idx}
+            DEL_large = [] # array of dicts: {'qcoords':[qstart,qend],'called_within':diamond_idx}
+            INS_short = [] # array of dicts: {'qcoords':[qstart,qend],'called_within':diamond_idx}
+            INS_large = [] # for insertions where the inserted sequence was not mapped to a protein, array of dicts: {'qcoords':[qstart,qend],'called_within':diamond_idx}
+            INS_large_identified = [] # array of dicts: {'qcoords':[qstart,qend],'called_within':diamond_idx,'called_from':diamond_idx2,'insertion_data':<data>}
+            for diamond_idx in organism_winner_data['diamond_idxs']:
+                # get diamond entry
                 diamond_entry = diamond_idx_hits[diamond_idx]
-                numBP += diamond_entry['qcoords'][-1]-diamond_entry['qcoords'][0]
-                idents.append(diamond_entry[identity_key_to_use])
-            #idents_sorted = sorted(idents,reverse=True)
-            idents_median = round(median(idents),2)
-            idents_min = round(min(idents),2)
-            idents_max = round(max(idents),2)
-            
-            num_uniqRanges = len(winner_data['ranges'][ctg])
-            numBP_uniqRanges = 0
-            for uniqRange in winner_data['ranges'][ctg]:
-                numBP_uniqRanges += uniqRange[-1]-uniqRange[0]
-            #/
-            # LCA over organisms that tie with the winner on identity (taxonomic ambiguity)
-            lca_str = ', '.join(winner_data.get('lca_lineage') or []) or 'unresolved'
-            num_tied = winner_data.get('num_tied_candidates', 1)
-            #/
-            # reference-bias signalling: the rank the call is reliable to, and a confidence
-            resolved_rank = resolve_assignment_rank(taxid, winner_data.get('tied_taxids'),
-                                                    family, genus, winner_data.get('lca_lineage'))
-            assign_conf = assignment_confidence(idents_median)
-            #/
-            # compile writeArr and write
-            writeArr = [ ctg,family,genus,lineage,taxid_name,taxid,assigned_in_iteration,numBP,numBP_uniqRanges,num_uniqRanges,num_targets,idents_median,idents_min,idents_max,lca_str,num_tied,resolved_rank,assign_conf ]
-            nf_ctg.write('\t'.join(map(str,writeArr))+'\n')
-            #/
-            # track the dominant organism's confidence for the run-summary caveat
-            summary_assignment_confidence.append((numBP_uniqRanges, taxid_name, resolved_rank, assign_conf))
-            #/
-            # accumulate organism stats for the run summary
-            summary_organism_numBP[taxid_name] += numBP_uniqRanges
-            summary_organism_contigs[taxid_name].add(ctg)
-            #/
-            # save numBP/uniqRanges per genus/family
-            global_functions.init(families_numBPs_uniq,family,0)
-            families_numBPs_uniq[family] += numBP_uniqRanges
-            global_functions.init(families_numBPs_uniqRanges,family,[])
-            families_numBPs_uniqRanges[family] += sorted(winner_data['ranges'][ctg],key=lambda x: x[0])
-            
-            global_functions.init(genuses_numBPs_uniq,genus,0)
-            genuses_numBPs_uniq[genus] += numBP_uniqRanges
-            global_functions.init(genuses_numBPs_uniqRanges,genus,[])
-            genuses_numBPs_uniqRanges[genus] += sorted(winner_data['ranges'][ctg],key=lambda x: x[0])
-            #/
+                #/
+                # get rseq/qseq
+                rseq = diamond_entry['rseq']
+                qseq = diamond_entry['qseq']
+                #/
+                # get insertions in this alignment
+                ins_ranges = get_seq2_content_ranges_in_seq1_gaps(rseq,qseq,msa_base_coord=diamond_entry['qcoords'][0],seq1_base_coord=diamond_entry['qcoords'][0],seq2_base_coord=diamond_entry['rcoords'][0])
+                #/
+                # get deletions in this alignment
+                del_ranges = get_seq2_content_ranges_in_seq1_gaps(qseq,rseq,msa_base_coord=diamond_entry['rcoords'][0],seq1_base_coord=diamond_entry['rcoords'][0],seq2_base_coord=diamond_entry['qcoords'][0])
+                #/
+                ## Group deletions as "small" or "large"
+                large_dels = []
+                short_dels = []
+                for del_range in del_ranges:
+                    if del_range[-1] - del_range[0] >= large_INS_DEL_threshold:
+                        large_dels.append(del_range)
+                    else:
+                        short_dels.append(del_range)
+                ##/
+                ## Check insertions, group as "small" or "large. For large insertions, check if there is diamond mappings that match the insertion coordinates
+                # sort inses
+                large_inses = []
+                short_inses = []
+                for ins_range in ins_ranges:
+                    if ins_range[-1] - ins_range[0] >= large_INS_DEL_threshold:
+                        large_inses.append(ins_range)
+                    else:
+                        short_inses.append(ins_range)
+                #/
+                # check large inses for inserted sequence match to protein
+                ins_protein_completeness_threshold_frac = 0.7 # ignore proteins that are too large to be inserted fully (i.e. if set to 0.7, it will consider all proteins that can fit with >70% of their sequence)
+                ins_ranges_insertions = {} # ins_range enum -> best candidate insertion
+                # get coordinate index for this contig (for fast overlap lookup)
+                ctg_qname = diamond_entry['qname']
+                coord_index = ctg_coord_index.get(ctg_qname, [])
+                coord_starts = ctg_coord_starts.get(ctg_qname, [])
+                for ins_range_enum,ins_range in enumerate(large_inses):
+                    # Spatial filter uses the insertion's QUERY span (ins_range[0]..ins_range[-1]).
+                    # Do NOT use the reference-side seq1_start/seq1_end: for an insertion the
+                    # reference does not advance through the gap, so they collapse to the insertion
+                    # START point, which wrongly excludes a donor protein that begins inside the
+                    # insertion (e.g. an inserted gene aligning from just past the gap start).
+                    ins_qstart = ins_range[0]
+                    ins_qend = ins_range[-1]
+                    ins_len = ins_qend - ins_qstart
+                    if ins_len == 0: continue
+                    # find candidates using bisect: any hit whose qstart <= insertion end could overlap
+                    right_bound = bisect_right(coord_starts, ins_qend)
+                    # find candidates for insertion
+                    best_insertion_candidate = None
+                    best_insertion_candidate_ident = None
+                    for ci in range(right_bound):
+                        cand_qstart, cand_qend, diamond_idx2 = coord_index[ci]
+                        # skip the host alignment we are calling the insertion within: it spans the
+                        # gap with reference gaps, so it would be a spurious 0%-identity "self" match
+                        if diamond_idx2 == diamond_idx: continue
+                        #/
+                        # skip if candidate ends before insertion starts (no overlap)
+                        if cand_qend < ins_qstart: continue
+                        #/
+                        diamond_entry2 = diamond_idx_hits[diamond_idx2]
+                        # skip the diamond_entry2 if the inserted size deviates too much from the protein size
+                        diamond_entry2_swissprot = swissprot_data[diamond_entry2['sID']]
+                        diamond_entry2_rlen = diamond_entry2_swissprot['sequence_length']*3
+                        if diamond_entry2_rlen < ins_len*ins_protein_completeness_threshold_frac: continue
+                        #/
+                        # compute overlap
+                        ins_candidate_numBP_ovlp = global_functions.getRangeOvlp([ins_qstart,ins_qend],diamond_entry2['qcoords'])
+                        if ins_candidate_numBP_ovlp < 0: continue
+                        #/
+                        # compute identity within insertion range using coordinate arithmetic
+                        # determine MSA position range that maps to the insertion coordinates
+                        qseq2 = diamond_entry2['qseq']
+                        rseq2 = diamond_entry2['rseq']
+                        qstart2 = diamond_entry2['qcoords'][0]
+                        diamond_entry2_ins_numBP_match = 0
+                        for MSA_pos,(rnucl,qnucl) in enumerate(zip(rseq2,qseq2)):
+                            qpos = qstart2 + MSA_pos*3
+                            if qpos > ins_range[-1]: break # early exit: past insertion end
+                            if qpos < ins_range[0]: continue # before insertion start
+                            if rnucl != '-' and rnucl == qnucl:
+                                diamond_entry2_ins_numBP_match += 3
+                        #/
+                        # identity within the insertion window, as a percentage
+                        diamond_entry2_ins_ident = (diamond_entry2_ins_numBP_match / ins_len) * 100
+                        # a candidate with no matching bases in the insertion window is not an
+                        # identification (guards against spurious 0%-identity calls)
+                        if diamond_entry2_ins_numBP_match == 0: continue
+                        # keep the candidate with the highest within-window identity. (Both sides are
+                        # percentages: a prior version compared a fraction against a percentage, so the
+                        # first candidate always won and the true donor could be missed.)
+                        if best_insertion_candidate_ident == None or diamond_entry2_ins_ident > best_insertion_candidate_ident:
+                            best_insertion_candidate = diamond_entry2
+                            best_insertion_candidate_ident = diamond_entry2_ins_ident
+                        #/
+                    #/
+                    # save to outer
+                    if best_insertion_candidate:
+                        ins_ranges_insertions[ins_range_enum] = {'winner':best_insertion_candidate,'ident':best_insertion_candidate_ident}
+                    #/
+                #/
+                ##/
+                ## Save to outer
+                # save short deletions
+                for del_range  in short_dels:
+                    tmp_save = {'rcoords':del_range,'len':del_range[1]['seq2_end']-del_range[1]['seq2_start']+1,'called_within':diamond_idx}
+                    DEL_short.append(tmp_save)
+                #/
+                # save large deletions
+                for del_range  in large_dels:
+                    tmp_save = {'rcoords':del_range,'len':del_range[1]['seq2_end']-del_range[1]['seq2_start']+1,'called_within':diamond_idx}
+                    DEL_large.append(tmp_save)
+                #/
+                # save short insertions
+                for short_ins in short_inses:
+                    tmp_save = {'qcoords':short_ins,'len':short_ins[1]['seq1_end']-short_ins[1]['seq1_start']+1,'called_within':diamond_idx}
+                    INS_short.append(tmp_save)
+                #/
+                # save large insertions
+                for ins_range_enum,ins_range in enumerate(large_inses):
+                    tmp_save = {'qcoords':ins_range,'len':ins_range[1]['seq1_end']-ins_range[1]['seq1_start']+1,'called_within':diamond_idx}
+                    # compute compositional signals (GC + tetranucleotide deviation) if query FASTA available.
+                    # The insertion's query span is ins_range[0]..ins_range[-1] (MSA-derived); the reference-side
+                    # seq1_start/seq1_end collapse to a point for an insertion, so they cannot be used here.
+                    if query_sequences:
+                        qname = diamond_entry['qname']
+                        ins_qstart = ins_range[0]
+                        ins_qend = ins_range[-1]
+                        if qname in query_sequences and 0 < ins_qstart <= ins_qend <= len(query_sequences[qname]):
+                            host_seq = query_sequences[qname]
+                            ins_seq = host_seq[ins_qstart-1:ins_qend]
+                            tmp_save['insertion_gc'] = global_functions.gc_content(ins_seq)
+                            tmp_save['host_gc'] = global_functions.gc_content(host_seq)
+                            tmp_save['gc_deviation'] = round(tmp_save['insertion_gc'] - tmp_save['host_gc'], 4)
+                            # tetranucleotide-usage-deviation z of the insert vs the host's own
+                            # variability; None when the insert is too short to trust (length gate)
+                            tmp_save['tetra_zscore'] = global_functions.tetranucleotide_zscore(ins_seq, host_seq)
+                    #/
+                    # if there was no info about what was inserted, then save it and move on
+                    if not ins_range_enum in ins_ranges_insertions:
+                        INS_large.append(tmp_save)
+                    #/
+                    # check if there is data about what was inserted
+                    if ins_range_enum in ins_ranges_insertions:
+                        tmp_save['called_from'] = ins_ranges_insertions[ins_range_enum]['winner']['idx']
+                        tmp_save['insertion'] = ins_ranges_insertions[ins_range_enum]['winner']['sID']
+                        tmp_save['insertion_data'] = ins_ranges_insertions[ins_range_enum]['winner']
+                        tmp_save['insertion_ident'] = ins_ranges_insertions[ins_range_enum]['ident']
+                        INS_large_identified.append(tmp_save)
+                    #/
+                #/
+                ##/
+            ##/
+            ## Save to outer
+            assignment_data['INS_short'] += INS_short
+            assignment_data['DEL_short'] += DEL_short
+            assignment_data['DEL_large'] += DEL_large
+            assignment_data['INS_large'] += INS_large
+            assignment_data['INS_large_identified'] += INS_large_identified
+            ##/
+            ## Save some INFO
+            for enum,INS in enumerate(DEL_short):
+                INFO_small_dels_called.append(ctg+'||'+str(enum))
+            for enum,INS in enumerate(DEL_large):
+                INFO_large_dels_called.append(ctg+'||'+str(enum))
+            for enum,INS in enumerate(INS_short):
+                INFO_small_ins_called.append(ctg+'||'+str(enum))
+            for enum,INS in enumerate(INS_large):
+                INFO_large_ins_called.append(ctg+'||'+str(enum))
+            for enum,INS in enumerate(INS_large_identified):
+                INFO_large_ins_called_identified.append(ctg+'||'+str(enum))
+            ##/
+        ##/
+
+    ## Free gapped sequences from memory (no longer needed after insertion detection)
+    for _entry in diamond_idx_hits.values():
+        _entry.pop('rseq', None)
+        _entry.pop('qseq', None)
+    ##/
+
+    ## Print large identified insertions
+    print('########## LARGE INSES FOUND AND IDENTIFIED:')
+    for ctg,assignment_data in ctgs_organisms_assignments_data.items():
+        # skip ctg if it did not have LARGE ins that was identified
+        CK = 'INS_large_identified'
+        if not CK in assignment_data: continue
+        INS_large_identified = assignment_data['INS_large_identified']
+        if not INS_large_identified: continue
         #/
-        # check if there was organism-conflicts on ctg, and if so then write
-        if len(genuses_numBPs_uniq) > 1 or len(families_numBPs_uniq) > 1:
-            summary_num_conflict_contigs += 1
-            # format family
-            family_numBP_arr = []
-            family_ranges_arr = []
-            for family,numBPs_uniq in sorted(families_numBPs_uniq.items(),key=lambda x: x[1], reverse=True):
-                family_numBP_arr.append(family+': '+str(numBPs_uniq))
-                family_ranges_arr.append(family+': '+str(';'.join(['-'.join(map(str,uniqRange)) for uniqRange in families_numBPs_uniqRanges[family]])))
-            #/
-            # format genus
-            genus_numBP_arr = []
-            genus_ranges_arr = []
-            for genus,numBPs_uniq in sorted(genuses_numBPs_uniq.items(),key=lambda x: x[1], reverse=True):
-                genus_numBP_arr.append(genus+': '+str(numBPs_uniq))
-                genus_ranges_arr.append(genus+': '+str(';'.join(['-'.join(map(str,uniqRange)) for uniqRange in genuses_numBPs_uniqRanges[genus]])))
-            #/
-            # compile writeArr and write
-            writeArr = [ctg]
-            
-            writeArr.append(', '.join(family_numBP_arr))
-            writeArr.append(', '.join(genus_numBP_arr))
-            
-            writeArr.append(', '.join(family_ranges_arr))
-            writeArr.append(', '.join(genus_ranges_arr))
-            
-            nf_conflict.write('\t'.join(map(str,writeArr))+'\n')
-            #/
+
+        # print found INSes
+        for INS in INS_large_identified:
+            print(f"ctg={ctg}\t name={INS['insertion']}\t start,end={INS['qcoords'][0]},{INS['qcoords'][-1]}\t foreign_organism={INS['insertion_data']['organism']}\t ident={INS['insertion_data']['perc_ident']}")
+    print('###########################################')
+    ##/
+
+    # Print some stats
+    print('Number of calls:')
+    print('Short deletions:                         '+str(len(INFO_small_dels_called)))
+    print('Large deletions:                         '+str(len(INFO_large_dels_called)))
+    print('Short insertions:                        '+str(len(INFO_small_ins_called)))
+    print('Large insertions:                        '+str(len(INFO_large_ins_called)))
+    print('Large insertions (identified sequence):  '+str(len(INFO_large_ins_called_identified)))
         #/
-        # write insertions
-        if 'INS_large_identified' in assignment_data and assignment_data['INS_large_identified']:
-            for INS in assignment_data['INS_large_identified']:
-                #
-                called_within = INS['called_within']
-                called_within_entry = diamond_idx_hits[called_within]
-                called_from = INS['called_from']
-                called_from_entry = diamond_idx_hits[called_from]
-                insertion_name = INS['insertion']
-                insertion_site_name = called_within_entry['sID']
-                ins_taxid = called_from_entry['taxid']
-                ins_taxid_name = taxid2organism[ins_taxid]
-                target_taxid = called_within_entry['taxid']
-                target_taxid_name = taxid2organism[target_taxid]
+    #####/
+
+
+    ### Write output
+    # init outdir
+    if not os.path.exists(output_path):         os.makedirs(output_path)
+
+    ## Write summary
+    with open(output_path+'/'+output_basename+'.calls_overview.tsv','w') as nf:
+        writeArr = []
+        writeArr.append('Number of calls:')
+        writeArr.append('Short deletions:\t'+str(len(INFO_small_dels_called)))
+        writeArr.append('Large deletions:\t'+str(len(INFO_large_dels_called)))
+        writeArr.append('Short insertions:\t'+str(len(INFO_small_ins_called)))
+        writeArr.append('Large insertions:\t'+str(len(INFO_large_ins_called)))
+        writeArr.append('Large insertions (identified sequence):\t'+str(len(INFO_large_ins_called_identified)))
+
+        nf.write('\n'.join(map(str,writeArr))+'\n')
+    ##/
+
+    ## Write unidentified large-insertion regions (ROIs for the two-pass "screen" workflow)
+    if emit_ins_regions:
+        with open(output_path+'/'+output_basename+'.ins_regions.tsv','w') as nf_regions:
+            nf_regions.write('\t'.join(['contig','start','end'])+'\n')
+            for ctg,assignment_data in ctgs_organisms_assignments_data.items():
+                for INS in assignment_data.get('INS_large',[]):
+                    qcoords = INS['qcoords']
+                    nf_regions.write('\t'.join(map(str,[ctg,qcoords[0],qcoords[-1]]))+'\n')
+    ##/
+
+    ## Accumulate stats for the run summary (populated during the writes below)
+    summary_organism_numBP = defaultdict(int)    # organism name -> total uniq bp assigned
+    summary_organism_contigs = defaultdict(set)  # organism name -> contigs assigned
+    summary_num_conflict_contigs = 0
+    summary_insertions = []                       # for ranking foreign insertions
+    summary_assignment_confidence = []            # (numBP, organism, resolved_rank, confidence) per winner
+    num_contigs = len(ctgs_organisms_assignments_data)
+    ##/
+
+    ## Write something like.... Write output per contig per row:    winner organism, winner family, genus, lineage, number of uniqRanges, number of basepairs in uniq numBP, number of basepairs under swissprot hits (diamond idxs), number of swissprots hit (diamond idxs)
+    with (open(output_path+'/'+output_basename+'.query.tsv','w') as nf_ctg,
+          open(output_path+'/'+output_basename+'.ins.tsv','w') as nf_ins,
+          open(output_path+'/'+output_basename+'.query_conflicts.tsv','w') as nf_conflict):
+
+        # write headers
+        header = ['query','family','genus','lineage','name','taxid','assignment_iteration','numBP','numBP_uniq','num_uniq_ranges','num_targets','identity_global_median','identity_global_min','identity_global_max','lca','num_tied_candidates','resolved_rank','assignment_confidence']
+        nf_ctg.write('\t'.join(map(str,header))+'\n')
+
+        header = ['ins_name','ins_site','ins_loci_name','ins_loci_coordinates',
+                  'ins_family','ins_genus','ins_lineage','ins_organism','ins_taxid',
+                  'target_family','target_genus','target_lineage','target_name','target_taxid','foreign_insertion',
+                  'divergence_rank','foreign_call',
+                  'identity_global','alen_AA','alen_nucl',
+                  'insertion_gc','host_gc','gc_deviation','tetra_zscore',
+                  'taxonomic_distance','confidence','call','n_signals','evidence','mobility_evidence']
+
+        nf_ins.write('\t'.join(map(str,header))+'\n')
+
+        header = ['ctg','families_numBPs_uniq','genuses_numBPs_uniq','families_uniqRanges','genuses_uniqRanges']
+        nf_conflict.write('\t'.join(map(str,header))+'\n')
+        #/
+        # write data
+        for ctg,assignment_data in ctgs_organisms_assignments_data.items():
+            # write taxid ctg winners
+            families_numBPs_uniq = {} # keep track of which genuses/families were written for contig. If multiple families then write it in separate file
+            genuses_numBPs_uniq = {}
+            families_numBPs_uniqRanges = {} # keep track of which genuses/families were written for contig. If multiple families then write it in separate file
+            genuses_numBPs_uniqRanges = {}
+            for taxid,winner_data in assignment_data['winners_data'].items():
+                # get which iteration this taxid was a winner
+                assigned_in_iteration = assignment_data['winners'][taxid]
                 #/
-                # get INS genus/family/lineage
-                ins_family,ins_genus = get_family_genus_from_taxids_input( called_from_entry['taxid'], input_is_single=True )
-                ins_lineage = lineages_data[ins_genus]
+                # get winner genus/family
+                taxid_name = taxid2organism[taxid]
+                family,genus = get_family_genus_from_taxids_input( taxid, input_is_single=True )
                 #/
-                # get target genus/family/lineage
-                target_family,target_genus = get_family_genus_from_taxids_input( called_within_entry['taxid'], input_is_single=True )
-                target_lineage = lineages_data[target_genus]
+                # get lineage
+                lineage = lineages_data[genus]
                 #/
-                # add a check if insertion and target have same family ("foreign insertion")
-                # Default: positional family mismatch. With a taxdump, grade by how far the
-                # donor and host diverge and call foreign at/above --foreign_rank_threshold.
-                divergence_rank = ''
-                if taxonomy_db is not None:
-                    div = taxonomy_db.divergence_rank(ins_taxid, target_taxid)
-                    divergence_rank = div if div is not None else ''
-                    ins_and_target_different_family = taxonomy_module.rank_at_least_as_coarse(div, foreign_rank_threshold)
-                else:
-                    ins_and_target_different_family = (ins_family != target_family)
+                # count number of BPs [all mapped and uniqranges], uniqranges, number of swissprots hits, identities of hits
+                num_targets = len(winner_data['diamond_idxs'])
+                numBP = 0
+                idents = []
+                for diamond_idx in winner_data['diamond_idxs']:
+                    diamond_entry = diamond_idx_hits[diamond_idx]
+                    numBP += diamond_entry['qcoords'][-1]-diamond_entry['qcoords'][0]
+                    idents.append(diamond_entry[identity_key_to_use])
+                #idents_sorted = sorted(idents,reverse=True)
+                idents_median = round(median(idents),2)
+                idents_min = round(min(idents),2)
+                idents_max = round(max(idents),2)
+
+                num_uniqRanges = len(winner_data['ranges'][ctg])
+                numBP_uniqRanges = 0
+                for uniqRange in winner_data['ranges'][ctg]:
+                    numBP_uniqRanges += uniqRange[-1]-uniqRange[0]
                 #/
-                #
-                qname = INS['insertion_data']['qname'] # query name of insertion loci
-                qcoords = INS['insertion_data']['qcoords'] # coordinates of insertion loci
-                qcoords_format = '-'.join(map(str,qcoords))
-                ident = round(INS['insertion_data'][identity_key_to_use],2)
-                alen_AA = INS['insertion_data']['alen']
-                alen_nucl = alen_AA*3
+                # LCA over organisms that tie with the winner on identity (taxonomic ambiguity)
+                lca_str = ', '.join(winner_data.get('lca_lineage') or []) or 'unresolved'
+                num_tied = winner_data.get('num_tied_candidates', 1)
+                #/
+                # reference-bias signalling: the rank the call is reliable to, and a confidence
+                resolved_rank = resolve_assignment_rank(taxid, winner_data.get('tied_taxids'),
+                                                        family, genus, winner_data.get('lca_lineage'))
+                assign_conf = assignment_confidence(idents_median)
                 #/
                 # compile writeArr and write
-                ins_gc = INS.get('insertion_gc','')
-                host_gc = INS.get('host_gc','')
-                gc_dev = INS.get('gc_deviation','')
-                tetra_z = INS.get('tetra_zscore', None)
+                writeArr = [ ctg,family,genus,lineage,taxid_name,taxid,assigned_in_iteration,numBP,numBP_uniqRanges,num_uniqRanges,num_targets,idents_median,idents_min,idents_max,lca_str,num_tied,resolved_rank,assign_conf ]
+                nf_ctg.write('\t'.join(map(str,writeArr))+'\n')
                 #/
-                # confidence score combining taxonomy, composition and identification quality
-                ins_lineage_list = taxids_sID_entry[ins_taxid]['organism_classification']
-                target_lineage_list = taxids_sID_entry[target_taxid]['organism_classification']
-                tax_distance = global_functions.taxonomic_distance(target_lineage_list, ins_lineage_list)
-                ins_coverage = INS['insertion_data'].get('r_aln_frac', None)
-                ins_identity = INS.get('insertion_ident', ident)
-                gc_dev_for_score = gc_dev if gc_dev != '' else None
-                confidence, call, n_signals, evidence = global_functions.insertion_confidence(
-                    ins_identity, ins_coverage, gc_dev_for_score, tetra_z, tax_distance)
+                # track the dominant organism's confidence for the run-summary caveat
+                summary_assignment_confidence.append((numBP_uniqRanges, taxid_name, resolved_rank, assign_conf))
                 #/
-                # mobility-element corroboration (IslandPath-DIMOB / GIHunter signal):
-                # is the inserted protein itself HGT machinery (integrase/transposase/
-                # recombinase/phage/conjugation)? Such an insert is the classic genomic
-                # island even when it stays within the host family.
-                mobility = global_functions.mobility_evidence(
-                    swissprot_data.get(insertion_name, {}).get('description', ''))
+                # accumulate organism stats for the run summary
+                summary_organism_numBP[taxid_name] += numBP_uniqRanges
+                summary_organism_contigs[taxid_name].add(ctg)
                 #/
-                # graded foreign tier: "foreign" when rank-foreign; "suspect" when within the
-                # threshold but compositionally anomalous OR carrying mobility machinery, with a
-                # confident identification; otherwise "native".
-                suspect_gc = global_functions.STAT_PARAMS['gc_deviation_suspect']
-                gc_anomalous = gc_dev_for_score is not None and abs(gc_dev_for_score) >= suspect_gc
-                if ins_and_target_different_family:
-                    foreign_call = 'foreign'
-                elif call in ('high', 'medium') and (gc_anomalous or mobility):
-                    foreign_call = 'suspect'
-                else:
-                    foreign_call = 'native'
-                #/
-                tetra_out = tetra_z if tetra_z is not None else ''
-                writeArr = [ insertion_name,insertion_site_name,qname,qcoords_format,
-                            ins_family,ins_genus,ins_lineage,ins_taxid_name,ins_taxid,
-                            target_family,target_genus,target_lineage,target_taxid_name,target_taxid,
-                            ins_and_target_different_family,divergence_rank,foreign_call,
-                            ident,alen_AA,alen_nucl,
-                            ins_gc,host_gc,gc_dev,tetra_out,
-                            tax_distance,confidence,call,n_signals,evidence,mobility ]
+                # save numBP/uniqRanges per genus/family
+                global_functions.init(families_numBPs_uniq,family,0)
+                families_numBPs_uniq[family] += numBP_uniqRanges
+                global_functions.init(families_numBPs_uniqRanges,family,[])
+                families_numBPs_uniqRanges[family] += sorted(winner_data['ranges'][ctg],key=lambda x: x[0])
 
-                nf_ins.write('\t'.join(map(str,writeArr))+'\n')
+                global_functions.init(genuses_numBPs_uniq,genus,0)
+                genuses_numBPs_uniq[genus] += numBP_uniqRanges
+                global_functions.init(genuses_numBPs_uniqRanges,genus,[])
+                genuses_numBPs_uniqRanges[genus] += sorted(winner_data['ranges'][ctg],key=lambda x: x[0])
                 #/
-                # accumulate for run-summary insertion ranking
-                summary_insertions.append({'contig':qname,'ins_name':insertion_name,'ins_site':insertion_site_name,
-                                           'coords':(qcoords[0],qcoords[-1]),
-                                           'confidence':confidence,'call':call,'foreign':ins_and_target_different_family,
-                                           'mobility':mobility})
+            #/
+            # check if there was organism-conflicts on ctg, and if so then write
+            if len(genuses_numBPs_uniq) > 1 or len(families_numBPs_uniq) > 1:
+                summary_num_conflict_contigs += 1
+                # format family
+                family_numBP_arr = []
+                family_ranges_arr = []
+                for family,numBPs_uniq in sorted(families_numBPs_uniq.items(),key=lambda x: x[1], reverse=True):
+                    family_numBP_arr.append(family+': '+str(numBPs_uniq))
+                    family_ranges_arr.append(family+': '+str(';'.join(['-'.join(map(str,uniqRange)) for uniqRange in families_numBPs_uniqRanges[family]])))
                 #/
-        #/
-    #/
-##/
+                # format genus
+                genus_numBP_arr = []
+                genus_ranges_arr = []
+                for genus,numBPs_uniq in sorted(genuses_numBPs_uniq.items(),key=lambda x: x[1], reverse=True):
+                    genus_numBP_arr.append(genus+': '+str(numBPs_uniq))
+                    genus_ranges_arr.append(genus+': '+str(';'.join(['-'.join(map(str,uniqRange)) for uniqRange in genuses_numBPs_uniqRanges[genus]])))
+                #/
+                # compile writeArr and write
+                writeArr = [ctg]
 
-## Standalone compositional anomaly scan (independent of protein hits)
-if composition_scan:
-    if not query_sequences:
-        print('WARNING: --composition_scan requires --query FASTA; skipping composition scan')
-    else:
-        print('Running compositional anomaly scan...',flush=True)
-        # foreign insertion loci per contig, for cross-referencing protein signal
-        foreign_loci = {}
-        mobility_loci = {}   # loci carrying HGT machinery (integrase/transposase/...)
-        for ins in summary_insertions:
-            if ins['foreign']:
-                foreign_loci.setdefault(ins['contig'], []).append(ins['coords'])
-            if ins.get('mobility'):
-                mobility_loci.setdefault(ins['contig'], []).append(ins['coords'])
-        # mobility-gene PROTEIN HITS (not only identified insertions): an anomalous
-        # window that contains an integrase/transposase/recombinase/phage gene is the
-        # IslandPath-DIMOB "compositional anomaly + mobility gene" rule. This fires far
-        # more broadly than insertion-only corroboration.
-        for didx, dentry in diamond_idx_hits.items():
-            desc = swissprot_data.get(dentry['sID'], {}).get('description', '')
-            if global_functions.mobility_evidence(desc):
-                qc = dentry['qcoords']
-                mobility_loci.setdefault(dentry['qname'], []).append((qc[0], qc[-1]))
-        # First pass: per-contig window statistics; pool every window so the FDR is
-        # controlled across the whole genome rather than per contig.
-        per_contig = []      # (contig, reason, windows)
-        pooled = []
-        for ctg, seq in query_sequences.items():
-            res = global_functions.composition_anomalies(
-                seq, window=composition_window, step=composition_step,
-                background=composition_background, local_span=composition_local_span,
-                informative=composition_informative, score=composition_score)
-            per_contig.append((ctg, res['reason'], res['windows']))
-            pooled.extend(res['windows'])
-        # Benjamini-Hochberg q-values + anomalous flag across the pooled windows.
-        global_functions.fdr_label_windows(pooled, fdr=composition_fdr,
-                                           z_secondary=composition_zthreshold)
-        n_anom = sum(1 for w in pooled if w['anomalous'])
-        n_untestable = sum(1 for _, reason, _ in per_contig if reason != 'ok')
-        with open(output_path+'/'+output_basename+'.composition.tsv','w') as nf_comp:
-            header = ['contig','start','end','gc','gc_z','tetra_dev','tetra_z','score',
-                      'p_value','q_value','anomalous','overlaps_foreign_ins','overlaps_mobility','tier','reason']
-            nf_comp.write('\t'.join(header)+'\n')
-            for ctg, reason, windows in per_contig:
-                if reason != 'ok':
-                    # contig too short / too few windows to estimate a background: flag
-                    # explicitly so the report does not read it as "clean".
-                    row = [ctg,'','','','','','','','','',False,False,False,'untestable',reason]
-                    nf_comp.write('\t'.join(map(str,row))+'\n')
-                    continue
-                loci = foreign_loci.get(ctg, [])
-                mob_loci = mobility_loci.get(ctg, [])
-                for w in windows:
-                    overlaps = any(not (w['end'] < a or w['start'] > b) for (a,b) in loci)
-                    mob = any(not (w['end'] < a or w['start'] > b) for (a,b) in mob_loci)
-                    if not w['anomalous']:
-                        tier = 'background'
-                    elif overlaps or mob:
-                        tier = 'strong'        # anomalous AND a foreign/mobility protein hit
+                writeArr.append(', '.join(family_numBP_arr))
+                writeArr.append(', '.join(genus_numBP_arr))
+
+                writeArr.append(', '.join(family_ranges_arr))
+                writeArr.append(', '.join(genus_ranges_arr))
+
+                nf_conflict.write('\t'.join(map(str,writeArr))+'\n')
+                #/
+            #/
+            # write insertions
+            if 'INS_large_identified' in assignment_data and assignment_data['INS_large_identified']:
+                for INS in assignment_data['INS_large_identified']:
+                    #
+                    called_within = INS['called_within']
+                    called_within_entry = diamond_idx_hits[called_within]
+                    called_from = INS['called_from']
+                    called_from_entry = diamond_idx_hits[called_from]
+                    insertion_name = INS['insertion']
+                    insertion_site_name = called_within_entry['sID']
+                    ins_taxid = called_from_entry['taxid']
+                    ins_taxid_name = taxid2organism[ins_taxid]
+                    target_taxid = called_within_entry['taxid']
+                    target_taxid_name = taxid2organism[target_taxid]
+                    #/
+                    # get INS genus/family/lineage
+                    ins_family,ins_genus = get_family_genus_from_taxids_input( called_from_entry['taxid'], input_is_single=True )
+                    ins_lineage = lineages_data[ins_genus]
+                    #/
+                    # get target genus/family/lineage
+                    target_family,target_genus = get_family_genus_from_taxids_input( called_within_entry['taxid'], input_is_single=True )
+                    target_lineage = lineages_data[target_genus]
+                    #/
+                    # add a check if insertion and target have same family ("foreign insertion")
+                    # Default: positional family mismatch. With a taxdump, grade by how far the
+                    # donor and host diverge and call foreign at/above --foreign_rank_threshold.
+                    divergence_rank = ''
+                    if taxonomy_db is not None:
+                        div = taxonomy_db.divergence_rank(ins_taxid, target_taxid)
+                        divergence_rank = div if div is not None else ''
+                        ins_and_target_different_family = taxonomy_module.rank_at_least_as_coarse(div, foreign_rank_threshold)
                     else:
-                        tier = 'candidate'     # anomalous with no protein signal (possible non-coding/HGT island)
-                    row = [ctg, w['start'], w['end'], w['gc'], w['gc_z'], w['tetra_dev'],
-                           w['tetra_z'], w['score'], round(w['p_value'],6), w['q_value'],
-                           w['anomalous'], overlaps, mob, tier, reason]
-                    nf_comp.write('\t'.join(map(str,row))+'\n')
-        print(f'... done! Flagged {n_anom} anomalous window(s) at FDR<={composition_fdr}'
-              f'{f"; {n_untestable} contig(s) untestable" if n_untestable else ""}'
-              f' -> {output_basename}.composition.tsv')
-##/
+                        ins_and_target_different_family = (ins_family != target_family)
+                    #/
+                    #
+                    qname = INS['insertion_data']['qname'] # query name of insertion loci
+                    qcoords = INS['insertion_data']['qcoords'] # coordinates of insertion loci
+                    qcoords_format = '-'.join(map(str,qcoords))
+                    ident = round(INS['insertion_data'][identity_key_to_use],2)
+                    alen_AA = INS['insertion_data']['alen']
+                    alen_nucl = alen_AA*3
+                    #/
+                    # compile writeArr and write
+                    ins_gc = INS.get('insertion_gc','')
+                    host_gc = INS.get('host_gc','')
+                    gc_dev = INS.get('gc_deviation','')
+                    tetra_z = INS.get('tetra_zscore', None)
+                    #/
+                    # confidence score combining taxonomy, composition and identification quality
+                    ins_lineage_list = taxids_sID_entry[ins_taxid]['organism_classification']
+                    target_lineage_list = taxids_sID_entry[target_taxid]['organism_classification']
+                    tax_distance = global_functions.taxonomic_distance(target_lineage_list, ins_lineage_list)
+                    ins_coverage = INS['insertion_data'].get('r_aln_frac', None)
+                    ins_identity = INS.get('insertion_ident', ident)
+                    gc_dev_for_score = gc_dev if gc_dev != '' else None
+                    confidence, call, n_signals, evidence = global_functions.insertion_confidence(
+                        ins_identity, ins_coverage, gc_dev_for_score, tetra_z, tax_distance)
+                    #/
+                    # mobility-element corroboration (IslandPath-DIMOB / GIHunter signal):
+                    # is the inserted protein itself HGT machinery (integrase/transposase/
+                    # recombinase/phage/conjugation)? Such an insert is the classic genomic
+                    # island even when it stays within the host family.
+                    mobility = global_functions.mobility_evidence(
+                        swissprot_data.get(insertion_name, {}).get('description', ''))
+                    #/
+                    # graded foreign tier: "foreign" when rank-foreign; "suspect" when within the
+                    # threshold but compositionally anomalous OR carrying mobility machinery, with a
+                    # confident identification; otherwise "native".
+                    suspect_gc = global_functions.STAT_PARAMS['gc_deviation_suspect']
+                    gc_anomalous = gc_dev_for_score is not None and abs(gc_dev_for_score) >= suspect_gc
+                    if ins_and_target_different_family:
+                        foreign_call = 'foreign'
+                    elif call in ('high', 'medium') and (gc_anomalous or mobility):
+                        foreign_call = 'suspect'
+                    else:
+                        foreign_call = 'native'
+                    #/
+                    tetra_out = tetra_z if tetra_z is not None else ''
+                    writeArr = [ insertion_name,insertion_site_name,qname,qcoords_format,
+                                ins_family,ins_genus,ins_lineage,ins_taxid_name,ins_taxid,
+                                target_family,target_genus,target_lineage,target_taxid_name,target_taxid,
+                                ins_and_target_different_family,divergence_rank,foreign_call,
+                                ident,alen_AA,alen_nucl,
+                                ins_gc,host_gc,gc_dev,tetra_out,
+                                tax_distance,confidence,call,n_signals,evidence,mobility ]
 
-## Write calls (INS/DEL; large identified insertions are reported separately in .ins.tsv)
-with open(output_path+'/'+output_basename+'.calls.tsv','w') as nf:
-    # header
-    header = ['contig','type','coord_system','start','end','length','within_protein']
-    nf.write('\t'.join(map(str,header))+'\n')
-    #/
-    # write data
-    for ctg,assignment_data in ctgs_organisms_assignments_data.items():
-        rows = []
-        # insertions are reported in query (contig) coordinates
-        for call_type in ('INS_short','INS_large'):
-            for call in assignment_data.get(call_type,[]):
-                qcoords = call['qcoords']
-                within = diamond_idx_hits[call['called_within']]['sID']
-                length = qcoords[-1]-qcoords[0]
-                rows.append((qcoords[0], [ctg,call_type,'query',qcoords[0],qcoords[-1],length,within]))
-        # deletions are reported in reference (protein) coordinates
-        for call_type in ('DEL_short','DEL_large'):
-            for call in assignment_data.get(call_type,[]):
-                rcoords = call['rcoords']
-                within = diamond_idx_hits[call['called_within']]['sID']
-                length = rcoords[-1]-rcoords[0]
-                rows.append((rcoords[0], [ctg,call_type,'reference',rcoords[0],rcoords[-1],length,within]))
-        # sort by start coordinate and write
-        for _,row in sorted(rows,key=lambda x: x[0]):
-            nf.write('\t'.join(map(str,row))+'\n')
-    #/
-##/
+                    nf_ins.write('\t'.join(map(str,writeArr))+'\n')
+                    #/
+                    # accumulate for run-summary insertion ranking
+                    summary_insertions.append({'contig':qname,'ins_name':insertion_name,'ins_site':insertion_site_name,
+                                               'coords':(qcoords[0],qcoords[-1]),
+                                               'confidence':confidence,'call':call,'foreign':ins_and_target_different_family,
+                                               'mobility':mobility})
+                    #/
+            #/
+        #/
+    ##/
 
-## Write a human-readable run summary
-with open(output_path+'/'+output_basename+'.summary.txt','w') as nf:
-    total_bp = sum(summary_organism_numBP.values())
-    nf.write(f'Alienist summary for "{output_basename}"\n')
-    nf.write('='*50+'\n')
-    nf.write(f'Contigs analysed:        {num_contigs}\n')
-    nf.write(f'Total assigned bp:       {total_bp}\n')
-    nf.write(f'Organism conflicts:      {summary_num_conflict_contigs} contig(s) with >1 family/genus\n')
-    # per organism, the confidence/resolved rank of its largest assignment
-    org_conf = {}
-    for bp, organism, rrank, conf in summary_assignment_confidence:
-        if organism not in org_conf or bp > org_conf[organism][0]:
-            org_conf[organism] = (bp, rrank, conf)
-    nf.write('\nDominant organism(s) (by assigned bp):\n')
-    dominant_ranked = sorted(summary_organism_numBP.items(),key=lambda x: x[1],reverse=True)
-    for organism,bp in dominant_ranked[:5]:
-        ncontigs = len(summary_organism_contigs[organism])
-        _, rrank, conf = org_conf.get(organism, (0, 'unresolved', 'low'))
-        nf.write(f'  {organism}\t{bp} bp\t{ncontigs} contig(s)\t[{conf} confidence, reliable to {rrank}]\n')
-    # reference-bias caveat when the dominant organism is not confidently resolved to genus
-    if dominant_ranked:
-        top_org = dominant_ranked[0][0]
-        _, top_rank, top_conf = org_conf.get(top_org, (0, 'unresolved', 'low'))
-        if top_conf != 'high':
-            nf.write(f'\nNote: the dominant organism call is {top_conf} confidence (reliable to '
-                     f'{top_rank}). The genus shown is the nearest relative in the reference '
-                     f'database; a broader database (UniRef/TrEMBL) may resolve it more finely.\n')
-    # foreign insertions ranked by confidence
-    foreign = sorted([i for i in summary_insertions if i['foreign']],key=lambda x: x['confidence'],reverse=True)
-    nf.write(f'\nForeign insertions detected: {len(foreign)}\n')
-    for ins in foreign:
-        nf.write(f"  [{ins['call']}] {ins['ins_name']} in {ins['ins_site']} on {ins['contig']} "
-                 f"(confidence {ins['confidence']})\n")
-##/
+    ## Standalone compositional anomaly scan (independent of protein hits)
+    if composition_scan:
+        if not query_sequences:
+            print('WARNING: --composition_scan requires --query FASTA; skipping composition scan')
+        else:
+            print('Running compositional anomaly scan...',flush=True)
+            # foreign insertion loci per contig, for cross-referencing protein signal
+            foreign_loci = {}
+            mobility_loci = {}   # loci carrying HGT machinery (integrase/transposase/...)
+            for ins in summary_insertions:
+                if ins['foreign']:
+                    foreign_loci.setdefault(ins['contig'], []).append(ins['coords'])
+                if ins.get('mobility'):
+                    mobility_loci.setdefault(ins['contig'], []).append(ins['coords'])
+            # mobility-gene PROTEIN HITS (not only identified insertions): an anomalous
+            # window that contains an integrase/transposase/recombinase/phage gene is the
+            # IslandPath-DIMOB "compositional anomaly + mobility gene" rule. This fires far
+            # more broadly than insertion-only corroboration.
+            for didx, dentry in diamond_idx_hits.items():
+                desc = swissprot_data.get(dentry['sID'], {}).get('description', '')
+                if global_functions.mobility_evidence(desc):
+                    qc = dentry['qcoords']
+                    mobility_loci.setdefault(dentry['qname'], []).append((qc[0], qc[-1]))
+            # First pass: per-contig window statistics; pool every window so the FDR is
+            # controlled across the whole genome rather than per contig.
+            per_contig = []      # (contig, reason, windows)
+            pooled = []
+            for ctg, seq in query_sequences.items():
+                res = global_functions.composition_anomalies(
+                    seq, window=composition_window, step=composition_step,
+                    background=composition_background, local_span=composition_local_span,
+                    informative=composition_informative, score=composition_score)
+                per_contig.append((ctg, res['reason'], res['windows']))
+                pooled.extend(res['windows'])
+            # Benjamini-Hochberg q-values + anomalous flag across the pooled windows.
+            global_functions.fdr_label_windows(pooled, fdr=composition_fdr,
+                                               z_secondary=composition_zthreshold)
+            n_anom = sum(1 for w in pooled if w['anomalous'])
+            n_untestable = sum(1 for _, reason, _ in per_contig if reason != 'ok')
+            with open(output_path+'/'+output_basename+'.composition.tsv','w') as nf_comp:
+                header = ['contig','start','end','gc','gc_z','tetra_dev','tetra_z','score',
+                          'p_value','q_value','anomalous','overlaps_foreign_ins','overlaps_mobility','tier','reason']
+                nf_comp.write('\t'.join(header)+'\n')
+                for ctg, reason, windows in per_contig:
+                    if reason != 'ok':
+                        # contig too short / too few windows to estimate a background: flag
+                        # explicitly so the report does not read it as "clean".
+                        row = [ctg,'','','','','','','','','',False,False,False,'untestable',reason]
+                        nf_comp.write('\t'.join(map(str,row))+'\n')
+                        continue
+                    loci = foreign_loci.get(ctg, [])
+                    mob_loci = mobility_loci.get(ctg, [])
+                    for w in windows:
+                        overlaps = any(not (w['end'] < a or w['start'] > b) for (a,b) in loci)
+                        mob = any(not (w['end'] < a or w['start'] > b) for (a,b) in mob_loci)
+                        if not w['anomalous']:
+                            tier = 'background'
+                        elif overlaps or mob:
+                            tier = 'strong'        # anomalous AND a foreign/mobility protein hit
+                        else:
+                            tier = 'candidate'     # anomalous with no protein signal (possible non-coding/HGT island)
+                        row = [ctg, w['start'], w['end'], w['gc'], w['gc_z'], w['tetra_dev'],
+                               w['tetra_z'], w['score'], round(w['p_value'],6), w['q_value'],
+                               w['anomalous'], overlaps, mob, tier, reason]
+                        nf_comp.write('\t'.join(map(str,row))+'\n')
+            print(f'... done! Flagged {n_anom} anomalous window(s) at FDR<={composition_fdr}'
+                  f'{f"; {n_untestable} contig(s) untestable" if n_untestable else ""}'
+                  f' -> {output_basename}.composition.tsv')
+    ##/
 
-## Write a provenance manifest
-with open(output_path+'/'+output_basename+'.run_info.json','w') as nf:
-    def _file_info(path):
-        if path and os.path.exists(path):
-            return {'path': path, 'size_bytes': os.path.getsize(path)}
-        return {'path': path, 'size_bytes': None}
-    run_info = {
-        'tool': 'alienist parse',
-        'alienist_version': ALIENIST_VERSION,
-        'timestamp': datetime.datetime.now().isoformat(timespec='seconds'),
-        'command': ['parse'] + sys.argv[1:],
-        'input_alignment': _file_info(diamond_file_path),
-        'metadata_database': _file_info(swissprot_db_file),
-        'query_fasta': _file_info(fasta_query_file),
-        'output_basename': output_basename,
-        'parameters': {
-            'metadata_format': database_format,
-            'identity_key': identity_key_to_use,
-            'expected_ident': expected_ident,
-            'lca_margin': lca_margin,
-            'min_ins_del_size': min_ins_del_size,
-            'do_not_split_id': do_not_split_id,
-            'threads': num_threads,
-        },
-        'counts': {
-            'contigs': num_contigs,
-            'short_insertions': len(INFO_small_ins_called),
-            'large_insertions': len(INFO_large_ins_called),
-            'large_insertions_identified': len(INFO_large_ins_called_identified),
-            'short_deletions': len(INFO_small_dels_called),
-            'large_deletions': len(INFO_large_dels_called),
-            'conflict_contigs': summary_num_conflict_contigs,
-        },
-    }
-    json.dump(run_info, nf, indent=2)
-##/
-###/
+    ## Write calls (INS/DEL; large identified insertions are reported separately in .ins.tsv)
+    with open(output_path+'/'+output_basename+'.calls.tsv','w') as nf:
+        # header
+        header = ['contig','type','coord_system','start','end','length','within_protein']
+        nf.write('\t'.join(map(str,header))+'\n')
+        #/
+        # write data
+        for ctg,assignment_data in ctgs_organisms_assignments_data.items():
+            rows = []
+            # insertions are reported in query (contig) coordinates
+            for call_type in ('INS_short','INS_large'):
+                for call in assignment_data.get(call_type,[]):
+                    qcoords = call['qcoords']
+                    within = diamond_idx_hits[call['called_within']]['sID']
+                    length = qcoords[-1]-qcoords[0]
+                    rows.append((qcoords[0], [ctg,call_type,'query',qcoords[0],qcoords[-1],length,within]))
+            # deletions are reported in reference (protein) coordinates
+            for call_type in ('DEL_short','DEL_large'):
+                for call in assignment_data.get(call_type,[]):
+                    rcoords = call['rcoords']
+                    within = diamond_idx_hits[call['called_within']]['sID']
+                    length = rcoords[-1]-rcoords[0]
+                    rows.append((rcoords[0], [ctg,call_type,'reference',rcoords[0],rcoords[-1],length,within]))
+            # sort by start coordinate and write
+            for _,row in sorted(rows,key=lambda x: x[0]):
+                nf.write('\t'.join(map(str,row))+'\n')
+        #/
+    ##/
+
+    ## Write a human-readable run summary
+    with open(output_path+'/'+output_basename+'.summary.txt','w') as nf:
+        total_bp = sum(summary_organism_numBP.values())
+        nf.write(f'Alienist summary for "{output_basename}"\n')
+        nf.write('='*50+'\n')
+        nf.write(f'Contigs analysed:        {num_contigs}\n')
+        nf.write(f'Total assigned bp:       {total_bp}\n')
+        nf.write(f'Organism conflicts:      {summary_num_conflict_contigs} contig(s) with >1 family/genus\n')
+        # per organism, the confidence/resolved rank of its largest assignment
+        org_conf = {}
+        for bp, organism, rrank, conf in summary_assignment_confidence:
+            if organism not in org_conf or bp > org_conf[organism][0]:
+                org_conf[organism] = (bp, rrank, conf)
+        nf.write('\nDominant organism(s) (by assigned bp):\n')
+        dominant_ranked = sorted(summary_organism_numBP.items(),key=lambda x: x[1],reverse=True)
+        for organism,bp in dominant_ranked[:5]:
+            ncontigs = len(summary_organism_contigs[organism])
+            _, rrank, conf = org_conf.get(organism, (0, 'unresolved', 'low'))
+            nf.write(f'  {organism}\t{bp} bp\t{ncontigs} contig(s)\t[{conf} confidence, reliable to {rrank}]\n')
+        # reference-bias caveat when the dominant organism is not confidently resolved to genus
+        if dominant_ranked:
+            top_org = dominant_ranked[0][0]
+            _, top_rank, top_conf = org_conf.get(top_org, (0, 'unresolved', 'low'))
+            if top_conf != 'high':
+                nf.write(f'\nNote: the dominant organism call is {top_conf} confidence (reliable to '
+                         f'{top_rank}). The genus shown is the nearest relative in the reference '
+                         f'database; a broader database (UniRef/TrEMBL) may resolve it more finely.\n')
+        # foreign insertions ranked by confidence
+        foreign = sorted([i for i in summary_insertions if i['foreign']],key=lambda x: x['confidence'],reverse=True)
+        nf.write(f'\nForeign insertions detected: {len(foreign)}\n')
+        for ins in foreign:
+            nf.write(f"  [{ins['call']}] {ins['ins_name']} in {ins['ins_site']} on {ins['contig']} "
+                     f"(confidence {ins['confidence']})\n")
+    ##/
+
+    ## Write a provenance manifest
+    with open(output_path+'/'+output_basename+'.run_info.json','w') as nf:
+        def _file_info(path):
+            if path and os.path.exists(path):
+                return {'path': path, 'size_bytes': os.path.getsize(path)}
+            return {'path': path, 'size_bytes': None}
+        run_info = {
+            'tool': 'alienist parse',
+            'alienist_version': ALIENIST_VERSION,
+            'timestamp': datetime.datetime.now().isoformat(timespec='seconds'),
+            'command': ['parse'] + sys.argv[1:],
+            'input_alignment': _file_info(diamond_file_path),
+            'metadata_database': _file_info(swissprot_db_file),
+            'query_fasta': _file_info(fasta_query_file),
+            'output_basename': output_basename,
+            'parameters': {
+                'metadata_format': database_format,
+                'identity_key': identity_key_to_use,
+                'expected_ident': expected_ident,
+                'lca_margin': lca_margin,
+                'min_ins_del_size': min_ins_del_size,
+                'do_not_split_id': do_not_split_id,
+                'threads': num_threads,
+            },
+            'counts': {
+                'contigs': num_contigs,
+                'short_insertions': len(INFO_small_ins_called),
+                'large_insertions': len(INFO_large_ins_called),
+                'large_insertions_identified': len(INFO_large_ins_called_identified),
+                'short_deletions': len(INFO_small_dels_called),
+                'large_deletions': len(INFO_large_dels_called),
+                'conflict_contigs': summary_num_conflict_contigs,
+            },
+        }
+        json.dump(run_info, nf, indent=2)
+    ##/
+    ###/
+
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
