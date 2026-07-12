@@ -39,6 +39,60 @@ def test_choose_thresholds_falls_back_without_positives():
     assert chosen['confidence_high'] == gf._STAT_DEFAULTS['confidence_high']
 
 
+# ---- region calibration ----------------------------------------------------
+
+def _region_row(contig, s, e, tax=None, gc_z=None, tetra_z=None, mobility='', evidence='conflict'):
+    return {'contig': contig, 'start': str(s), 'end': str(e),
+            'taxonomic_distance': '' if tax is None else str(tax),
+            'gc_z': '' if gc_z is None else str(gc_z),
+            'tetra_z': '' if tetra_z is None else str(tetra_z),
+            'mobility': mobility, 'host_confidence': 'high',
+            'evidence_types': evidence, 'nucleotide_relation': ''}
+
+
+def test_region_signals_from_row_flags_composition_only():
+    comp = cal.region_signals_from_row(_region_row('c', 1, 100, tetra_z=4, evidence='composition,unassigned'))
+    assert comp['composition_only'] is True and comp['tax_distance'] is None
+    tax = cal.region_signals_from_row(_region_row('c', 1, 100, tax=0.9, evidence='conflict'))
+    assert tax['composition_only'] is False and tax['tax_distance'] == 0.9
+
+
+def test_labelled_region_signals_labels_by_overlap():
+    truth = {'c1': [(1000, 2000, True), (5000, 6000, False)]}
+    rows = [_region_row('c1', 1100, 1900, tax=0.9),      # overlaps foreign -> True
+            _region_row('c1', 5100, 5900, tax=0.9),      # overlaps non-foreign -> False
+            _region_row('cX', 1, 100, tax=0.9)]          # contig not in truth -> skipped
+    lab = cal.labelled_region_signals(rows, truth)
+    assert [x['label'] for x in lab] == [True, False]
+
+
+def test_optimise_region_params_separates_and_orders():
+    # positives: cross-family donor over truth; negatives: weak composition-only off truth
+    rows, truth = [], {'c1': [(1000, 2000, True), (3000, 4000, True)]}
+    rows.append(_region_row('c1', 1000, 2000, tax=0.9, evidence='conflict'))
+    rows.append(_region_row('c1', 3000, 4000, tax=0.85, evidence='insertion'))
+    for i in range(6):
+        s = 10000 + i * 1000
+        rows.append(_region_row('c1', s, s + 500, tetra_z=2.6, evidence='composition'))  # noise negatives
+    labelled = cal.labelled_region_signals(rows, truth)
+    chosen, metrics = cal.optimise_region_params(labelled)
+    assert chosen['region_medium'] <= chosen['region_high']
+    assert chosen['region_composition_only_cap'] <= chosen['region_high']
+    for k, grid in cal._REGION_WEIGHT_GRIDS.items():
+        assert chosen[k] in grid
+    # positives are separable from the composition-only noise -> good precision at high
+    assert metrics['at_high']['precision'] >= 0.8
+
+
+def test_optimise_region_params_falls_back_without_positives():
+    from alienist import global_functions as gf
+    rows = [_region_row('c1', 100, 200, tetra_z=3, evidence='composition')]
+    truth = {'c1': [(9000, 9500, False)]}
+    labelled = cal.labelled_region_signals(rows, truth)
+    chosen, _ = cal.optimise_region_params(labelled)
+    assert chosen['region_high'] == gf._STAT_DEFAULTS['region_high']
+
+
 def test_evaluate_end_to_end(tmp_path):
     case = tmp_path / 'caseA'
     case.mkdir()
