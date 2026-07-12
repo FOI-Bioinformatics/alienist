@@ -126,7 +126,6 @@ def main(argv=None):
     else:
         log.warning('No --taxdump provided: organism_classification will contain only the organism name; '
                     'family/genus-based foreign detection will be degraded')
-    ##/
 
     ## stream the FASTA and write TSV rows
     num_written = 0
@@ -160,7 +159,6 @@ def main(argv=None):
                     meta.get('description', ''),
                 ]) + '\n')
                 num_written += 1
-    ##/
 
     log.info(f'Wrote {num_written} metadata rows to {args.output}')
     if num_skipped:

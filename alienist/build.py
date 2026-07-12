@@ -31,7 +31,6 @@ def main(argv=None):
     if not os.path.exists(uniprot_sequence_file_path):
         log.error(f'Could not locate sequence file at path: {uniprot_sequence_file_path}')
         return 1
-    ##/
 
     ### Execute diamond makedb
     cmd_makedb = ['diamond',
@@ -42,14 +41,12 @@ def main(argv=None):
     if completed.returncode != 0:
         log.error(f'diamond makedb failed (exit code {completed.returncode}). Attempted command: {cmd_makedb}')
         return completed.returncode
-    ###/
 
     ### Validate
     if not (os.path.exists(diamond_output_path) and os.path.getsize(diamond_output_path) > 0):
         log.error('Could not locate output diamond database, it seems that the database build was not successful')
         log.error(f'Attempted command: {cmd_makedb}')
         return 1
-    ###/
 
     return 0
 

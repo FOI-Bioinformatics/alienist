@@ -116,7 +116,6 @@ def main(argv=None):
     if args.fast_database is not None and not os.path.exists(args.fast_database):
         log.error(f'Could not locate fast_database at path: {args.fast_database}')
         return 1
-    ##/
 
     threads_args = ['--threads', str(args.threads)] if args.threads is not None else []
     common_parse_format = ['--metadata_format', args.metadata_format]
@@ -144,7 +143,6 @@ def main(argv=None):
     if rc != 0:
         log.error('Fast alignment pass failed')
         return rc
-    ###/
 
     ### Parse pass 1 to assign organisms and emit unidentified-insertion regions
     log.info('Parsing fast pass and emitting candidate insertion regions')
@@ -153,7 +151,6 @@ def main(argv=None):
     if rc != 0:
         log.error('Parsing of the fast pass failed')
         return rc
-    ###/
 
     ### Pass 2: sensitive re-alignment of insertion regions (best-effort enhancement)
     regions = _read_regions(regions_file) if os.path.exists(regions_file) else []
@@ -174,7 +171,6 @@ def main(argv=None):
                 log.warning('Sensitive pass produced no additional alignments (continuing with the fast pass only)')
     else:
         log.info('No unidentified insertion regions; skipping the sensitive second pass')
-    ###/
 
     ### Merge alignments (fast pass + remapped sensitive hits)
     shutil.copyfile(pass1_blast, merged_blast)
@@ -182,7 +178,6 @@ def main(argv=None):
         with open(merged_blast, 'a') as fo:
             for row in remapped_rows:
                 fo.write('\t'.join(row) + '\n')
-    ###/
 
     ### Final analysis on the merged alignments
     log.info('Final analysis on the merged alignments')
@@ -195,7 +190,6 @@ def main(argv=None):
     if rc != 0:
         log.error('Final parse failed')
         return rc
-    ###/
 
     ### Optional nucleotide layer: name foreign DNA with no protein hit
     if args.sourmash_db:
@@ -204,14 +198,12 @@ def main(argv=None):
                                       '--sourmash_db'] + list(args.sourmash_db)).returncode
         if rc != 0:
             log.warning('Nucleotide-layer classification failed (continuing); see messages above')
-    ###/
 
     ## cleanup
     if not args.keep_intermediate:
         shutil.rmtree(workdir, ignore_errors=True)
     else:
         log.info(f'Intermediate files kept in: {workdir}')
-    ##/
 
     log.info('Screening complete')
     return 0

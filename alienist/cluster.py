@@ -100,7 +100,6 @@ def main(argv=None):
                 log.error('diamond makedb (temporary full database) failed')
                 return rc
             full_db = tmp_full_db
-        ###/
 
         ### Cluster
         log.info(f'Clustering with diamond {args.method} (approx-id={args.approx_id})')
@@ -112,7 +111,6 @@ def main(argv=None):
         if rc != 0:
             log.error(f'diamond {args.method} failed')
             return rc
-        ###/
 
         ### Extract representative sequences and build the reduced database
         representatives = _read_representatives(cluster_table)
@@ -133,7 +131,6 @@ def main(argv=None):
         if rc != 0:
             log.error('diamond makedb (representative database) failed')
             return rc
-        ###/
 
         if not (os.path.exists(args.output) and os.path.getsize(args.output) > 0):
             log.error('Representative database was not produced')
