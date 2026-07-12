@@ -4,6 +4,33 @@ All notable changes to Alienist are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- `alienist calibrate` now tunes the **foreign-region caller** (weights, call thresholds
+  and the composition-only cap), not just insertion confidence. Because
+  `.foreign_regions.tsv` carries every input signal, candidate parameters are re-scored via
+  `regions.score_region` from the persisted benchmark outputs. A reproducible benchmark
+  recipe (`tests/eval/build_region_benchmark.py`) assembles scenario-spanning cases:
+  IslandPick reference genomic islands (Salmonella LT2, E. coli MG1655, O157:H7 Sakai), the
+  engineered *Francisella* example, and a CRISPR/Cas9 knock-in.
+- A data-backed `alienist/_calibration.json` from that benchmark. See
+  `docs/2026-07-12-region-calibration.md`.
+
+### Changed
+- Calibrated `region_composition_only_cap` 0.55 → **0.30**: a compositional anomaly with no
+  taxonomic/protein corroboration is now a *low* candidate rather than a *medium* foreign
+  call. On the benchmark this cut region false positives from 245 to 5 (precision
+  0.14 → 0.62); taxonomy/protein-corroborated calls (engineered insertions, CRISPR Cas9,
+  cross-family islands) are unaffected. Such regions are still surfaced (in
+  `.foreign_regions.tsv` / `.composition.tsv` and to the nucleotide layer), just not
+  asserted as confident foreign without corroboration.
+
+### Fixed
+- `calibrate` no longer writes degenerate thresholds from insufficient data (a single
+  labelled insertion previously collapsed the max-F1 threshold to 0.0); a minimum labelled
+  count with both classes is now required before a parameter is moved off its default.
+
 ## [1.2.0] - 2026-07-12
 
 ### Added

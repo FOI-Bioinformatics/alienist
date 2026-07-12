@@ -164,18 +164,193 @@ def choose_thresholds(scored, medium_recall_target=0.95, grid_step=0.01):
             'confidence_medium': round(best_medium, 3)}
 
 
+# ---- region calibration (weights + thresholds) -----------------------------
+
+# Grids for the coordinate-ascent weight search (see optimise_region_params).
+_REGION_WEIGHT_GRIDS = {
+    'region_weight_taxonomy':   [0.3, 0.4, 0.5, 0.6, 0.7, 0.8],
+    'region_weight_composition':[0.2, 0.3, 0.4, 0.5, 0.6],
+    'region_mobility_bonus':    [0.05, 0.10, 0.15, 0.20, 0.25],
+    'region_nucleotide_bonus':  [0.10, 0.15, 0.20, 0.25, 0.30],
+}
+
+
+def _f(value):
+    """Parse a possibly-blank TSV cell to float, or None."""
+    try:
+        s = str(value).strip()
+        return float(s) if s not in ('', 'None') else None
+    except (TypeError, ValueError):
+        return None
+
+
+def region_signals_from_row(row):
+    """Extract regions.score_region's signal arguments from a .foreign_regions.tsv row,
+    plus whether the region is composition-only (no taxonomic / protein corroboration)."""
+    etypes = {e.strip() for e in (row.get('evidence_types', '') or '').split(',') if e.strip()}
+    composition_only = bool(etypes) and etypes <= {'composition', 'unassigned'}
+    return {
+        'tax_distance': _f(row.get('taxonomic_distance')),
+        'host_confidence': row.get('host_confidence', '') or '',
+        'gc_z': _f(row.get('gc_z')),
+        'tetra_z': _f(row.get('tetra_z')),
+        'mobility': row.get('mobility', '') or '',
+        'nucleotide_relation': row.get('nucleotide_relation', '') or '',
+        'composition_only': composition_only,
+    }
+
+
+def labelled_region_signals(region_rows, truth, min_overlap=1):
+    """Pair each foreign region with its ground-truth label AND its raw signals, so any
+    candidate weight vector can be re-scored later. Returns a list of dicts
+    {signals, composition_only, label} for regions that could be labelled (contig in
+    truth). label is True if the region overlaps a foreign truth locus, else False."""
+    out = []
+    for row in region_rows:
+        contig = row.get('contig', '')
+        coords = _parse_coords(f"{row.get('start', '')}-{row.get('end', '')}")
+        label = match_insertion(contig, coords, truth, min_overlap)
+        if label is None:
+            continue
+        sig = region_signals_from_row(row)
+        out.append({'signals': sig, 'composition_only': sig.pop('composition_only'),
+                    'label': bool(label)})
+    return out
+
+
+def _score_labelled(labelled, params):
+    """Re-score every labelled region with regions.score_region under `params`.
+    Returns [(score, label), ...]."""
+    from . import regions
+    scored = []
+    for item in labelled:
+        s = item['signals']
+        score, _call, _n, _ev = regions.score_region(
+            s['tax_distance'], s['host_confidence'], s['gc_z'], s['tetra_z'],
+            s['mobility'], s['nucleotide_relation'], params=params)
+        scored.append((score, item['label']))
+    return scored
+
+
+def _best_f1(scored, grid_step=0.01):
+    """Best achievable F1 over the score grid (for the weight search objective)."""
+    if not scored:
+        return 0.0
+    grid = [i * grid_step for i in range(int(1 / grid_step) + 1)]
+    return max(precision_recall_at(t, scored)['f1'] for t in grid)
+
+
+# Minimum labelled regions (with both classes present) before we trust a fit enough
+# to move a parameter off its documented default.
+_MIN_LABELLED = 12
+
+_REGION_KEYS = ('region_weight_taxonomy', 'region_weight_composition',
+                'region_mobility_bonus', 'region_nucleotide_bonus',
+                'region_high', 'region_medium', 'region_composition_only_cap')
+
+
+def _fit_composition_cap(labelled, params, region_medium_ref, region_high_ref,
+                         comp_precision_target=0.5):
+    """Choose region_composition_only_cap from the composition-only regions, using their
+    UNCAPPED scores so the decision is not circular. When composition-only regions reach
+    the precision target they may be 'medium' candidates (cap between medium and high);
+    otherwise they are demoted to 'low' (cap just below medium) — a compositional anomaly
+    with no taxonomic/mobility corroboration is a weak, low-precision call."""
+    uncapped = dict(params); uncapped['region_composition_only_cap'] = 1.0
+    comp = [(it, _score_labelled([it], uncapped)[0][0])
+            for it in labelled if it['composition_only']]
+    if not comp:
+        return round((region_medium_ref + region_high_ref) / 2.0, 3)
+    called = [it['label'] for it, s in comp if s >= region_medium_ref]
+    precision = sum(called) / len(called) if called else 0.0
+    if precision >= comp_precision_target:
+        return round((region_medium_ref + region_high_ref) / 2.0, 3)   # allow medium
+    return round(max(0.0, region_medium_ref - 0.05), 3)                # demote to low
+
+
+def optimise_region_params(labelled, base=None, passes=2):
+    """Joint weight + threshold calibration for the foreign-region caller.
+
+    Because .foreign_regions.tsv carries every input signal, any candidate weight vector
+    is re-scored with regions.score_region. Steps: (1) coordinate-ascent over the four
+    region weights maximising best-achievable F1; (2) fit the composition-only cap on the
+    composition-only subset (relative to the DEFAULT medium/high, so a large noisy
+    composition-only population cannot itself distort the thresholds); (3) with the cap
+    applied, pick region_high (max F1) / region_medium (recall target) via
+    choose_thresholds. Falls back to the documented defaults when the labelled set is too
+    small or single-class to trust. Returns (params_dict, metrics)."""
+    from . import global_functions as gf
+    n_true = sum(1 for it in labelled if it['label'])
+    n_false = len(labelled) - n_true
+    defaults = {k: gf._STAT_DEFAULTS[k] for k in _REGION_KEYS}
+    if len(labelled) < _MIN_LABELLED or n_true < 2 or n_false < 2:
+        return defaults, {'n_labelled': len(labelled), 'n_true': n_true,
+                          'insufficient': True, 'at_high': None, 'roc_auc': None}
+
+    params = dict(base if base is not None else gf.STAT_PARAMS)
+    params['region_composition_only_cap'] = 1.0    # uncapped during the weight search
+    for _ in range(passes):
+        for key, grid in _REGION_WEIGHT_GRIDS.items():
+            best_v, best_f1 = params[key], _best_f1(_score_labelled(labelled, params))
+            for v in grid:
+                cand = dict(params); cand[key] = v
+                f1 = _best_f1(_score_labelled(labelled, cand))
+                if f1 > best_f1:
+                    best_f1, best_v = f1, v
+            params[key] = best_v
+
+    # The call thresholds are kept at their documented defaults: against an incomplete
+    # genomic-island reference (high-precision / low-recall), a max-F1 search over
+    # region_high/region_medium is not robustly identified -- once the composition-only
+    # cap removes the noise, almost any threshold separates the remainder, so the search
+    # swings to extremes. The composition-only cap is the decision-relevant, robust lever;
+    # region_high/region_medium stay at defaults unless a future, completeness-controlled
+    # benchmark constrains them.
+    params['region_high'] = gf._STAT_DEFAULTS['region_high']
+    params['region_medium'] = gf._STAT_DEFAULTS['region_medium']
+    params['region_composition_only_cap'] = _fit_composition_cap(
+        labelled, params, params['region_medium'], params['region_high'])
+
+    scored = _score_labelled(labelled, params)
+    chosen = {k: params[k] for k in _REGION_KEYS}
+    metrics = {'n_labelled': len(labelled), 'n_true': n_true, 'insufficient': False,
+               'at_high': precision_recall_at(params['region_high'], scored),
+               'roc_auc': roc_points(scored)['auc'],
+               'at_default': precision_recall_at(params['region_high'],
+                   _score_labelled(labelled, {**params, 'region_composition_only_cap': gf._STAT_DEFAULTS['region_composition_only_cap']}))}
+    return chosen, metrics
+
+
+def evaluate_regions(region_cases):
+    """Collect labelled region signals across cases and optimise the region parameters.
+    region_cases is a list of (foreign_regions_tsv, truth_json)."""
+    labelled = []
+    per_case = []
+    for fr_tsv, truth_json in region_cases:
+        rows = read_tsv(fr_tsv)
+        truth = read_truth(truth_json)
+        case_labelled = labelled_region_signals(rows, truth)
+        labelled.extend(case_labelled)
+        per_case.append({'case': os.path.dirname(fr_tsv), 'n_labelled': len(case_labelled),
+                         'n_true': sum(1 for it in case_labelled if it['label'])})
+    chosen, metrics = optimise_region_params(labelled) if labelled else (None, None)
+    return {'n_cases': len(region_cases), 'per_case': per_case,
+            'chosen_region_params': chosen, 'region_metrics': metrics}
+
+
 # ---- benchmark walking + report --------------------------------------------
 
-def discover_cases(benchmark_dir, truth_name='truth.json'):
-    """Find (ins_tsv, truth_json) pairs: one per sub-directory containing both."""
+def discover_cases(benchmark_dir, truth_name='truth.json', suffix='.ins.tsv'):
+    """Find (tsv, truth_json) pairs: one per sub-directory containing both a file ending
+    in `suffix` (default the insertion table) and the truth file."""
     cases = []
     for root, _dirs, files in os.walk(benchmark_dir):
         if truth_name not in files:
             continue
-        ins_files = [f for f in files if f.endswith('.ins.tsv')]
-        if not ins_files:
+        matches = [f for f in files if f.endswith(suffix)]
+        if not matches:
             continue
-        cases.append((os.path.join(root, sorted(ins_files)[0]),
+        cases.append((os.path.join(root, sorted(matches)[0]),
                       os.path.join(root, truth_name)))
     return sorted(cases)
 
@@ -229,6 +404,36 @@ def render_markdown(result):
     return '\n'.join(lines) + '\n'
 
 
+def render_region_markdown(region_result):
+    """Human-readable region-calibration section."""
+    lines = ['', '## Foreign-region calibration (weights + thresholds)', '']
+    m = region_result.get('region_metrics')
+    chosen = region_result.get('chosen_region_params')
+    lines.append(f"- Cases with regions: {region_result['n_cases']}")
+    if m:
+        lines.append(f"- Labelled regions: {m['n_labelled']} ({m['n_true']} true foreign)")
+        if m.get('roc_auc') is not None:
+            lines.append(f"- ROC AUC: {m['roc_auc']}")
+    if chosen:
+        lines.append('')
+        lines.append('### Chosen region parameters')
+        for k in ('region_weight_taxonomy', 'region_weight_composition',
+                  'region_mobility_bonus', 'region_nucleotide_bonus',
+                  'region_high', 'region_medium', 'region_composition_only_cap'):
+            lines.append(f"- {k}: {chosen[k]}")
+        if m and m.get('at_default'):
+            b = m['at_default']
+            lines.append(f"- before (default cap): precision {b['precision']}, recall {b['recall']}, "
+                         f"F1 {b['f1']} (tp {b['tp']}, fp {b['fp']}, fn {b['fn']})")
+        if m and m.get('at_high'):
+            a = m['at_high']
+            lines.append(f"- after (calibrated cap): precision {a['precision']}, recall {a['recall']}, "
+                         f"F1 {a['f1']} (tp {a['tp']}, fp {a['fp']}, fn {a['fn']})")
+    else:
+        lines.append('- No labelled foreign regions found (kept documented defaults).')
+    return '\n'.join(lines) + '\n'
+
+
 def write_calibration(chosen, path=None):
     """Merge chosen thresholds into alienist/_calibration.json (preserving other keys)."""
     if path is None:
@@ -257,10 +462,16 @@ def main(argv=None):
 
     cases = discover_cases(args.benchmark_dir, args.truth_name)
     if not cases:
-        print(f'No benchmark cases (*.ins.tsv + {args.truth_name}) found under {args.benchmark_dir}', file=sys.stderr)
+        print(f'No insertion cases (*.ins.tsv + {args.truth_name}) found under {args.benchmark_dir}', file=sys.stderr)
     result = evaluate(cases)
 
+    # region calibration (weights + thresholds) over the .foreign_regions.tsv outputs
+    region_cases = discover_cases(args.benchmark_dir, args.truth_name, suffix='.foreign_regions.tsv')
+    region_result = evaluate_regions(region_cases) if region_cases else None
+
     report = render_markdown(result)
+    if region_result:
+        report += render_region_markdown(region_result)
     out = args.output or os.path.join(args.benchmark_dir, 'calibration_report.md')
     with open(out, 'w') as fh:
         fh.write(report)
@@ -268,11 +479,25 @@ def main(argv=None):
     print(f'-> wrote {out}')
     if args.json_output:
         with open(args.json_output, 'w') as fh:
-            json.dump(result, fh, indent=2)
+            json.dump({'insertions': result, 'regions': region_result}, fh, indent=2)
         print(f'-> wrote {args.json_output}')
-    if args.write_calibration and result['chosen_thresholds']:
-        path = write_calibration(result['chosen_thresholds'])
-        print(f'-> wrote calibrated thresholds to {path}')
+    if args.write_calibration:
+        to_write = {}
+        # only trust the insertion thresholds with enough labelled data of BOTH classes
+        # (a single labelled insertion collapses the max-F1 threshold to 0.0)
+        n_ins, n_ins_true = result['n_labelled_insertions'], result['n_true_foreign']
+        if (result.get('chosen_thresholds') and n_ins >= _MIN_LABELLED
+                and n_ins_true >= 2 and (n_ins - n_ins_true) >= 2):
+            to_write.update(result['chosen_thresholds'])
+        else:
+            print(f'(skipping insertion thresholds: only {n_ins} labelled insertions, '
+                  f'{n_ins_true} foreign -- keeping defaults)', file=sys.stderr)
+        if (region_result and region_result.get('chosen_region_params')
+                and region_result['region_metrics'] and not region_result['region_metrics'].get('insufficient')):
+            to_write.update(region_result['chosen_region_params'])
+        if to_write:
+            path = write_calibration(to_write)
+            print(f'-> wrote calibrated parameters ({", ".join(sorted(to_write))}) to {path}')
     return 0
 
 

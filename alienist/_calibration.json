@@ -1,0 +1,9 @@
+{
+  "region_composition_only_cap": 0.3,
+  "region_high": 0.6,
+  "region_medium": 0.35,
+  "region_mobility_bonus": 0.25,
+  "region_nucleotide_bonus": 0.2,
+  "region_weight_composition": 0.4,
+  "region_weight_taxonomy": 0.6
+}
