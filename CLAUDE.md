@@ -106,6 +106,16 @@ specific, UniRef50 is coarser.
 Per run, written to `<output>/<basename>.*`:
 - `.query.tsv` - per-contig organism assignments (incl. `lca`, `num_tied_candidates`,
   and `resolved_rank`/`assignment_confidence` signalling reference-bias limits)
+- `.foreign_regions.tsv` - unified foreign-region caller (`alienist/regions.py`): fuses
+  every signal (foreign/suspect insertions, non-host organism-conflict subranges,
+  anomalous composition windows, protein-free `unassigned` regions, mobility genes) into
+  one ranked list of regions with an `evidence_types`, `confidence`/`call`, top donor and
+  `host_family`/`host_confidence`. Detects foreign DNA that does not interrupt a single
+  gene (intergenic, multi-gene islands, prophage, contig-edge). The taxonomy signal is
+  damped by host assignment confidence; `region_*` weights in `STAT_PARAMS` are
+  calibratable. Off with `--no_foreign_regions`; `--region_merge_gap` coalesces features.
+  `--min_donor_identity` lets a divergent foreign organism (below `--expected_ident`) win
+  its range and appear here
 - `.ins.tsv` - identified foreign insertions with GC deviation + `tetra_zscore`, a
   `confidence`/`call` plus `n_signals`/`evidence` (which signals contributed), a
   `mobility_evidence` tag (integrase/transposase/recombinase/phage/conjugation, from

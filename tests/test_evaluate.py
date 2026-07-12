@@ -89,6 +89,21 @@ def test_composition_recall_vs_islands():
     assert m['window_precision'] == round(2 / 3, 4)
 
 
+# ---- unified foreign-region caller -----------------------------------------
+
+def test_foreign_region_metrics_fn_aware():
+    truth = {'c1': [(1000, 2000, True), (5000, 6000, True)]}   # two foreign loci
+    rows = [
+        {'contig': 'c1', 'start': '1100', 'end': '1900', 'call': 'high'},   # hits locus 1
+        {'contig': 'c1', 'start': '8000', 'end': '8500', 'call': 'medium'}, # off-target -> FP
+        {'contig': 'c1', 'start': '5200', 'end': '5400', 'call': 'low'},    # locus 2 but low -> not counted
+    ]
+    m = ev.foreign_region_metrics(rows, truth)
+    assert m['tp'] == 1 and m['fp'] == 1 and m['fn'] == 1   # locus 2 missed (only a low call)
+    assert m['islands_recovered'] == 1 and m['n_truth_foreign'] == 2
+    assert m['recall'] == 0.5 and m['precision'] == 0.5
+
+
 # ---- end to end ------------------------------------------------------------
 
 def test_region_taxonomy_metrics():

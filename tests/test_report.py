@@ -163,6 +163,23 @@ def test_report_untestable_contig_does_not_crash(tmp_path):
     assert os.path.exists(out)
 
 
+def test_report_includes_foreign_regions(tmp_path):
+    pytest.importorskip('plotly')
+    d = str(tmp_path)
+    _write_outputs(d)
+    with open(os.path.join(d, 'syn.foreign_regions.tsv'), 'w') as f:
+        f.write('contig\tstart\tend\tlength\tevidence_types\tn_evidence\ttop_donor_organism\t'
+                'top_donor_family\thost_family\thost_confidence\tgc_z\ttetra_z\tmobility\t'
+                'nucleotide_taxon\ttaxonomic_distance\tconfidence\tcall\n')
+        f.write('ctg1\t700\t1300\t601\tconflict\t1\tBacillus\tBacillaceae\tFrancisellaceae\thigh\t\t\t\t\t0.83\t0.83\thigh\n')
+    out = os.path.join(d, 'syn.report.html')
+    report.build_report(d, 'syn', out)
+    page = open(out).read()
+    assert 'Foreign regions (all evidence)' in page
+    assert 'Bacillus' in page                 # donor organism surfaced
+    assert 'Francisellaceae' in page           # host family surfaced
+
+
 def test_report_includes_region_taxonomy(tmp_path):
     pytest.importorskip('plotly')
     d = str(tmp_path)

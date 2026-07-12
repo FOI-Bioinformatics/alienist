@@ -75,6 +75,23 @@ the alignment gaps, identifies inserted sequences that map to a protein, and sco
 each identified insertion. Supplying `--query` enables the compositional signals
 (GC deviation and tetranucleotide-usage deviation) used in the confidence score.
 
+### Unified foreign-region calls
+
+`parse` also writes `<basename>.foreign_regions.tsv`, one ranked list of foreign
+regions that fuses every signal — intra-gene insertions, organism-conflict
+subranges, compositional anomalies, protein-free (`unassigned`) regions and mobility
+genes — into a single `confidence`/`call` per region. This detects foreign DNA that
+does not interrupt a single gene (intergenic non-coding inserts, multi-gene islands,
+prophage, contig-edge elements), which the per-insertion output alone misses. The
+taxonomy component is damped by the host contig's assignment confidence, so a
+family mismatch on a reference-bias (nearest-relative) host is not over-called. Disable
+with `--no_foreign_regions`; adjust region coalescing with `--region_merge_gap`.
+
+`--min_donor_identity` lowers the identity threshold for secondary (non-host)
+organisms during the per-contig assignment, so a foreign block from a species absent
+in the reference database — matched only to a distant relative below `--expected_ident`
+— still wins its range and is reported as a foreign region.
+
 Metadata format is detected from the file extension; use `--metadata_format` to
 override. For custom (non-UniProt) databases whose sequence headers contain `|`
 characters, add `--do_not_split_id`.
