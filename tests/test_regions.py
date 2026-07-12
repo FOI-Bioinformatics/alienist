@@ -57,12 +57,32 @@ def test_score_host_confidence_damps_taxonomy():
     assert weak < strong, (weak, strong)
 
 
-def test_score_missing_signals_renormalise():
-    # composition only (no donor family known) still scores on its own scale
+def test_score_composition_only_is_capped_below_high():
+    # composition on its own (no taxonomy corroboration) is a weak, high-recall signal:
+    # even a very strong anomaly must not reach a 'high' call.
     score, call, n, ev = regions.score_region(
-        tax_distance=None, host_confidence='', gc_z=4.0, tetra_z=4.0,
+        tax_distance=None, host_confidence='', gc_z=9.0, tetra_z=9.0,
         mobility='', nucleotide_relation='')
-    assert ev == 'composition' and n == 1 and score > 0.9
+    assert ev == 'composition' and n == 1
+    assert score == gf.STAT_PARAMS['region_composition_only_cap']
+    assert call == 'medium' and score < gf.STAT_PARAMS['region_high']
+
+
+def test_score_composition_plus_mobility_can_reach_high():
+    # a compositional anomaly that ALSO carries a mobility gene is the IslandPath-DIMOB
+    # rule -> the corroboration lifts it back to a high call
+    score, call, _, _ = regions.score_region(
+        tax_distance=None, host_confidence='', gc_z=9.0, tetra_z=9.0,
+        mobility='integrase', nucleotide_relation='')
+    assert call == 'high'
+
+
+def test_score_taxonomy_present_is_not_capped():
+    # a known foreign donor (taxonomy) with strong composition stays a full high call
+    score, call, _, _ = regions.score_region(
+        tax_distance=0.9, host_confidence='high', gc_z=9.0, tetra_z=9.0,
+        mobility='', nucleotide_relation='')
+    assert call == 'high' and score > gf.STAT_PARAMS['region_composition_only_cap']
 
 
 def test_score_mobility_alone_is_not_high():
