@@ -163,11 +163,49 @@ def test_intergenic_composition_island_becomes_a_foreign_region(tmp_path):
                        '--composition_scan', '--composition_window', '500',
                        '--composition_step', '250', '--region_merge_gap', '500']) == 0
     fr = _read(str(out / 'x.foreign_regions.tsv'))
-    comp = [r for r in fr if 'composition' in r['evidence_types']]
+    # a protein-free anomalous region is labelled 'unassigned' (reference-bias signal)
+    comp = [r for r in fr if 'unassigned' in r['evidence_types'] or 'composition' in r['evidence_types']]
     assert comp, f'intergenic composition island not surfaced as a foreign region: {fr}'
-    # it overlaps the planted island and carries no protein donor
     hit = [r for r in comp if int(r['start']) <= 3400 and int(r['end']) >= 2600]
     assert hit, f'composition region does not overlap the island 2600-3400: {comp}'
+    assert 'unassigned' in hit[0]['evidence_types'], f'protein-free island should be unassigned: {hit[0]}'
+
+
+def test_min_donor_identity_surfaces_a_divergent_foreign_block(tmp_path):
+    # A Bacillus block matched at only ~80% identity (a species absent from the DB,
+    # hit via a distant relative) is below the host's --expected_ident, so by default
+    # it does not win a range. --min_donor_identity admits it as a secondary winner,
+    # and it then surfaces as a foreign region.
+    blast = tmp_path / 'a.blast'
+    blast.write_text('\n'.join([
+        _row(['ctg', 'SECA_FRA', 99.0, 100, 0, 0, 1, 300, 1, 100, 1e-50, 200.0, '+', M100, M100]),
+        _row(['ctg', 'DNAA_FRA', 99.0, 100, 0, 0, 301, 600, 1, 100, 1e-50, 200.0, '+', M100, M100]),
+        _row(['ctg', 'GYRA_FRA', 99.0, 100, 0, 0, 601, 900, 1, 100, 1e-50, 200.0, '+', M100, M100]),
+        _row(['ctg', 'CRYA_BAC', 80.0, 100, 20, 0, 1000, 1300, 1, 100, 1e-30, 150.0, '+', M100, M100]),
+        _row(['ctg', 'CRYB_BAC', 80.0, 100, 20, 0, 1301, 1600, 1, 100, 1e-30, 150.0, '+', M100, M100]),
+    ]) + '\n')
+    meta = tmp_path / 'm.tsv'
+    meta.write_text('id\ttaxonomy_id\torganism\torganism_classification\tsequence_length\n'
+                    f'SECA_FRA\t665\tFrancisella\t{FRA}\t100\n'
+                    f'DNAA_FRA\t665\tFrancisella\t{FRA}\t100\n'
+                    f'GYRA_FRA\t665\tFrancisella\t{FRA}\t100\n'
+                    f'CRYA_BAC\t1428\tBacillus\t{BAC}\t100\n'
+                    f'CRYB_BAC\t1428\tBacillus\t{BAC}\t100\n')
+    base = ['-s', str(meta), '-o', str(tmp_path / 'out'), '-b', 'x', '--metadata_format', 'tsv',
+            '--region_merge_gap', '5']
+
+    # default: the 80% Bacillus block is below --expected_ident (90) -> not a winner
+    assert parse.main(['-i', str(blast)] + base) == 0
+    default_fr = _read(str(tmp_path / 'out' / 'x.foreign_regions.tsv'))
+    assert not any(r['top_donor_family'] == 'Bacillaceae' for r in default_fr)
+
+    # with --min_donor_identity 70 the divergent block wins its range and is reported
+    out2 = tmp_path / 'out2'
+    assert parse.main(['-i', str(blast), '-s', str(meta), '-o', str(out2), '-b', 'x',
+                       '--metadata_format', 'tsv', '--region_merge_gap', '5',
+                       '--min_donor_identity', '70']) == 0
+    fr = _read(str(out2 / 'x.foreign_regions.tsv'))
+    assert any(r['top_donor_family'] == 'Bacillaceae' and 'conflict' in r['evidence_types'] for r in fr), fr
 
 
 def test_same_family_paralog_yields_no_foreign_region(tmp_path):

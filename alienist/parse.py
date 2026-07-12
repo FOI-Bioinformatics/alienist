@@ -210,7 +210,11 @@ def _assign_winners_for_contig(args_tuple):
     iterations_organisms = {}
     iteration = 0
     while True:
-        winner_data = get_winner(diamond_idxs,expected_ident=expected_ident,exclude_ranges_with_taxids=organisms_winners)
+        # the first winner is the host (needs the full --expected_ident); later winners
+        # are candidate foreign organisms and may be admitted at the lower
+        # --min_donor_identity so a divergent foreign block still wins its own range.
+        ident_thresh = expected_ident if iteration == 0 else min_donor_ident
+        winner_data = get_winner(diamond_idxs,expected_ident=ident_thresh,exclude_ranges_with_taxids=organisms_winners)
         if not winner_data:
             break
         organism_winner = winner_data['winner']
@@ -331,7 +335,7 @@ def get_taxids_from_ctgs_and_insertions(contigs_to_include,parse_contigs=True,pa
 
 
 def main(argv=None):
-    global ctgs_organisms_assignments_data, diamond_idx_hits, expected_ident, identity_key_to_use, lca_margin, taxid2organism, taxids_numBP_mapped_tot, taxids_sID_entry, taxonomy_db
+    global ctgs_organisms_assignments_data, diamond_idx_hits, expected_ident, identity_key_to_use, lca_margin, min_donor_ident, taxid2organism, taxids_numBP_mapped_tot, taxids_sID_entry, taxonomy_db
     argparser = argparse.ArgumentParser(description=software_description)
 
     argparser.add_argument('-i','--input',required=True,help='Path to diamond output file')
@@ -346,6 +350,7 @@ def main(argv=None):
     argparser.add_argument('--identity_key',required=False,default='ident_protein',choices=('ident_query','ident_protein'),help='[DO NOT USE: Experimental for read-input] Identity strategy to use (default: "ident_protein")')
 
     argparser.add_argument('--expected_ident',required=False,default=90,type=float,help='Minimum identity threshold for organism assignment (default: 90)')
+    argparser.add_argument('--min_donor_identity',required=False,default=None,type=float,help='Minimum identity for SECONDARY (non-host) organism candidates during the iterative per-contig assignment. Lower than --expected_ident, this lets a divergent foreign organism (from a species not in the reference database, matched only to a distant relative) still win its own range and be reported as a foreign region. Default: same as --expected_ident')
     argparser.add_argument('--lca_margin',required=False,default=2.0,type=float,help='Identity margin (percent) within which competing organisms are treated as tied for the per-contig LCA reported in the query output (default: 2.0)')
     argparser.add_argument('--min_ins_del_size',required=False,default=100,type=int,help='Minimum size in base pairs to classify an insertion/deletion as "large" (default: 100)')
     argparser.add_argument('--query',required=False,default=None,help='Path to query FASTA file. When provided, enables GC content analysis of detected insertions')
@@ -379,6 +384,7 @@ def main(argv=None):
 
     identity_key_to_use = args.identity_key
     expected_ident = args.expected_ident
+    min_donor_ident = args.min_donor_identity if args.min_donor_identity is not None else expected_ident
     lca_margin = args.lca_margin
     min_ins_del_size = args.min_ins_del_size
 
@@ -1307,6 +1313,14 @@ def main(argv=None):
                     region_features.append({'contig': dentry['qname'], 'start': qc[0], 'end': qc[-1],
                                             'etype': 'mobility', 'mobility': mob_cat,
                                             'donor_org': desc[:60]})
+            # per-contig protein coverage, so a compositional anomaly with no protein hit
+            # (a reference-bias / non-coding foreign region) is labelled 'unassigned'
+            # rather than 'composition' -- the "no confident hit here is itself a signal"
+            # case that the protein path is blind to.
+            ctg_protein_ranges = {}
+            for dentry in diamond_idx_hits.values():
+                qc = dentry['qcoords']
+                ctg_protein_ranges.setdefault(dentry['qname'], []).append((qc[0], qc[-1]))
             # First pass: per-contig window statistics; pool every window so the FDR is
             # controlled across the whole genome rather than per contig.
             per_contig = []      # (contig, reason, windows)
@@ -1349,11 +1363,14 @@ def main(argv=None):
                                w['tetra_z'], w['score'], round(w['p_value'],6), w['q_value'],
                                w['anomalous'], overlaps, mob, tier, reason]
                         nf_comp.write('\t'.join(map(str,row))+'\n')
-                        # an anomalous window is a candidate-region feature (protein-independent)
+                        # an anomalous window is a candidate-region feature (protein-independent);
+                        # tag it 'unassigned' when no protein hit covers it (reference-bias signal)
                         if w['anomalous']:
+                            covered = any(not (w['end'] < a or w['start'] > b)
+                                          for (a, b) in ctg_protein_ranges.get(ctg, []))
                             region_features.append({'contig': ctg, 'start': w['start'], 'end': w['end'],
-                                                    'etype': 'composition', 'gc_z': w['gc_z'],
-                                                    'tetra_z': w['tetra_z']})
+                                                    'etype': 'composition' if covered else 'unassigned',
+                                                    'gc_z': w['gc_z'], 'tetra_z': w['tetra_z']})
             print(f'... done! Flagged {n_anom} anomalous window(s) at FDR<={composition_fdr}'
                   f'{f"; {n_untestable} contig(s) untestable" if n_untestable else ""}'
                   f' -> {output_basename}.composition.tsv')
