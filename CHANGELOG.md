@@ -4,7 +4,7 @@ All notable changes to Alienist are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.2.0] - 2026-07-12
 
 ### Added
 - Unified foreign-region caller: `parse` writes `<basename>.foreign_regions.tsv`, one
