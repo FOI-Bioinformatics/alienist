@@ -1,0 +1,190 @@
+"""Unit tests for the unified foreign-region caller (alienist/regions.py).
+
+Pure functions only: no DIAMOND, no I/O.
+"""
+
+from alienist import regions
+from alienist import global_functions as gf
+
+
+# ---- merge_feature_regions -------------------------------------------------
+
+def _feat(contig, s, e, etype, **detail):
+    return {'contig': contig, 'start': s, 'end': e, 'etype': etype, **detail}
+
+
+def test_merge_unions_overlapping_and_evidence_types():
+    feats = [
+        _feat('c1', 100, 500, 'insertion', donor='X'),
+        _feat('c1', 450, 800, 'composition'),   # overlaps -> merges
+        _feat('c1', 5000, 6000, 'mobility'),     # separate
+        _feat('c2', 1, 100, 'unassigned'),
+    ]
+    merged = regions.merge_feature_regions(feats, gap=0)
+    c1 = [r for r in merged if r['contig'] == 'c1']
+    assert len(c1) == 2
+    big = next(r for r in c1 if r['start'] == 100)
+    assert big['end'] == 800
+    assert big['etypes'] == ['composition', 'insertion']
+    assert len(big['features']) == 2
+    assert any(r['contig'] == 'c2' and r['etypes'] == ['unassigned'] for r in merged)
+
+
+def test_merge_gap_joins_nearby():
+    feats = [_feat('c1', 100, 500, 'composition'), _feat('c1', 900, 1200, 'composition')]
+    assert len(regions.merge_feature_regions(feats, gap=0)) == 2
+    assert len(regions.merge_feature_regions(feats, gap=500)) == 1
+
+
+def test_merge_empty():
+    assert regions.merge_feature_regions([]) == []
+
+
+# ---- score_region ----------------------------------------------------------
+
+def test_score_taxonomy_and_composition_high():
+    # cross-family donor (high tax distance), confident host, strong composition z
+    score, call, n, ev = regions.score_region(
+        tax_distance=0.9, host_confidence='high', gc_z=4.0, tetra_z=4.0,
+        mobility='', nucleotide_relation='')
+    assert call == 'high' and score >= gf.STAT_PARAMS['region_high']
+    assert n == 2 and 'taxonomy' in ev and 'composition' in ev
+
+
+def test_score_host_confidence_damps_taxonomy():
+    strong = regions.score_region(0.9, 'high', None, None, '', '')[0]
+    weak = regions.score_region(0.9, 'low', None, None, '', '')[0]
+    assert weak < strong, (weak, strong)
+
+
+def test_score_missing_signals_renormalise():
+    # composition only (no donor family known) still scores on its own scale
+    score, call, n, ev = regions.score_region(
+        tax_distance=None, host_confidence='', gc_z=4.0, tetra_z=4.0,
+        mobility='', nucleotide_relation='')
+    assert ev == 'composition' and n == 1 and score > 0.9
+
+
+def test_score_mobility_alone_is_not_high():
+    # a corroborating signal on its own must not reach a high call
+    score, call, n, ev = regions.score_region(
+        tax_distance=None, host_confidence='', gc_z=None, tetra_z=None,
+        mobility='transposase', nucleotide_relation='')
+    assert call == 'low' and ev == 'mobility'
+    assert score == gf.STAT_PARAMS['region_mobility_bonus']
+
+
+def test_score_mobility_and_nucleotide_boost_a_primary_signal():
+    base = regions.score_region(0.5, 'high', 2.0, 2.0, '', '')[0]
+    boosted = regions.score_region(0.5, 'high', 2.0, 2.0, 'integrase', 'foreign')[0]
+    assert boosted > base
+    # both bonuses applied
+    assert round(boosted - base, 4) == round(
+        gf.STAT_PARAMS['region_mobility_bonus'] + gf.STAT_PARAMS['region_nucleotide_bonus'], 4)
+
+
+def test_score_no_signals_is_low_zero():
+    score, call, n, ev = regions.score_region(None, '', None, None, '', '')
+    assert score == 0.0 and call == 'low' and n == 0 and ev == ''
+
+
+def test_score_is_clamped_to_one():
+    score, _, _, _ = regions.score_region(1.0, 'high', 9.0, 9.0, 'phage', 'foreign')
+    assert score == 1.0
+
+
+# ---- in-process parse.main() end-to-end (the detection wins) ----------------
+
+import os
+
+import alienist.parse as parse
+from _synth import random_dna
+
+FRA = 'Bacteria;Proteobacteria;Gammaproteobacteria;Thiotrichales;Francisellaceae;Francisella'
+BAC = 'Bacteria;Firmicutes;Bacilli;Bacillales;Bacillaceae;Bacillus'
+M100 = 'M' * 100
+
+
+def _row(fields):
+    return '\t'.join(str(f) for f in fields)
+
+
+def _read(path):
+    return gf.read_tsv(path)
+
+
+def test_multigene_island_becomes_a_scored_foreign_region(tmp_path):
+    # A recombined Bacillus block in a Francisella contig wins its own disjoint ranges
+    # -> historically only a coarse conflict row; now it is a scored foreign region.
+    # Francisella is the clear host (3 genes / 900 bp) vs a Bacillus block (2 genes / 600 bp)
+    blast = tmp_path / 'a.blast'
+    blast.write_text('\n'.join([
+        _row(['ctg', 'SECA_FRA', 99.0, 100, 0, 0, 1, 300, 1, 100, 1e-50, 200.0, '+', M100, M100]),
+        _row(['ctg', 'DNAA_FRA', 99.0, 100, 0, 0, 301, 600, 1, 100, 1e-50, 200.0, '+', M100, M100]),
+        _row(['ctg', 'GYRA_FRA', 99.0, 100, 0, 0, 601, 900, 1, 100, 1e-50, 200.0, '+', M100, M100]),
+        _row(['ctg', 'CRYA_BAC', 97.0, 100, 0, 0, 1000, 1300, 1, 100, 1e-45, 190.0, '+', M100, M100]),
+        _row(['ctg', 'CRYB_BAC', 97.0, 100, 0, 0, 1301, 1600, 1, 100, 1e-45, 190.0, '+', M100, M100]),
+    ]) + '\n')
+    meta = tmp_path / 'm.tsv'
+    meta.write_text('id\ttaxonomy_id\torganism\torganism_classification\tsequence_length\n'
+                    f'SECA_FRA\t665\tFrancisella\t{FRA}\t100\n'
+                    f'DNAA_FRA\t665\tFrancisella\t{FRA}\t100\n'
+                    f'GYRA_FRA\t665\tFrancisella\t{FRA}\t100\n'
+                    f'CRYA_BAC\t1428\tBacillus\t{BAC}\t100\n'
+                    f'CRYB_BAC\t1428\tBacillus\t{BAC}\t100\n')
+    out = tmp_path / 'out'
+    assert parse.main(['-i', str(blast), '-s', str(meta), '-o', str(out), '-b', 'x',
+                       '--metadata_format', 'tsv', '--region_merge_gap', '5']) == 0
+    fr = _read(str(out / 'x.foreign_regions.tsv'))
+    conflict = [r for r in fr if 'conflict' in r['evidence_types'] and r['top_donor_family'] == 'Bacillaceae']
+    assert conflict, f'multi-gene Bacillus island not called as a foreign region: {fr}'
+    assert conflict[0]['host_family'] == 'Francisellaceae'
+    assert conflict[0]['call'] in ('high', 'medium')
+
+
+def test_intergenic_composition_island_becomes_a_foreign_region(tmp_path):
+    # A GC-divergent non-coding block with NO protein hit: invisible to the insertion
+    # path (the documented blind spot), now surfaced by the composition source.
+    host_gc, island_gc = 0.35, 0.80
+    seq = list(random_dna(11, 6000, gc=host_gc))
+    seq[2600:3400] = list(random_dna(22, 800, gc=island_gc))   # the non-coding island
+    genome = tmp_path / 'g.fasta'
+    genome.write_text('>ctg\n' + ''.join(seq) + '\n')
+    # a host gene aligned over 1..1200 only (gapless; nowhere near the island)
+    blast = tmp_path / 'a.blast'
+    blast.write_text(_row(['ctg', 'HOSTP', 99.0, 400, 0, 0, 1, 1200, 1, 400,
+                           1e-50, 200.0, '+', 'M' * 400, 'M' * 400]) + '\n')
+    meta = tmp_path / 'm.tsv'
+    meta.write_text('id\ttaxonomy_id\torganism\torganism_classification\tsequence_length\n'
+                    f'HOSTP\t665\tFrancisella\t{FRA}\t400\n')
+    out = tmp_path / 'out'
+    assert parse.main(['-i', str(blast), '-s', str(meta), '-o', str(out), '-b', 'x',
+                       '--metadata_format', 'tsv', '--query', str(genome),
+                       '--composition_scan', '--composition_window', '500',
+                       '--composition_step', '250', '--region_merge_gap', '500']) == 0
+    fr = _read(str(out / 'x.foreign_regions.tsv'))
+    comp = [r for r in fr if 'composition' in r['evidence_types']]
+    assert comp, f'intergenic composition island not surfaced as a foreign region: {fr}'
+    # it overlaps the planted island and carries no protein donor
+    hit = [r for r in comp if int(r['start']) <= 3400 and int(r['end']) >= 2600]
+    assert hit, f'composition region does not overlap the island 2600-3400: {comp}'
+
+
+def test_same_family_paralog_yields_no_foreign_region(tmp_path):
+    # A same-family insertion is native and creates no conflict -> no foreign region.
+    HOST_QSEQ = 'M' * 40 + 'I' * 40 + 'M' * 40
+    HOST_RSEQ = 'M' * 40 + '-' * 40 + 'M' * 40
+    blast = tmp_path / 'a.blast'
+    blast.write_text('\n'.join([
+        _row(['ctg', 'GENE_FRA', 99.0, 120, 0, 1, 1, 360, 1, 80, 1e-50, 200.0, '+', HOST_QSEQ, HOST_RSEQ]),
+        _row(['ctg', 'PARALOG_FRA', 100.0, 40, 0, 0, 121, 240, 1, 40, 1e-40, 150.0, '+', 'F' * 40, 'F' * 40]),
+    ]) + '\n')
+    meta = tmp_path / 'm.tsv'
+    meta.write_text('id\ttaxonomy_id\torganism\torganism_classification\tsequence_length\n'
+                    f'GENE_FRA\t665\tFrancisella\t{FRA}\t80\n'
+                    f'PARALOG_FRA\t665\tFrancisella2\t{FRA}\t40\n')
+    out = tmp_path / 'out'
+    assert parse.main(['-i', str(blast), '-s', str(meta), '-o', str(out), '-b', 'x',
+                       '--metadata_format', 'tsv']) == 0
+    fr = _read(str(out / 'x.foreign_regions.tsv'))
+    assert fr == [], f'same-family paralog must not produce a foreign region: {fr}'

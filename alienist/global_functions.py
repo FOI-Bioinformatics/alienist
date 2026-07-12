@@ -150,6 +150,15 @@ _STAT_DEFAULTS = {
     'composition_local_span': 50000,         # +/- flank (bp) for background='local' (SigHunt-style)
     # minimum insert length (bp) below which tetranucleotide signals are too noisy
     'tetra_min_length': 1000,
+    # unified foreign-region caller (regions.py): the primary blend renormalises
+    # taxonomy + composition; mobility and nucleotide-taxonomy add bounded bonuses
+    # so a corroborating-only signal cannot on its own reach a high call.
+    'region_weight_taxonomy': 0.6,     # host-vs-donor taxonomic separation (damped by host confidence)
+    'region_weight_composition': 0.4,  # GC / tetranucleotide window z of the region
+    'region_mobility_bonus': 0.15,     # additive bonus when a mobility gene / element overlaps
+    'region_nucleotide_bonus': 0.20,   # additive bonus when the nucleotide layer calls it foreign-to-host
+    'region_high': 0.60,               # fused score >= -> 'high'
+    'region_medium': 0.35,             # fused score >= -> 'medium', else 'low'
 }
 
 
