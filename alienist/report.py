@@ -366,6 +366,26 @@ def _legend():
     return f'<div class="legend">confidence call: {chips}</div>'
 
 
+# Each evidence type in a region's "evidence" column, and the detail section that covers it.
+_EVIDENCE_KEY = [
+    ('insertion', 'a foreign protein inserted into a host gene', 'Foreign insertions'),
+    ('conflict', 'a region assigned to a different family than its host', 'Organism conflicts'),
+    ('composition', 'compositionally atypical DNA overlapping a protein hit', 'Compositional anomaly scan'),
+    ('unassigned', 'compositionally atypical DNA with no protein hit', 'Compositional anomaly scan'),
+    ('mobility', 'overlaps a mobility gene (integrase / transposase / phage)', 'Foreign insertions'),
+]
+
+
+def _evidence_key():
+    rows = ''.join(
+        f'<div class="ekey-row"><span class="ekey-tag">{_esc(tag)}</span>'
+        f'<span class="ekey-desc">{_esc(desc)}</span>'
+        f'<span class="ekey-sec">&rarr; {_esc(sec)}</span></div>'
+        for tag, desc, sec in _EVIDENCE_KEY)
+    return (f'<div class="ekey"><div class="ekey-title">Evidence types '
+            f'(the <b>evidence</b> column above), and where each is detailed below:</div>{rows}</div>')
+
+
 def _composition_qlookup(comp_rows):
     """Build {contig: [(start, end, q_value), ...]} from the composition scan rows."""
     lookup = {}
@@ -393,7 +413,10 @@ def _foreign_table(ins_rows, comp_rows=None):
     foreign = sorted([r for r in ins_rows if r.get('foreign_insertion') == 'True'],
                      key=lambda r: float(r.get('confidence') or 0), reverse=True)
     if not foreign:
-        return '<p class="empty">No foreign insertions detected.</p>'
+        return ('<p class="empty">No foreign <b>protein</b> was found inserted into a host '
+                'gene. This is one evidence source, not the overall verdict — foreign DNA '
+                'flagged by composition or organism-conflict evidence still appears under '
+                '<b>Foreign regions</b> above.</p>')
     qlookup = _composition_qlookup(comp_rows or [])
     cols = ['call', 'insertion', 'in protein', 'contig', 'position', 'donor organism',
             'confidence', 'evidence', 'mobility', 'GC dev', 'tax dist', 'comp. q']
@@ -428,7 +451,9 @@ def _foreign_table(ins_rows, comp_rows=None):
 
 def _conflicts_table(conflict_rows):
     if not conflict_rows:
-        return '<p class="empty">No organism conflicts detected.</p>'
+        return ('<p class="empty">No contig was split across more than one family. This is '
+                'one evidence source — foreign DNA within a single family, or shorter than a '
+                'gene block, still appears under <b>Foreign regions</b> above.</p>')
     body = ''
     for r in conflict_rows:
         body += (f'<tr><td><span class="mono">{_esc(r.get("ctg", ""))}</span></td>'
@@ -476,11 +501,13 @@ def _foreign_regions_table(region_rows):
     called = [r for r in region_rows if (r.get('call') or '').lower() in ('high', 'medium')]
     n_low = len(region_rows) - len(called)
     intro = ('<h2>Foreign regions</h2>'
-             '<p class="cap-sub">The primary detection output: every candidate foreign region — '
-             'fusing gene insertions, organism conflicts, compositional anomalies and mobility genes — '
-             'ranked by fused confidence, including foreign DNA that does not interrupt a single gene. '
-             f'Showing the <b>{len(called)}</b> high/medium call(s); {n_low} low-confidence candidate(s) '
-             '(mostly uncorroborated compositional anomalies) are omitted.</p>')
+             '<p class="cap-sub">The primary result. Each region fuses one or more lines of '
+             'evidence — gene insertions, organism conflicts, compositional anomalies, mobility '
+             'genes — into a single ranked call, including foreign DNA that does not interrupt a '
+             'single gene. The <b>evidence</b> column shows what flagged each region; the '
+             '<b>Evidence detail</b> sections below break down each source. '
+             f'Showing the <b>{len(called)}</b> high/medium call(s); {n_low} low-confidence '
+             'candidate(s) (mostly uncorroborated compositional anomalies) are omitted.</p>')
     if not called:
         return intro + ('<p class="empty">No high- or medium-confidence foreign regions. '
                         f'{n_low} low-confidence candidate(s) are recorded in '
@@ -509,7 +536,8 @@ def _foreign_regions_table(region_rows):
         body += '<tr>' + ''.join(f'<td>{c}</td>' for c in cells) + '</tr>'
     return (intro
             + f'<div class="legend-wrap">{_legend()}</div>'
-            + f'<div class="tablewrap"><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>')
+            + f'<div class="tablewrap"><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>'
+            + _evidence_key())
 
 
 def _methods_panel():
@@ -633,6 +661,20 @@ body{{font-family:{_FONT};margin:0;background:var(--bg);color:var(--ink);
 .hero-flabel{{color:var(--muted);font-size:12px;margin-top:4px}}
 .hero-foreign-sub{{margin-top:8px;font-size:12px;color:var(--muted)}}
 h2{{font-size:16px;margin:30px 0 10px;color:var(--ink);letter-spacing:.2px}}
+h3{{font-size:14px;margin:22px 0 2px;color:var(--ink);display:flex;align-items:center;gap:8px}}
+h2.evsec{{margin-top:38px;padding-top:14px;border-top:2px solid var(--border);
+  text-transform:uppercase;letter-spacing:.06em;font-size:13px;color:var(--muted)}}
+.evtag{{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;
+  color:var(--accent);background:#eef2ff;border-radius:999px;padding:2px 8px}}
+.ekey{{margin:10px 0 4px;background:var(--surface);border:1px solid var(--border);
+  border-radius:12px;padding:12px 14px;box-shadow:0 1px 2px rgba(15,23,42,.04)}}
+.ekey-title{{font-size:12px;color:var(--muted);margin-bottom:8px}}
+.ekey-row{{display:grid;grid-template-columns:110px 1fr auto;gap:10px;align-items:baseline;
+  padding:3px 0;font-size:12px;border-top:1px solid #f1f5f9}}
+.ekey-row:first-of-type{{border-top:0}}
+.ekey-tag{{font-family:{_MONO};font-weight:700;color:var(--ink)}}
+.ekey-desc{{color:#334155}}
+.ekey-sec{{color:var(--muted);white-space:nowrap;font-size:11px}}
 .cards{{display:flex;gap:12px;flex-wrap:wrap;margin-top:18px}}
 .card{{flex:1;min-width:130px;background:var(--surface);border:1px solid var(--border);
   border-radius:12px;padding:15px 18px;box-shadow:0 1px 2px rgba(15,23,42,.04)}}
@@ -765,10 +807,16 @@ def build_report(input_dir, basename, output_path, offline=True):
 {_hero(query_rows, ins_rows, fr_rows)}
 {_stat_cards(run_info, num_foreign, num_regions_called, len(fr_rows), bool(fr_rows))}
 {_foreign_regions_table(fr_rows)}
+<h2 class="evsec">Evidence detail</h2>
+<p class="cap-sub">Everything below is the evidence behind the <b>Foreign regions</b> above.
+Each source detects a different kind of signal, so a section reporting nothing is normal —
+a region is usually flagged by only one or two of them, not all.</p>
 {panels}
-<h2>Foreign insertions</h2>
+<h3>Foreign insertions <span class="evtag">protein-coding</span></h3>
+<p class="cap-sub">A foreign protein found inserted into a host gene (the DIAMOND path).</p>
 {_foreign_table(ins_rows, comp_rows)}
-<h2>Organism conflicts</h2>
+<h3>Organism conflicts <span class="evtag">split assignment</span></h3>
+<p class="cap-sub">Contigs assigned to more than one family — a block that came from elsewhere.</p>
 {_conflicts_table(conflict_rows)}
 {_region_taxonomy_table(rtax_rows)}
 <h2>Methods &amp; interpretation</h2>
