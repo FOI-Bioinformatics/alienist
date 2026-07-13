@@ -150,6 +150,29 @@ def test_report_includes_composition_track(tmp_path):
     assert 'Compositional anomaly scan' in page
 
 
+def test_composition_track_multi_contig_labels_each_contig():
+    # with >1 contig the track lays them end-to-end and labels each on the x-axis,
+    # so a point's contig is unambiguous (the reported bug: a single shared axis)
+    plotly = pytest.importorskip('plotly')
+    import plotly.graph_objects as go
+    comp = [
+        {'contig': 'NZ_ctg018', 'start': '1', 'end': '5000', 'score': '4.0', 'tier': 'candidate'},
+        {'contig': 'NZ_ctg018', 'start': '5001', 'end': '10000', 'score': '1.0', 'tier': 'background'},
+        {'contig': 'NZ_ctg019', 'start': '1', 'end': '5000', 'score': '3.5', 'tier': 'strong'},
+        {'contig': 'NZ_ctg019', 'start': '40001', 'end': '45000', 'score': '3.0', 'tier': 'candidate'},
+    ]
+    fig = report._composition_track_figure(go, comp)
+    xa = fig.layout.xaxis
+    # one distinct tick label per contig (so a point's contig is identifiable)
+    assert len(xa.ticktext) == 2 and len(set(xa.ticktext)) == 2
+    # contigs laid end-to-end: the second contig's tick centre sits past the first
+    assert xa.tickvals[1] > xa.tickvals[0] > 0
+    # ctg019's window at position 1 must not collide with ctg018's window at position 1:
+    # find the strong marker (ctg019 start=1) and confirm its x is offset past ctg018
+    strong = next(t for t in fig.data if getattr(t, 'name', '') == 'anomalous + foreign hit')
+    assert min(strong.x) > 10000   # ctg018 extends to 10000, so ctg019:1 is offset beyond it
+
+
 def test_report_untestable_contig_does_not_crash(tmp_path):
     pytest.importorskip('plotly')
     d = str(tmp_path)
@@ -237,7 +260,30 @@ def test_report_handles_no_insertions(tmp_path):
     out = os.path.join(d, 'syn.report.html')
     report.build_report(d, 'syn', out)
     page = open(out).read()
-    assert 'No foreign insertions detected.' in page
+    # the empty insertion section reassures + cross-references, not a bare "none"
+    assert 'No foreign <b>protein</b> was found inserted' in page
+    assert 'still appears under <b>Foreign regions</b> above' in page
+    # the report frames the component sections as evidence behind the primary result
+    assert 'Evidence detail' in page
+
+
+def test_report_evidence_key_maps_types_to_sections(tmp_path):
+    pytest.importorskip('plotly')
+    d = str(tmp_path)
+    _write_outputs(d)
+    with open(os.path.join(d, 'syn.foreign_regions.tsv'), 'w') as f:
+        f.write('contig\tstart\tend\tlength\tevidence_types\tn_evidence\ttop_donor_organism\t'
+                'top_donor_family\thost_family\thost_confidence\tgc_z\ttetra_z\tmobility\t'
+                'nucleotide_taxon\ttaxonomic_distance\tconfidence\tcall\n')
+        f.write('ctg1\t700\t1300\t601\tconflict\t1\tBacillus\tBacillaceae\tFrancisellaceae\thigh\t\t\t\t\t0.83\t0.83\thigh\n')
+    out = os.path.join(d, 'syn.report.html')
+    report.build_report(d, 'syn', out)
+    page = open(out).read()
+    # the evidence-type key explains each evidence value and where it is detailed
+    assert 'Evidence types' in page
+    assert 'ekey-tag' in page
+    for tag in ('insertion', 'conflict', 'composition', 'unassigned', 'mobility'):
+        assert f'>{tag}</span>' in page
 
 
 def test_report_shows_low_confidence_caveat(tmp_path):
