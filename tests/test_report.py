@@ -175,9 +175,39 @@ def test_report_includes_foreign_regions(tmp_path):
     out = os.path.join(d, 'syn.report.html')
     report.build_report(d, 'syn', out)
     page = open(out).read()
-    assert 'Foreign regions (all evidence)' in page
+    assert 'Foreign regions' in page
     assert 'Bacillus' in page                 # donor organism surfaced
     assert 'Francisellaceae' in page           # host family surfaced
+    # the report leads with the region call, not the (0) protein-insertion count
+    assert 'Foreign regions called' in page    # stat card
+    assert 'foreign region' in page.lower()    # hero headline noun
+
+
+def test_report_hero_leads_with_regions_not_insertions(tmp_path):
+    # a case with a called foreign REGION but zero protein foreign_insertions must not
+    # headline "0 foreign" (the non-coding-island / CRISPR-conflict failure mode)
+    pytest.importorskip('plotly')
+    d = str(tmp_path)
+    with open(os.path.join(d, 'syn.query.tsv'), 'w') as f:
+        f.write('\t'.join(QUERY_HEADER) + '\n')
+        f.write('\t'.join(['ctg1', 'Enterobacteriaceae', 'Escherichia', 'Bacteria', 'Host organism',
+                           '100', '0', '359', '359', '1', '1', '100.0', '100.0', '100.0', 'Bacteria', '1',
+                           'genus', 'high']) + '\n')
+    with open(os.path.join(d, 'syn.foreign_regions.tsv'), 'w') as f:
+        f.write('contig\tstart\tend\tlength\tevidence_types\tn_evidence\ttop_donor_organism\t'
+                'top_donor_family\thost_family\thost_confidence\tgc_z\ttetra_z\tmobility\t'
+                'nucleotide_taxon\ttaxonomic_distance\tconfidence\tcall\n')
+        f.write('ctg1\t100\t9000\t8900\tcomposition,conflict\t2\tStreptococcus\tStreptococcaceae\t'
+                'Enterobacteriaceae\thigh\t\t\t\t\t0.91\t0.91\thigh\n')      # a real region
+        f.write('ctg1\t20000\t25000\t5000\tunassigned\t1\t\t\tEnterobacteriaceae\thigh\t3\t3\t\t\t\t0.3\tlow\n')  # low candidate
+    out = os.path.join(d, 'syn.report.html')
+    report.build_report(d, 'syn', out)
+    page = open(out).read()
+    # hero headlines 1 foreign region called (of 2 candidates), NOT "0 foreign insertions"
+    assert 'hero-fnum">1</div>' in page
+    assert 'foreign region' in page.lower()
+    assert 'of 2 candidate region' in page
+    assert 'Streptococcus' in page
 
 
 def test_report_includes_region_taxonomy(tmp_path):
