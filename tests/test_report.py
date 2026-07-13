@@ -150,6 +150,29 @@ def test_report_includes_composition_track(tmp_path):
     assert 'Compositional anomaly scan' in page
 
 
+def test_composition_track_multi_contig_labels_each_contig():
+    # with >1 contig the track lays them end-to-end and labels each on the x-axis,
+    # so a point's contig is unambiguous (the reported bug: a single shared axis)
+    plotly = pytest.importorskip('plotly')
+    import plotly.graph_objects as go
+    comp = [
+        {'contig': 'NZ_ctg018', 'start': '1', 'end': '5000', 'score': '4.0', 'tier': 'candidate'},
+        {'contig': 'NZ_ctg018', 'start': '5001', 'end': '10000', 'score': '1.0', 'tier': 'background'},
+        {'contig': 'NZ_ctg019', 'start': '1', 'end': '5000', 'score': '3.5', 'tier': 'strong'},
+        {'contig': 'NZ_ctg019', 'start': '40001', 'end': '45000', 'score': '3.0', 'tier': 'candidate'},
+    ]
+    fig = report._composition_track_figure(go, comp)
+    xa = fig.layout.xaxis
+    # one distinct tick label per contig (so a point's contig is identifiable)
+    assert len(xa.ticktext) == 2 and len(set(xa.ticktext)) == 2
+    # contigs laid end-to-end: the second contig's tick centre sits past the first
+    assert xa.tickvals[1] > xa.tickvals[0] > 0
+    # ctg019's window at position 1 must not collide with ctg018's window at position 1:
+    # find the strong marker (ctg019 start=1) and confirm its x is offset past ctg018
+    strong = next(t for t in fig.data if getattr(t, 'name', '') == 'anomalous + foreign hit')
+    assert min(strong.x) > 10000   # ctg018 extends to 10000, so ctg019:1 is offset beyond it
+
+
 def test_report_untestable_contig_does_not_crash(tmp_path):
     pytest.importorskip('plotly')
     d = str(tmp_path)

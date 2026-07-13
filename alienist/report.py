@@ -222,7 +222,9 @@ def _composition_track_figure(go, comp_rows):
 
     The score is the larger of the |GC z| and |tetranucleotide z| per window.
     Background windows are drawn faint; anomalous ones are highlighted (red when
-    they coincide with a protein-detected foreign insertion, amber otherwise)."""
+    they coincide with a protein-detected foreign insertion, amber otherwise).
+    Multiple contigs are laid end-to-end (Manhattan-style) with alternating shaded
+    bands and per-contig x-axis labels, so a point's contig is unambiguous."""
     def _mid(r):
         return (float(r['start']) + float(r['end'])) / 2.0
     # drop untestable / non-numeric rows (too-short contigs carry empty stats)
@@ -230,13 +232,34 @@ def _composition_track_figure(go, comp_rows):
     if not comp_rows:
         return None
     contigs = sorted({r['contig'] for r in comp_rows})
+    # lay contigs end-to-end; use each contig's max window end as a length proxy
+    ends = {c: max(float(r['end']) for r in comp_rows if r['contig'] == c) for c in contigs}
+    gap = (max(ends.values()) * 0.02) if len(contigs) > 1 else 0.0
+    offset, cum = {}, 0.0
+    for c in contigs:
+        offset[c] = cum
+        cum += ends[c] + gap
+    def _x(r):
+        return offset[r['contig']] + _mid(r)
+    # short contig labels: strip the longest common prefix (e.g. NZ_JACVMB0100000)
+    if len(contigs) > 1:
+        pref = os.path.commonprefix(contigs)
+        short = {c: (c[len(pref):] or c) for c in contigs}
+    else:
+        short = {contigs[0]: contigs[0]}
+
     fig = go.Figure()
-    # faint background line per contig
-    for ctg in contigs:
-        rows = sorted((r for r in comp_rows if r['contig'] == ctg), key=_mid)
+    # alternating faint bands so each contig's span is visible
+    for i, c in enumerate(contigs):
+        if len(contigs) > 1 and i % 2 == 1:
+            fig.add_vrect(x0=offset[c], x1=offset[c] + ends[c], fillcolor=_GRID,
+                          opacity=0.5, line_width=0, layer='below')
+    # faint per-contig score profile
+    for c in contigs:
+        rows = sorted((r for r in comp_rows if r['contig'] == c), key=_mid)
         fig.add_trace(go.Scatter(
-            x=[_mid(r) for r in rows], y=[float(r['score']) for r in rows],
-            mode='lines', name=ctg, line=dict(color=_GRID, width=1.5),
+            x=[_x(r) for r in rows], y=[float(r['score']) for r in rows],
+            mode='lines', name=c, line=dict(color=_MUTED, width=1), opacity=0.4,
             showlegend=False, hoverinfo='skip'))
     # anomalous windows on top, coloured by tier
     for tier, color, label in (('strong', _CALL_COLORS['high'], 'anomalous + foreign hit'),
@@ -245,13 +268,19 @@ def _composition_track_figure(go, comp_rows):
         if not rows:
             continue
         fig.add_trace(go.Scatter(
-            x=[_mid(r) for r in rows], y=[float(r['score']) for r in rows],
+            x=[_x(r) for r in rows], y=[float(r['score']) for r in rows],
             mode='markers', name=label,
             marker=dict(size=11, color=color, line=dict(width=1.5, color='white'), opacity=0.92),
             text=[f"{r['contig']}:{r['start']}-{r['end']}" for r in rows],
             hovertemplate='<b>%{text}</b><br>score: %{y:.2f}<extra></extra>'))
     _apply_theme(fig, 360)
-    fig.update_xaxes(title_text='contig position (bp)')
+    if len(contigs) > 1:
+        fig.update_xaxes(title_text='contig (windows laid end-to-end)', tickmode='array',
+                         tickvals=[offset[c] + ends[c] / 2 for c in contigs],
+                         ticktext=[short[c] for c in contigs], tickangle=-40,
+                         tickfont=dict(size=9))
+    else:
+        fig.update_xaxes(title_text=f'position on {contigs[0]} (bp)')
     fig.update_yaxes(title_text='anomaly score (max |z|)')
     return fig
 
@@ -783,8 +812,9 @@ def build_report(input_dir, basename, output_path, offline=True):
                        _location_figure(go, ins_rows)))
     if any(r.get('anomalous') == 'True' for r in comp_rows):
         charts.append(('Compositional anomaly scan',
-                       'Sliding-window GC/tetranucleotide anomaly score along each contig; '
-                       'highlighted windows deviate from the contig background, independent of protein hits.',
+                       'Sliding-window GC/tetranucleotide anomaly score; highlighted windows deviate from '
+                       'the contig background, independent of protein hits. Contigs are laid end-to-end '
+                       '(alternating shaded bands, labelled on the x-axis); hover for the exact contig and position.',
                        _composition_track_figure(go, comp_rows)))
 
     charts = [c for c in charts if c[2] is not None]

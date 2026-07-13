@@ -15,6 +15,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   states a source reporting nothing is normal, are tagged by evidence type
   ("protein-coding", "split assignment"), and their empty states reassure and
   cross-reference the primary result instead of a bare "none detected".
+- The compositional anomaly-scan chart now lays multiple contigs end-to-end
+  (Manhattan-style) with alternating shaded bands and per-contig x-axis labels, so a
+  point's contig is identifiable — previously all contigs shared one position axis and
+  overlapped, leaving only the hover text to disambiguate.
 - The HTML report now leads with the unified foreign-region calls (the primary detection
   output) instead of the protein-insertion count. Previously a run whose foreign DNA was
   non-coding (a genomic island, a CRISPR/Cas9 knock-in reported as a cross-family
