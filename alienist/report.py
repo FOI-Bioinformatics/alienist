@@ -283,10 +283,29 @@ def _header_band(basename, run_info):
 </header>"""
 
 
-def _hero(query_rows, ins_rows):
+def _region_call_stats(fr_rows):
+    """(called_rows, total, top_call) for the unified foreign-region caller. `called`
+    are high/medium regions ranked by confidence; low candidates are excluded."""
+    called = [r for r in fr_rows if (r.get('call') or '').lower() in ('high', 'medium')]
+    called.sort(key=lambda r: float(r.get('confidence') or 0), reverse=True)
+    top = max((r.get('call', '') for r in called), key=lambda c: _CALL_RANK.get(c, 0), default='')
+    return called, len(fr_rows), top
+
+
+def _hero(query_rows, ins_rows, fr_rows):
     dom = dominant_organism(query_rows)
-    foreign = [r for r in ins_rows if r.get('foreign_insertion') == 'True']
-    top_call = max((r.get('call', '') for r in foreign), key=lambda c: _CALL_RANK.get(c, 0), default='')
+    # Lead with the unified foreign-region calls (the primary output). Fall back to the
+    # protein-insertion count only when the region caller did not run (older outputs /
+    # --no_foreign_regions), so a non-coding island is never headlined as "0 foreign".
+    region_called, region_total, region_top = _region_call_stats(fr_rows)
+    ins_foreign = [r for r in ins_rows if r.get('foreign_insertion') == 'True']
+    if fr_rows:
+        f_count, f_top = len(region_called), region_top
+        f_noun, f_sub = 'foreign region', f'of {region_total} candidate region{"s" if region_total != 1 else ""}'
+    else:
+        f_count = len(ins_foreign)
+        f_top = max((r.get('call', '') for r in ins_foreign), key=lambda c: _CALL_RANK.get(c, 0), default='')
+        f_noun, f_sub = 'foreign insertion', ''
     if dom:
         name, bp, ncontig = dom
         rrank, conf = dominant_confidence(query_rows, name)
@@ -304,15 +323,18 @@ def _hero(query_rows, ins_rows):
                     f'{caveat_html}')
     else:
         org_html = '<div class="hero-org muted">No organism assigned</div>'
-    if foreign:
-        badge = _badge(top_call) if top_call else ''
-        call_line = f'<div class="hero-foreign-sub">highest confidence {badge}</div>'
-        foreign_html = (f'<div class="hero-fnum">{len(foreign)}</div>'
-                        f'<div class="hero-flabel">foreign insertion{"s" if len(foreign) != 1 else ""}</div>'
-                        f'{call_line}')
+    if f_count:
+        badge = _badge(f_top) if f_top else ''
+        sub = f'<div class="hero-foreign-sub">highest confidence {badge}</div>' if badge else ''
+        sub += f'<div class="hero-foreign-sub muted">{f_sub}</div>' if f_sub else ''
+        foreign_html = (f'<div class="hero-fnum">{f_count}</div>'
+                        f'<div class="hero-flabel">{f_noun}{"s" if f_count != 1 else ""} called</div>'
+                        f'{sub}')
         fcls = 'flag'
     else:
-        foreign_html = '<div class="hero-fnum">0</div><div class="hero-flabel">foreign insertions</div>'
+        sub = f'<div class="hero-foreign-sub muted">{f_sub}</div>' if f_sub else ''
+        foreign_html = (f'<div class="hero-fnum">0</div>'
+                        f'<div class="hero-flabel">{f_noun}s called</div>{sub}')
         fcls = 'clear'
     return f"""<section class="hero">
   <div class="hero-primary">
@@ -323,17 +345,19 @@ def _hero(query_rows, ins_rows):
 </section>"""
 
 
-def _stat_cards(run_info, num_foreign):
+def _stat_cards(run_info, num_foreign_ins, num_regions_called, num_regions_total, has_regions):
     counts = run_info.get('counts', {})
+    region_val = f'{num_regions_called} / {num_regions_total}' if has_regions else '-'
     cards = [
-        ('Contigs', counts.get('contigs', '-')),
-        ('Foreign insertions', num_foreign),
-        ('Large insertions', counts.get('large_insertions_identified', '-')),
-        ('Conflict contigs', counts.get('conflict_contigs', '-')),
+        ('Contigs', counts.get('contigs', '-'), None),
+        ('Foreign regions called', region_val, 'of candidate regions' if has_regions else None),
+        ('Foreign insertions', num_foreign_ins, 'protein-coding'),
+        ('Organism conflicts', counts.get('conflict_contigs', '-'), 'contigs > 1 family'),
     ]
-    card_html = ''.join(
-        f'<div class="card"><div class="num">{_esc(v)}</div><div class="lbl">{_esc(k)}</div></div>'
-        for k, v in cards)
+    def _card(k, v, s):
+        sub = f'<div class="sub">{_esc(s)}</div>' if s else ''
+        return f'<div class="card"><div class="num">{_esc(v)}</div><div class="lbl">{_esc(k)}</div>{sub}</div>'
+    card_html = ''.join(_card(k, v, s) for k, v, s in cards)
     return f'<div class="cards">{card_html}</div>'
 
 
@@ -447,9 +471,20 @@ def _foreign_regions_table(region_rows):
     """The unified foreign-region caller: every candidate foreign region ranked by
     fused confidence, whatever evidence supports it (insertion, conflict, composition,
     unassigned, mobility)."""
+    if not region_rows:
+        return ''      # the region caller did not run (older output / --no_foreign_regions)
     called = [r for r in region_rows if (r.get('call') or '').lower() in ('high', 'medium')]
+    n_low = len(region_rows) - len(called)
+    intro = ('<h2>Foreign regions</h2>'
+             '<p class="cap-sub">The primary detection output: every candidate foreign region — '
+             'fusing gene insertions, organism conflicts, compositional anomalies and mobility genes — '
+             'ranked by fused confidence, including foreign DNA that does not interrupt a single gene. '
+             f'Showing the <b>{len(called)}</b> high/medium call(s); {n_low} low-confidence candidate(s) '
+             '(mostly uncorroborated compositional anomalies) are omitted.</p>')
     if not called:
-        return ''
+        return intro + ('<p class="empty">No high- or medium-confidence foreign regions. '
+                        f'{n_low} low-confidence candidate(s) are recorded in '
+                        '<span class="mono">.foreign_regions.tsv</span>.</p>')
     called.sort(key=lambda r: float(r.get('confidence') or 0), reverse=True)
     cols = ['call', 'contig', 'position', 'length', 'evidence', 'donor', 'host family',
             'GC z', 'tetra z', 'mobility', 'confidence']
@@ -472,13 +507,9 @@ def _foreign_regions_table(region_rows):
             f'<b>{_fmt_pct(r.get("confidence"))}</b>',
         ]
         body += '<tr>' + ''.join(f'<td>{c}</td>' for c in cells) + '</tr>'
-    return (f'<h2>Foreign regions (all evidence)</h2>'
-            f'<p class="cap-sub">Every candidate foreign region, fusing intra-gene insertions, '
-            f'organism conflicts, compositional anomalies, protein-free (unassigned) regions and '
-            f'mobility genes into one ranked call &mdash; including foreign DNA that does not interrupt '
-            f'a single gene.</p>'
-            f'<div class="legend-wrap">{_legend()}</div>'
-            f'<div class="tablewrap"><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>')
+    return (intro
+            + f'<div class="legend-wrap">{_legend()}</div>'
+            + f'<div class="tablewrap"><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>')
 
 
 def _methods_panel():
@@ -606,7 +637,8 @@ h2{{font-size:16px;margin:30px 0 10px;color:var(--ink);letter-spacing:.2px}}
 .card{{flex:1;min-width:130px;background:var(--surface);border:1px solid var(--border);
   border-radius:12px;padding:15px 18px;box-shadow:0 1px 2px rgba(15,23,42,.04)}}
 .card .num{{font-size:25px;font-weight:700}}
-.card .lbl{{color:var(--muted);font-size:12px;margin-top:3px}}
+.card .lbl{{color:var(--muted);font-size:12px;margin-top:3px;font-weight:600}}
+.card .sub{{color:var(--muted);font-size:11px;margin-top:1px;opacity:.75}}
 .panel{{background:var(--surface);border:1px solid var(--border);border-radius:12px;
   padding:16px 16px 8px;margin-top:14px;box-shadow:0 1px 2px rgba(15,23,42,.04);overflow:hidden}}
 .cap{{font-size:15px;font-weight:600;color:var(--ink);letter-spacing:.2px}}
@@ -690,6 +722,7 @@ def build_report(input_dir, basename, output_path, offline=True):
     fr_rows = read_tsv(fr_path) if os.path.exists(fr_path) else []
 
     num_foreign = sum(1 for r in ins_rows if r.get('foreign_insertion') == 'True')
+    num_regions_called = sum(1 for r in fr_rows if (r.get('call') or '').lower() in ('high', 'medium'))
 
     # figures: the first emitted one bundles plotly.js (inline if offline, else CDN).
     # Titles are rendered as HTML captions (consistent typography, no clipping on narrow screens).
@@ -729,10 +762,10 @@ def build_report(input_dir, basename, output_path, offline=True):
 <body>
 {_header_band(basename, run_info)}
 <div class="wrap">
-{_hero(query_rows, ins_rows)}
-{_stat_cards(run_info, num_foreign)}
-{panels}
+{_hero(query_rows, ins_rows, fr_rows)}
+{_stat_cards(run_info, num_foreign, num_regions_called, len(fr_rows), bool(fr_rows))}
 {_foreign_regions_table(fr_rows)}
+{panels}
 <h2>Foreign insertions</h2>
 {_foreign_table(ins_rows, comp_rows)}
 <h2>Organism conflicts</h2>

@@ -4,6 +4,18 @@ All notable changes to Alienist are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- The HTML report now leads with the unified foreign-region calls (the primary detection
+  output) instead of the protein-insertion count. Previously a run whose foreign DNA was
+  non-coding (a genomic island, a CRISPR/Cas9 knock-in reported as a cross-family
+  conflict) headlined "0 foreign insertions" even though foreign regions were called; the
+  hero and a new "Foreign regions called (N / total)" stat card now surface those calls,
+  the foreign-regions table moves above the charts, and its caption states how many
+  high/medium calls are shown and how many low-confidence candidates are omitted. Falls
+  back to the insertion count for older outputs / `--no_foreign_regions`.
+
 ## [1.3.1] - 2026-07-12
 
 ### Changed
