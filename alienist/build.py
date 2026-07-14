@@ -3,6 +3,7 @@
 import argparse
 import os
 import sys
+import shutil
 import subprocess
 import logging
 
@@ -30,6 +31,10 @@ def main(argv=None):
     ## validate
     if not os.path.exists(uniprot_sequence_file_path):
         log.error(f'Could not locate sequence file at path: {uniprot_sequence_file_path}')
+        return 1
+    if shutil.which('diamond') is None:
+        log.error('DIAMOND not found on PATH. Install it (e.g. `mamba install -c bioconda diamond`) '
+                  'and ensure `diamond` is callable.')
         return 1
 
     ### Execute diamond makedb

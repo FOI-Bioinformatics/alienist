@@ -168,10 +168,14 @@ def _winner_ranges(input_diamond_idxs, candidate_winner, exclude_ranges_with_tax
                     global_functions.init(qRanges_winner, qname, [])
                     qRanges_winner[qname].append([rangee[0], rangee[-1]])
                 diamond_idxs_winner.update(diamond_idxs)
-                # invariant: after the exclude filter, only the winner taxid remains
+                # invariant: after the exclude filter, only the winner taxid remains.
+                # Raise (not sys.exit) so a failure in a multiprocessing worker
+                # propagates cleanly to the parent instead of exiting the child and
+                # hanging the pool.
                 if taxid != candidate_winner:
-                    print('WARNING: While getting winner ranges and alignments, processed an entry from another taxid! This is not supposed to happen')
-                    sys.exit(1)
+                    raise RuntimeError(
+                        f'winner-range invariant violated: encountered taxid {taxid} '
+                        f'while collecting ranges for winner {candidate_winner}')
     return qRanges_winner, diamond_idxs_winner
 
 
@@ -553,16 +557,33 @@ def main(argv=None):
             INNER JOIN tmp_ids t ON u.entry_name = t.entry_name
         ''')
         results = cursor.fetchall()
+        num_malformed_rows = 0
         for result in results:
             entry_name, taxonomy_id, organism, organism_classification, sequence_length, description = result
+            # a row with a NULL taxonomy_id or organism_classification would otherwise
+            # crash the whole load; skip it (counted) rather than aborting the run
+            if taxonomy_id is None or not organism_classification:
+                num_malformed_rows += 1
+                continue
+            try:
+                lineage = (json.loads(organism_classification)
+                           if str(organism_classification).startswith('[')
+                           else ast.literal_eval(organism_classification))
+                taxid = int(taxonomy_id)
+            except (ValueError, SyntaxError):
+                num_malformed_rows += 1
+                continue
             swissprot_data[entry_name] = {
                 'entry_name': entry_name,
-                'taxonomy_id': int(taxonomy_id),
+                'taxonomy_id': taxid,
                 'organism': organism,
-                'organism_classification': json.loads(organism_classification) if organism_classification.startswith('[') else ast.literal_eval(organism_classification),
+                'organism_classification': lineage,
                 'sequence_length': sequence_length,
                 'description': description or ''
             }
+        if num_malformed_rows:
+            print(f'WARNING: skipped {num_malformed_rows} metadata row(s) with a missing/malformed '
+                  f'taxonomy_id or organism_classification')
         cursor.execute('DROP TABLE tmp_ids')
 
         # close
@@ -660,10 +681,20 @@ def main(argv=None):
         tsv_fo.close()
         print(f'Imported {len(swissprot_data)} entries from TSV metadata, skipped {num_ids_not_imported} without alignments')
 
-    # Check that number of ids to import equals to the number returned (i.e. does the SQL query truncate on very long "swissprot_ids_to_import" lists?)
+    # Check that number of ids to import equals to the number returned (i.e. does the SQL query truncate on very long "swissprot_ids_to_import" lists?).
+    # This is not fatal: alignment hits to IDs absent from the metadata are skipped during
+    # parsing (counted as num_not_in_DB), which is expected with a metadata release that
+    # differs slightly from the alignment database. A full mismatch usually means a header
+    # split issue (try --do_not_split_id), so warn loudly but continue with what we have.
     if not len(swissprot_ids_to_import) == len(swissprot_data):
-        print(f'WARNING: The number of IDs queried does not match the number returned (N={len(swissprot_ids_to_import)} vs. N={len(swissprot_data)}). If you use custom metadata and your .faa sequences have "|" signs in the header, try again using --do_not_split_id flag')
-        return 1
+        n_missing = len(swissprot_ids_to_import) - len(swissprot_data)
+        print(f'WARNING: {n_missing} of {len(swissprot_ids_to_import)} alignment subject ID(s) '
+              f'were not found in the metadata (returned N={len(swissprot_data)}); those hits '
+              f'will be skipped. If ALL are missing and your custom .faa headers contain "|" '
+              f'signs, re-run with --do_not_split_id.')
+        if len(swissprot_data) == 0:
+            print('ERROR: no alignment subject IDs matched the metadata; nothing to analyse.')
+            return 1
 
     ### Load query FASTA for GC content analysis (optional)
     query_sequences = {}
@@ -841,12 +872,21 @@ def main(argv=None):
     # fail, since the spawn start method would re-execute this module in each worker.
     mp_context = None
     if num_threads > 1:
-        try:
-            mp_context = multiprocessing.get_context('fork')
-        except ValueError:
-            print('[WARNING] fork-based multiprocessing is unavailable on this platform; '
-                  'running per-contig analysis sequentially (--threads ignored)')
-            mp_context = None
+        # On macOS get_context('fork') succeeds but forking after BioPython/sqlite have
+        # initialised Objective-C / Foundation state is unsafe (deadlocks/crashes), so
+        # Python defaults macOS to 'spawn'. spawn would re-execute this module per worker
+        # and lose the shared in-memory lookups, so on macOS we run sequentially instead.
+        if sys.platform == 'darwin':
+            print('[WARNING] fork-based multiprocessing is unsafe on macOS; '
+                  'running per-contig analysis sequentially (--threads ignored). '
+                  'Use Linux for multi-threaded parsing.')
+        else:
+            try:
+                mp_context = multiprocessing.get_context('fork')
+            except ValueError:
+                print('[WARNING] fork-based multiprocessing is unavailable on this platform; '
+                      'running per-contig analysis sequentially (--threads ignored)')
+                mp_context = None
 
     if mp_context is not None:
         execution_mode = f'fork x{num_threads}'

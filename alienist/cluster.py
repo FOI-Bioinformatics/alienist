@@ -80,6 +80,10 @@ def main(argv=None):
     if not os.path.exists(args.input):
         log.error(f'Could not locate input FASTA at path: {args.input}')
         return 1
+    if shutil.which('diamond') is None:
+        log.error('DIAMOND not found on PATH. Install it (e.g. `mamba install -c bioconda diamond`) '
+                  'and ensure `diamond` is callable.')
+        return 1
 
     threads = args.threads if args.threads is not None else os.cpu_count()
 

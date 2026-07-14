@@ -1,0 +1,122 @@
+"""Tier 3 robustness hardening: input validation, missing-binary guards, and
+softened fatal paths. No DIAMOND required (binary guards are exercised by hiding PATH).
+"""
+
+import os
+import subprocess
+import sys
+
+import pytest
+
+from alienist import align as align_mod
+
+
+# ---- align query FASTA validation -----------------------------------------
+
+def test_validate_query_fasta_empty(tmp_path):
+    p = tmp_path / 'empty.fasta'; p.write_text('')
+    assert align_mod._validate_query_fasta(str(p)) == 'query FASTA is empty'
+
+
+def test_validate_query_fasta_headerless(tmp_path):
+    p = tmp_path / 'noheader.fasta'; p.write_text('ACGTACGTACGT\nACGTACGT\n')
+    assert 'no ">" header' in align_mod._validate_query_fasta(str(p))
+
+
+def test_validate_query_fasta_nucleotide_ok(tmp_path):
+    p = tmp_path / 'ok.fasta'; p.write_text('>c1\n' + 'ACGT' * 100 + '\n')
+    assert align_mod._validate_query_fasta(str(p)) is None
+
+
+def test_validate_query_fasta_protein_warns(tmp_path, caplog):
+    p = tmp_path / 'prot.fasta'; p.write_text('>p1\n' + 'MKLVWYEQ' * 50 + '\n')
+    import logging
+    with caplog.at_level(logging.WARNING):
+        assert align_mod._validate_query_fasta(str(p)) is None
+    assert any('nucleotide' in r.message for r in caplog.records)
+
+
+def _run(mod, args, hide_diamond=False):
+    env = dict(os.environ)
+    if hide_diamond:
+        env['PATH'] = ''
+    return subprocess.run([sys.executable, '-m', mod, *args],
+                          capture_output=True, text=True, env=env)
+
+
+def test_align_rejects_empty_query(tmp_path):
+    q = tmp_path / 'q.fasta'; q.write_text('')
+    d = tmp_path / 'db.dmnd'; d.write_text('x')
+    r = _run('alienist.align', ['-q', str(q), '-d', str(d), '-o', str(tmp_path / 'o')])
+    assert r.returncode == 1 and 'empty' in (r.stdout + r.stderr)
+
+
+# ---- missing DIAMOND binary guards ----------------------------------------
+
+def test_build_missing_diamond_returns_nonzero(tmp_path):
+    faa = tmp_path / 'p.faa'; faa.write_text('>P\nMKLV\n')
+    r = _run('alienist.build', ['-i', str(faa), '-o', str(tmp_path / 'db.dmnd')],
+             hide_diamond=True)
+    assert r.returncode == 1 and 'DIAMOND not found' in (r.stdout + r.stderr)
+
+
+def test_cluster_missing_diamond_returns_nonzero(tmp_path):
+    faa = tmp_path / 'p.faa'; faa.write_text('>P\nMKLV\n')
+    r = _run('alienist.cluster', ['-i', str(faa), '-o', str(tmp_path / 'rep.dmnd')],
+             hide_diamond=True)
+    assert r.returncode == 1 and 'DIAMOND not found' in (r.stdout + r.stderr)
+
+
+# ---- softened fatal path: partial metadata is a warning, not an abort ------
+
+def test_parse_continues_when_some_subject_ids_missing_from_metadata(tmp_path):
+    import alienist.parse as parse
+    eco = 'Bacteria;Proteobacteria;Gammaproteobacteria;Enterobacterales;Enterobacteriaceae;Escherichia'
+    bac = 'Bacteria;Firmicutes;Bacilli;Bacillales;Bacillaceae;Bacillus'
+    hq = 'M' * 40 + 'I' * 40 + 'M' * 40
+    hr = 'M' * 40 + '-' * 40 + 'M' * 40
+    blast = tmp_path / 'aln.blast'
+    rows = [
+        '\t'.join(map(str, ['ctg1', 'HOSTP', 70.0, 120, 0, 1, 1, 360, 1, 80, 1e-50, 200.0, '+', hq, hr])),
+        '\t'.join(map(str, ['ctg1', 'FOREIGNP', 98.0, 40, 0, 0, 121, 240, 1, 40, 1e-40, 150.0, '+', 'F' * 40, 'F' * 40])),
+        # a hit to a subject ID that is NOT in the metadata below
+        '\t'.join(map(str, ['ctg1', 'GHOSTP', 95.0, 30, 0, 0, 400, 490, 1, 30, 1e-30, 120.0, '+', 'G' * 30, 'G' * 30])),
+    ]
+    blast.write_text('\n'.join(rows) + '\n')
+    meta = tmp_path / 'metadata.tsv'
+    meta.write_text('\n'.join([
+        'id\ttaxonomy_id\torganism\torganism_classification\tsequence_length',
+        f'HOSTP\t100\tHost\t{eco}\t80',
+        f'FOREIGNP\t200\tForeign\t{bac}\t40',
+    ]) + '\n')
+    out = tmp_path / 'out'
+    rc = parse.main(['-i', str(blast), '-s', str(meta), '-o', str(out), '-b', 'x',
+                     '--metadata_format', 'tsv'])
+    assert rc == 0                      # missing ID is skipped, not fatal
+    ins = list(open(out / 'x.ins.tsv'))
+    assert any('FOREIGNP' in ln for ln in ins)   # the valid insertion still detected
+
+
+def test_parse_threads_gt_one_runs(tmp_path):
+    # --threads>1 must complete cleanly (fork on Linux, sequential fallback on macOS)
+    import json
+    import alienist.parse as parse
+    eco = 'Bacteria;Proteobacteria;Gammaproteobacteria;Enterobacterales;Enterobacteriaceae;Escherichia'
+    bac = 'Bacteria;Firmicutes;Bacilli;Bacillales;Bacillaceae;Bacillus'
+    hq = 'M' * 40 + 'I' * 40 + 'M' * 40
+    hr = 'M' * 40 + '-' * 40 + 'M' * 40
+    blast = tmp_path / 'aln.blast'
+    blast.write_text('\n'.join([
+        '\t'.join(map(str, ['ctg1', 'HOSTP', 70.0, 120, 0, 1, 1, 360, 1, 80, 1e-50, 200.0, '+', hq, hr])),
+        '\t'.join(map(str, ['ctg1', 'FOREIGNP', 98.0, 40, 0, 0, 121, 240, 1, 40, 1e-40, 150.0, '+', 'F' * 40, 'F' * 40])),
+    ]) + '\n')
+    meta = tmp_path / 'metadata.tsv'
+    meta.write_text('\n'.join([
+        'id\ttaxonomy_id\torganism\torganism_classification\tsequence_length',
+        f'HOSTP\t100\tHost\t{eco}\t80', f'FOREIGNP\t200\tForeign\t{bac}\t40']) + '\n')
+    out = tmp_path / 'out'
+    rc = parse.main(['-i', str(blast), '-s', str(meta), '-o', str(out), '-b', 'x',
+                     '--metadata_format', 'tsv', '--threads', '2'])
+    assert rc == 0
+    ri = json.loads((out / 'x.run_info.json').read_text())
+    assert ri['execution_mode'] in ('sequential',) or ri['execution_mode'].startswith('fork')

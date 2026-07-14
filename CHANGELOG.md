@@ -6,6 +6,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+- **Robustness hardening.** `parse` no longer aborts when some alignment subject IDs are
+  absent from the metadata (those hits are skipped with a warning; only a total mismatch
+  is fatal), and the SQLite metadata loader skips rows with a missing/malformed
+  taxonomy_id or organism_classification instead of crashing. On macOS, `--threads > 1`
+  now falls back to sequential processing with a clear warning rather than using an
+  unsafe fork. `align`, `build` and `cluster` report a clear error when the `diamond`
+  binary is missing (instead of a bare traceback), and `align` validates the query FASTA
+  (empty / headerless is fatal; a protein query warns that blastx expects nucleotide).
+  A multiprocessing-worker invariant violation now raises cleanly instead of calling
+  `sys.exit` inside the child.
+
 ## [1.4.0] - 2026-07-14
 
 ### Added

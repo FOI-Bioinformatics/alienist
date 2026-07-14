@@ -47,6 +47,36 @@ def _read_fasta(path):
     return seqs
 
 
+def _validate_query_fasta(path, sample_bases=2000):
+    """Lightweight sanity check of the blastx query FASTA. Returns an error string for a
+    fatal problem (empty / no FASTA header), or None. Warns (does not fail) when the
+    query looks like protein rather than nucleotide, since blastx expects DNA."""
+    seq_chars = []
+    saw_header = False
+    with global_functions.open_maybe_gzip(path) as fo:
+        first = fo.read(1)
+        if not first:
+            return 'query FASTA is empty'
+        rest = first + fo.read(1 << 16)
+    for line in rest.splitlines():
+        if line.startswith('>'):
+            saw_header = True
+        elif line.strip():
+            seq_chars.append(line.strip())
+            if sum(len(s) for s in seq_chars) >= sample_bases:
+                break
+    if not saw_header:
+        return 'query FASTA has no ">" header line (is it FASTA?)'
+    sample = ''.join(seq_chars).upper()
+    if sample:
+        acgtn = sum(sample.count(b) for b in 'ACGTNU')
+        if acgtn / len(sample) < 0.7:
+            log.warning('query does not look like nucleotide sequence (many non-ACGTN '
+                        'residues); `alienist align` runs DIAMOND blastx, which expects a '
+                        'DNA/RNA query, not protein.')
+    return None
+
+
 def main(argv=None):
     logging.basicConfig(level=logging.INFO, format='[%(levelname)s] %(message)s')
 
@@ -93,6 +123,10 @@ def main(argv=None):
     if shutil.which('diamond') is None:
         log.error('DIAMOND not found on PATH. Install it (e.g. `mamba install -c bioconda diamond`) '
                   'and ensure `diamond` is callable.')
+        return 1
+    query_error = _validate_query_fasta(query_file_path)
+    if query_error:
+        log.error(f'invalid query file {query_file_path}: {query_error}')
         return 1
 
     ## Tiling: rewrite the query into overlapping tiles so the per-query cap is per-region.
