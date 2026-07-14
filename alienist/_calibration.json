@@ -1,4 +1,17 @@
 {
+  "_provenance": {
+    "tool": "alienist calibrate",
+    "description": "Foreign-region caller weights/thresholds calibrated against the region benchmark (IslandPick reference genomic islands for Salmonella LT2, E. coli MG1655 and O157:H7 Sakai; the engineered Francisella example; a CRISPR/Cas9 knock-in). See docs/2026-07-12-region-calibration.md and tests/eval/build_region_benchmark.py.",
+    "calibrated_parameters": [
+      "region_composition_only_cap",
+      "region_high",
+      "region_medium",
+      "region_mobility_bonus",
+      "region_nucleotide_bonus",
+      "region_weight_composition",
+      "region_weight_taxonomy"
+    ]
+  },
   "region_composition_only_cap": 0.3,
   "region_high": 0.6,
   "region_medium": 0.35,

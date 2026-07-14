@@ -170,17 +170,24 @@ _STAT_DEFAULTS = {
 
 def _load_calibration():
     """Overlay calibrated values from alienist/_calibration.json onto the defaults.
-    Missing file or bad keys fall back silently to the documented defaults."""
+    A missing file falls back silently to the documented defaults; a present-but-corrupt
+    file warns (rather than silently using defaults), since it would otherwise mask a
+    calibration the operator expected to be in effect. The non-numeric `_provenance`
+    block is ignored when overlaying."""
     values = dict(_STAT_DEFAULTS)
     path = _os.path.join(_os.path.dirname(__file__), '_calibration.json')
+    if not _os.path.exists(path):
+        return values
     try:
         with open(path) as fh:
             loaded = _json.load(fh)
         for key, val in loaded.items():
             if key in values and isinstance(val, (int, float)):
                 values[key] = val
-    except (OSError, ValueError):
-        pass
+    except (OSError, ValueError) as exc:
+        import sys as _sys
+        print(f'[WARNING] could not read calibration {path} ({exc}); using default '
+              f'scoring parameters', file=_sys.stderr)
     return values
 
 

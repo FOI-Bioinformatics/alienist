@@ -30,6 +30,7 @@ import os
 import sys
 
 from . import global_functions as _gf
+from . import provenance as provenance_module
 
 
 # ---- TSV / truth loading ---------------------------------------------------
@@ -434,8 +435,13 @@ def render_region_markdown(region_result):
     return '\n'.join(lines) + '\n'
 
 
-def write_calibration(chosen, path=None):
-    """Merge chosen thresholds into alienist/_calibration.json (preserving other keys)."""
+def write_calibration(chosen, path=None, benchmark_dir=None):
+    """Merge chosen thresholds into alienist/_calibration.json (preserving other keys).
+
+    Stamps a `_provenance` block (UTC date, alienist version, benchmark directory,
+    and the parameter names written) so the values that decide every foreign call can
+    be traced to the run that produced them. `_load_calibration` ignores the
+    non-numeric `_provenance` key when overlaying onto the defaults."""
     if path is None:
         path = os.path.join(os.path.dirname(__file__), '_calibration.json')
     existing = {}
@@ -446,9 +452,25 @@ def write_calibration(chosen, path=None):
         except ValueError:
             existing = {}
     existing.update(chosen)
+    existing['_provenance'] = {
+        'tool': 'alienist calibrate',
+        'alienist_version': _alienist_version(),
+        'timestamp_utc': provenance_module.utc_timestamp(),
+        'git_commit': provenance_module.git_commit(),
+        'benchmark_dir': benchmark_dir,
+        'calibrated_parameters': sorted(k for k in chosen),
+    }
     with open(path, 'w') as fh:
         json.dump(existing, fh, indent=2, sort_keys=True)
     return path
+
+
+def _alienist_version():
+    try:
+        from alienist import __version__
+        return __version__
+    except ImportError:
+        return None
 
 
 def main(argv=None):
@@ -496,7 +518,7 @@ def main(argv=None):
                 and region_result['region_metrics'] and not region_result['region_metrics'].get('insufficient')):
             to_write.update(region_result['chosen_region_params'])
         if to_write:
-            path = write_calibration(to_write)
+            path = write_calibration(to_write, benchmark_dir=args.benchmark_dir)
             print(f'-> wrote calibrated parameters ({", ".join(sorted(to_write))}) to {path}')
     return 0
 

@@ -127,3 +127,28 @@ def test_evaluate_end_to_end(tmp_path):
     # the report renders without error and mentions the headline counts
     report = cal.render_markdown(result)
     assert 'Labelled insertions: 2' in report
+
+
+# ---- calibration provenance ------------------------------------------------
+
+def test_write_calibration_stamps_provenance(tmp_path):
+    p = str(tmp_path / 'cal.json')
+    cal.write_calibration({'region_high': 0.7, 'region_medium': 0.4},
+                          path=p, benchmark_dir='/some/bench')
+    d = json.load(open(p))
+    assert d['region_high'] == 0.7
+    prov = d['_provenance']
+    assert prov['benchmark_dir'] == '/some/bench'
+    assert prov['timestamp_utc'].endswith('Z')
+    assert sorted(prov['calibrated_parameters']) == ['region_high', 'region_medium']
+
+
+def test_calibration_provenance_is_ignored_by_loader(tmp_path, monkeypatch):
+    # a _provenance block must not break the numeric overlay in _load_calibration
+    import alienist.global_functions as gf
+    p = tmp_path / '_calibration.json'
+    p.write_text(json.dumps({'_provenance': {'tool': 'x'}, 'region_high': 0.61}))
+    monkeypatch.setattr(gf._os.path, 'dirname', lambda _f: str(tmp_path))
+    values = gf._load_calibration()
+    assert values['region_high'] == 0.61
+    assert '_provenance' not in values
