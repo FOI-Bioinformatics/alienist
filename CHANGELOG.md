@@ -6,6 +6,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- **Metadata-pipeline and tiling tests.** The previously untested `uniprot_to_sqlite`
+  (`.dat` -> SQLite) and its `metadata` wrapper are now covered, including an end-to-end
+  check that `parse` consumes the generated `.sql` metadata. A DIAMOND-gated tile-boundary
+  test asserts that a hit spanning a tile boundary is recovered and remapped to genome
+  coordinates. The integration CI job now enforces a coverage floor (65%).
+
 ### Changed
 - **Robustness hardening.** `parse` no longer aborts when some alignment subject IDs are
   absent from the metadata (those hits are skipped with a warning; only a total mismatch
