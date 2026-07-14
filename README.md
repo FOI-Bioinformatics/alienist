@@ -73,10 +73,12 @@ alienist report --input alienist_out --basename query
 
 The primary result is `<basename>.foreign_regions.tsv`: one ranked list of foreign
 regions, so foreign DNA that does not interrupt a single gene — intergenic inserts,
-multi-gene islands, prophage, contig-edge elements — is detected too, not only the
-per-gene insertions in `<basename>.ins.tsv`. A compositional anomaly with no
-taxonomic or mobility corroboration is reported as a low-confidence candidate rather
-than a confident foreign call (a calibrated default, see below).
+multi-gene islands, prophage, contig-edge elements, and whole foreign contigs (a
+plasmid or contaminant assembled separately, flagged when its dominant family differs
+from the genome's) — is detected too, not only the per-gene insertions in
+`<basename>.ins.tsv`. A compositional anomaly with no taxonomic or mobility
+corroboration is reported as a low-confidence candidate rather than a confident
+foreign call (a calibrated default, see below).
 
 For large databases such as TrEMBL, the two-pass `screen` workflow is faster:
 
@@ -118,7 +120,7 @@ Per run, written to `<output>/<basename>.*`:
 | `<basename>.calls.tsv` | INS/DEL calls (short/large) sorted by coordinate |
 | `<basename>.calls_overview.tsv` | Call counts |
 | `<basename>.summary.txt` | Human-readable run summary |
-| `<basename>.run_info.json` | Provenance manifest (version, command, inputs, parameters, counts) |
+| `<basename>.run_info.json` | Provenance manifest: version, command, input SHA-256 checksums, DIAMOND version and command (from the align sidecar), full parameters, the effective scoring parameters, execution environment (Python/platform/git), and counts |
 | `<basename>.composition.tsv` | Sliding-window compositional anomaly scan (only with `--composition_scan`) |
 | `<basename>.region_taxonomy.tsv` | Per-region nucleotide classification (only with `alienist classify`) |
 | `<basename>.report.html` | Interactive report (only with `alienist report`) |

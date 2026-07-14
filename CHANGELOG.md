@@ -6,6 +6,48 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-07-14
+
+### Added
+- **Whole-contig foreign detection.** parse now computes the genome-level dominant
+  family (most assigned bp across all contigs) and flags any contig whose confidently
+  assigned dominant family differs from it as a foreign region (`foreign_contig`
+  evidence type). This surfaces a foreign plasmid, prophage or contaminant assembled as
+  its own contig, which the per-contig organism-conflict path and the composition scan
+  both miss (no intra-contig competitor, near-uniform composition). Low-confidence
+  (nearest-relative) contigs are not flagged.
+- **Forensic provenance.** `run_info.json` now records input SHA-256 checksums
+  (alignment / metadata / query), a UTC timestamp, the execution environment (Python,
+  platform, git commit), the actual execution mode (sequential / fork), the full
+  parameter set, and the effective scoring parameters (`STAT_PARAMS`) that decided every
+  call. `alienist align` writes a `<output>.align_info.json` sidecar (DIAMOND version,
+  full command, input checksums) which parse ingests, so the manifest reproduces the
+  alignment step. `alienist calibrate` stamps a `_provenance` block into
+  `_calibration.json` (and the shipped file documents its origin); `alienist download`
+  writes a per-file provenance sidecar (URL, UTC time, size, SHA-256). The HTML report
+  footer surfaces this provenance (inputs + checksums, DIAMOND version, environment).
+  New `alienist/provenance.py` module.
+
+### Fixed
+- **Insertion/deletion coordinate correctness.** Insertion query coordinates are now
+  derived from the query bases actually consumed rather than the alignment-column index,
+  so an upstream query gap within the same HSP no longer shifts the reported locus or
+  the GC/tetranucleotide extraction window. Deletion coordinates in `.calls.tsv` are
+  reported in reference amino-acid units instead of a mixed amino-acid/nucleotide scale,
+  and the insertion size (previously always ~1) now reflects the inserted span.
+- **Guarded DIAMOND parsing.** A malformed alignment file (a default 12-column
+  outfmt-6, a truncated final line, a stray header) now produces a clear "expected 15
+  tab-separated columns ... got N on line L" message and a non-zero exit instead of an
+  opaque traceback.
+- **`--taxdump` no longer fails closed.** A donor or host taxid absent from the taxdump
+  falls back to the positional family comparison rather than being labelled native, so
+  supplying a taxdump can no longer reduce sensitivity.
+- **Composition scan ignores assembly gaps.** N-rich windows (GC 0.0) are excluded from
+  the anomaly background and are never flagged (`reason=too_many_n`), removing spurious
+  "foreign" candidates over scaffold gaps.
+- `alienist align` reports a clear error when the `diamond` binary is missing instead of
+  raising a bare `FileNotFoundError`.
+
 ### Changed
 - The HTML report now makes the detection **hierarchy** explicit, so a "none" in one
   section no longer reads as a contradiction of another. The "Foreign regions" table is

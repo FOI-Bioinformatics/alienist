@@ -108,7 +108,9 @@ Per run, written to `<output>/<basename>.*`:
   and `resolved_rank`/`assignment_confidence` signalling reference-bias limits)
 - `.foreign_regions.tsv` - unified foreign-region caller (`alienist/regions.py`): fuses
   every signal (foreign/suspect insertions, non-host organism-conflict subranges,
-  anomalous composition windows, protein-free `unassigned` regions, mobility genes) into
+  anomalous composition windows, protein-free `unassigned` regions, mobility genes, and
+  whole-contig `foreign_contig` calls where a contig's dominant family differs from the
+  genome's) into
   one ranked list of regions with an `evidence_types`, `confidence`/`call`, top donor and
   `host_family`/`host_confidence`. Detects foreign DNA that does not interrupt a single
   gene (intergenic, multi-gene islands, prophage, contig-edge). The taxonomy signal is
@@ -125,7 +127,10 @@ Per run, written to `<output>/<basename>.*`:
 - `.calls.tsv` - INS/DEL calls (short/large) sorted by coordinate
 - `.calls_overview.tsv` - call counts
 - `.summary.txt` - human-readable run summary (dominant organisms, conflicts, ranked foreign insertions)
-- `.run_info.json` - provenance manifest (version, command, inputs, parameters, counts)
+- `.run_info.json` - provenance manifest: version, command, input SHA-256 checksums,
+  DIAMOND version/command (ingested from the align `.align_info.json` sidecar), full
+  parameters, the effective `STAT_PARAMS`, execution environment (Python/platform/git)
+  and mode (sequential/fork), and counts
 - `.ins_regions.tsv` - only with `--emit_ins_regions` (ROIs for the two-pass `screen`)
 - `.composition.tsv` - only with `--composition_scan` (sliding-window GC/tetranucleotide
   anomaly scan, independent of protein hits). Robust z (median/MAD, leave-one-out) per
