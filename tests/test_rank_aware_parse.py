@@ -67,6 +67,30 @@ def test_graded_foreign_cross_kingdom_and_suspect(tmp_path):
     assert sib['foreign_call'] == 'suspect'            # GC-deviant -> flagged for review
 
 
+# a donor whose taxid is ABSENT from the taxdump but whose family clearly differs
+UNKNOWN_DONOR = Organism('Escherichia coli', 8888888,
+                         ['Bacteria', 'Proteobacteria', 'Gammaproteobacteria',
+                          'Enterobacterales', 'Enterobacteriaceae', 'Escherichia'])
+
+
+def test_taxdump_fails_open_on_unknown_taxid(tmp_path):
+    # With a taxdump loaded, a donor taxid missing from it makes divergence_rank
+    # return None. The call must fall back to the positional family comparison
+    # (Enterobacteriaceae != Francisellaceae -> foreign) rather than failing closed
+    # to 'native', so adding a taxdump never reduces sensitivity.
+    taxdump = write_taxdump(str(tmp_path / 'taxdump'), TAXDUMP_NODES)
+    case = InsertionCase()
+    case.add_insertion('ctg_unk', 'HOST_FRA', HOST, 'ECO_DONOR', UNKNOWN_DONOR,
+                       host_gc=0.33, ins_gc=0.62)
+    out = case.run(str(tmp_path / 'run'),
+                   extra_args=['--taxdump', taxdump, '--foreign_rank_threshold', 'family'])
+    row = out.insertion('ECO_DONOR')
+    assert row is not None
+    assert row['divergence_rank'] == ''           # unknown taxid -> no rank
+    assert row['foreign_insertion'] == 'True'      # positional fallback still fires
+    assert row['foreign_call'] == 'foreign'
+
+
 def test_rank_aware_family_genus_from_taxdump(tmp_path):
     taxdump = write_taxdump(str(tmp_path / 'taxdump'), TAXDUMP_NODES)
     case = InsertionCase()

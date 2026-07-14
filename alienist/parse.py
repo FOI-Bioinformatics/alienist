@@ -1263,7 +1263,13 @@ def main(argv=None):
                     if taxonomy_db is not None:
                         div = taxonomy_db.divergence_rank(ins_taxid, target_taxid)
                         divergence_rank = div if div is not None else ''
-                        ins_and_target_different_family = taxonomy_module.rank_at_least_as_coarse(div, foreign_rank_threshold)
+                        if div is not None:
+                            ins_and_target_different_family = taxonomy_module.rank_at_least_as_coarse(div, foreign_rank_threshold)
+                        else:
+                            # taxid absent from the taxdump: fail OPEN to the positional
+                            # family comparison rather than silently calling it native,
+                            # so adding a taxdump never reduces sensitivity.
+                            ins_and_target_different_family = (ins_family != target_family)
                     else:
                         ins_and_target_different_family = (ins_family != target_family)
                     #
