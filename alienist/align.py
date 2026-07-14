@@ -3,6 +3,8 @@
 import argparse
 import os
 import sys
+import json
+import shutil
 import subprocess
 import logging
 import time
@@ -12,6 +14,11 @@ try:
     from alienist import global_functions
 except ImportError:
     import global_functions
+
+try:
+    from alienist import provenance as provenance_module
+except ImportError:
+    import provenance as provenance_module
 
 
 software_description = '''
@@ -83,6 +90,10 @@ def main(argv=None):
     if not os.path.exists(diamond_database_file_path):
         log.error(f'Could not locate Diamond database file at path: {diamond_database_file_path}')
         return 1
+    if shutil.which('diamond') is None:
+        log.error('DIAMOND not found on PATH. Install it (e.g. `mamba install -c bioconda diamond`) '
+                  'and ensure `diamond` is callable.')
+        return 1
 
     ## Tiling: rewrite the query into overlapping tiles so the per-query cap is per-region.
     tile_origin = None        # tile header -> {contig, offset}
@@ -142,7 +153,13 @@ def main(argv=None):
 
     log.info(f'Running diamond blastx (sensitivity={sensitivity_mode}, threads={threads_to_use})')
     time_start = time.time()
-    completed = subprocess.run(cmd_diamond_blastx)
+    try:
+        completed = subprocess.run(cmd_diamond_blastx)
+    except FileNotFoundError:
+        log.error('DIAMOND not found on PATH when launching the alignment.')
+        if tmp_tiles is not None:
+            os.unlink(tmp_tiles.name)
+        return 1
     elapsed = time.time() - time_start
     if completed.returncode != 0:
         log.error(f'diamond blastx failed (exit code {completed.returncode}). Attempted command: {cmd_diamond_blastx}')
@@ -176,6 +193,32 @@ def main(argv=None):
         log.error('Could not locate output alignment, it seems that diamond did not run successfully')
         log.error(f'Attempted command: {cmd_diamond_blastx}')
         return 1
+
+    ### Write a provenance sidecar so `alienist parse` can record how this alignment
+    ### was produced (DIAMOND version + command + input checksums).
+    align_info = {
+        'tool': 'alienist align',
+        'timestamp_utc': provenance_module.utc_timestamp(),
+        'environment': provenance_module.environment(),
+        'diamond_version': provenance_module.diamond_version(),
+        'command': cmd_diamond_blastx,
+        'query_fasta': provenance_module.file_provenance(query_file_path),
+        'diamond_database': provenance_module.file_provenance(diamond_database_file_path, checksum=False),
+        'alignment_output': provenance_module.file_provenance(alignment_output_path),
+        'parameters': {
+            'sensitivity': sensitivity_mode,
+            'evalue': evalue_threshold,
+            'max_target_seqs': max_target_seqs,
+            'threads': threads_to_use,
+            'tile': args.tile,
+            'tile_overlap': args.tile_overlap if args.tile else None,
+        },
+    }
+    try:
+        with open(alignment_output_path + '.align_info.json', 'w') as fo:
+            json.dump(align_info, fo, indent=2)
+    except OSError as exc:
+        log.warning(f'could not write alignment provenance sidecar: {exc}')
 
     return 0
 

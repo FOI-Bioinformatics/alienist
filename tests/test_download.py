@@ -132,3 +132,18 @@ def test_download_file_is_idempotent(tmp_path):
     dest.write_bytes(b'existing')
     assert dl._download_file('http://unused.invalid/x', str(dest)) == str(dest)
     assert dest.read_bytes() == b'existing'
+
+
+def test_download_writes_provenance_sidecar(server, tmp_path, monkeypatch):
+    import hashlib
+    import json
+    monkeypatch.setattr(dl, '_external_downloader_cmd', lambda url, part: None)
+    dest = str(tmp_path / 'data.bin')
+    dl._download_file(server, dest)
+    sidecar = dest + '.provenance.json'
+    assert os.path.exists(sidecar)
+    info = json.loads(open(sidecar).read())
+    assert info['url'] == server
+    assert info['timestamp_utc'].endswith('Z')
+    assert info['size_bytes'] == len(PAYLOAD)
+    assert info['sha256'] == hashlib.sha256(PAYLOAD).hexdigest()

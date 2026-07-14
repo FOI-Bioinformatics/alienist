@@ -87,6 +87,20 @@ def test_D1_reverse_strand_insertion(tmp_path):
     assert row is not None and row['foreign_insertion'] == 'True', 'reverse-strand insert not detected'
 
 
+def test_D1b_reverse_strand_insertion_gc_extracted_at_correct_locus(tmp_path):
+    # A minus-strand donor insertion with a distinctly GC-rich insert. The insert
+    # region GC must be recovered from the drift-free content coordinates (the query
+    # FASTA locus), so gc_deviation is clearly positive -- a wrong window would read
+    # the host background and give ~0.
+    case = InsertionCase()
+    case.add_insertion('ctg', 'HOSTR_FRA', FRA, 'REV_ECO', ECO,
+                       strand='-', host_gc=0.30, ins_gc=0.62)
+    out = case.run(str(tmp_path))
+    row = out.insertion('REV_ECO')
+    assert row is not None and row['foreign_insertion'] == 'True'
+    assert float(row['gc_deviation']) > 0.15, f'gc_deviation not recovered: {row["gc_deviation"]}'
+
+
 def test_D2_multiple_insertions_one_contig(tmp_path):
     case = InsertionCase()
     case.add_insertion('ctg', 'H1_FRA', FRA, 'F1_ECO', ECO, q0=1, ins_gc=0.55)

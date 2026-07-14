@@ -8,6 +8,7 @@ organism-selection logic against hand-built module state.
 No DIAMOND, no network; fully deterministic.
 """
 
+import pytest
 import alienist.parse as parse
 from alienist import global_functions as gf
 
@@ -163,3 +164,69 @@ def test_get_winner_returns_false_when_all_below_threshold(monkeypatch):
                         {1: {'organism_classification': ['Bacteria']}}, raising=False)
     monkeypatch.setattr(parse, 'taxids_numBP_mapped_tot', {1: 100}, raising=False)
     assert parse.get_winner(set(entries), expected_ident=90) is False
+
+
+# ---- guarded DIAMOND parsing (malformed input) -----------------------------
+
+def test_split_diamond_line_accepts_15_columns():
+    row = _row(['ctg1', 'HOSTP', 70.0, 120, 0, 1, 1, 360, 1, 80,
+                1e-50, 200.0, '+', 'MMMM', 'MMMM'])
+    fields = parse.split_diamond_line(row, line_number=1)
+    assert len(fields) == parse.DIAMOND_NUM_COLUMNS
+    assert fields[1] == 'HOSTP'
+
+
+def test_split_diamond_line_rejects_default_outfmt6():
+    # a default `--outfmt 6` line has 12 columns (no strand/qseq/sseq)
+    row = _row(['ctg1', 'HOSTP', 70.0, 120, 0, 1, 1, 360, 1, 80, 1e-50, 200.0])
+    with pytest.raises(parse.DiamondFormatError) as exc:
+        parse.split_diamond_line(row, line_number=7)
+    msg = str(exc.value)
+    assert 'expected 15' in msg and 'got 12' in msg and 'line 7' in msg
+
+
+def test_main_reports_clean_error_on_malformed_alignment(tmp_path):
+    blast = tmp_path / 'aln.blast'
+    # 12-column default outfmt-6 (missing qstrand/qseq_gapped/sseq_gapped)
+    blast.write_text('ctg1\tHOSTP\t70.0\t120\t0\t1\t1\t360\t1\t80\t1e-50\t200.0\n')
+    meta = tmp_path / 'metadata.tsv'
+    meta.write_text('id\ttaxonomy_id\torganism\torganism_classification\tsequence_length\n'
+                    f'HOSTP\t100\tHost\t{ECO}\t80\n')
+    out = tmp_path / 'out'
+    rc = parse.main(['-i', str(blast), '-s', str(meta), '-o', str(out), '-b', 'x',
+                     '--metadata_format', 'tsv'])
+    assert rc == 1
+
+
+# ---- provenance manifest (run_info.json) -----------------------------------
+
+def test_run_info_records_provenance(tmp_path):
+    import json
+    blast, meta = _write_fixture(tmp_path)
+    out = tmp_path / 'out'
+    rc = parse.main(['-i', blast, '-s', meta, '-o', str(out), '-b', 'x',
+                     '--metadata_format', 'tsv'])
+    assert rc == 0
+    ri = json.loads((out / 'x.run_info.json').read_text())
+    # input checksum present and stable
+    assert ri['input_alignment']['sha256'] and len(ri['input_alignment']['sha256']) == 64
+    assert ri['metadata_database']['sha256']
+    # environment + timestamp + execution mode
+    assert ri['timestamp_utc'].endswith('Z')
+    assert set(ri['environment']) >= {'python', 'platform', 'git_commit'}
+    assert ri['execution_mode'] in ('sequential',) or ri['execution_mode'].startswith('fork')
+    # the effective scoring parameters that decided every call
+    assert 'region_high' in ri['stat_params'] and 'composition_fdr' in ri['stat_params']
+    assert ri['parameters']['min_donor_identity'] is not None
+
+
+def test_run_info_input_checksum_is_deterministic(tmp_path):
+    import json
+    blast, meta = _write_fixture(tmp_path)
+    hashes = []
+    for i in range(2):
+        out = tmp_path / f'out{i}'
+        parse.main(['-i', blast, '-s', meta, '-o', str(out), '-b', 'x',
+                    '--metadata_format', 'tsv'])
+        hashes.append(json.loads((out / 'x.run_info.json').read_text())['input_alignment']['sha256'])
+    assert hashes[0] == hashes[1]

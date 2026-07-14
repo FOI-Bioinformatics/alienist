@@ -148,6 +148,7 @@ _STAT_DEFAULTS = {
     'composition_fdr': 0.05,                 # Benjamini-Hochberg q-value cutoff
     'composition_zthreshold': 2.5,           # optional secondary |z| gate (heuristic)
     'composition_local_span': 50000,         # +/- flank (bp) for background='local' (SigHunt-style)
+    'composition_max_n': 0.5,                # windows with > this N-fraction are excluded (assembly gaps)
     # minimum insert length (bp) below which tetranucleotide signals are too noisy
     'tetra_min_length': 1000,
     # unified foreign-region caller (regions.py): the primary blend renormalises
@@ -169,17 +170,24 @@ _STAT_DEFAULTS = {
 
 def _load_calibration():
     """Overlay calibrated values from alienist/_calibration.json onto the defaults.
-    Missing file or bad keys fall back silently to the documented defaults."""
+    A missing file falls back silently to the documented defaults; a present-but-corrupt
+    file warns (rather than silently using defaults), since it would otherwise mask a
+    calibration the operator expected to be in effect. The non-numeric `_provenance`
+    block is ignored when overlaying."""
     values = dict(_STAT_DEFAULTS)
     path = _os.path.join(_os.path.dirname(__file__), '_calibration.json')
+    if not _os.path.exists(path):
+        return values
     try:
         with open(path) as fh:
             loaded = _json.load(fh)
         for key, val in loaded.items():
             if key in values and isinstance(val, (int, float)):
                 values[key] = val
-    except (OSError, ValueError):
-        pass
+    except (OSError, ValueError) as exc:
+        import sys as _sys
+        print(f'[WARNING] could not read calibration {path} ({exc}); using default '
+              f'scoring parameters', file=_sys.stderr)
     return values
 
 
@@ -296,11 +304,17 @@ def gc_content(sequence):
     return round(gc / total, 4)
 
 ### Call insertions/deletions from a gapped pairwise alignment
-def get_seq2_content_ranges_in_seq1_gaps(seq1,seq2,msa_base_coord=0,seq1_base_coord=0,seq2_base_coord=0):
+def get_seq2_content_ranges_in_seq1_gaps(seq1,seq2,msa_base_coord=0,seq1_base_coord=0,seq2_base_coord=0,seq2_step=3):
     """Report ranges where gaps exist in seq1 and sequence exists in seq2.
     Call insertions into reference (seq1) of query (seq2).
     Call deletions by swapping: input query as seq1 and reference as seq2.
     Returns coordinates as (1) MSA-positions, (2) seq1/seq2 coordinates adjusted to base_coord.
+
+    Each range's dict also carries drift-free content coordinates of the seq2 content in
+    seq2's OWN frame: content_start/content_end (1-based inclusive). These are derived from
+    the number of seq2 units actually consumed (not the MSA column index), so an upstream
+    gap in seq2 does not shift them, and they are scaled by seq2_step (3 for a nucleotide
+    query, 1 for an amino-acid reference) with seq2_base_coord as the 1-based HSP start.
     Pure function (no external state) so it can be unit-tested in isolation."""
     seq2_gap_content_ranges = []
     seq1_realpos = 0
@@ -319,6 +333,12 @@ def get_seq2_content_ranges_in_seq1_gaps(seq1,seq2,msa_base_coord=0,seq1_base_co
                                                       'seq2_start':seq2_realpos,'seq2_end':seq2_realpos}, pos])
     seq2_gap_content_ranges_coord_adjusted = []
     for rangee in seq2_gap_content_ranges:
+        # drift-free content coordinates in seq2's own frame, computed from the number of
+        # seq2 units consumed (realpos, tracked at x3) rather than the MSA column index.
+        units_first = rangee[1]['seq2_start'] // 3
+        units_last = rangee[1]['seq2_end'] // 3
+        rangee[1]['content_start'] = seq2_base_coord + (units_first - 1) * seq2_step
+        rangee[1]['content_end'] = seq2_base_coord + units_last * seq2_step - 1
         rangee_adjusted = [rangee[0]+msa_base_coord, rangee[1], rangee[-1]+msa_base_coord+2]
         if seq1_base_coord:
             rangee_adjusted[1]['seq1_start'] = rangee[1]['seq1_start']+seq1_base_coord
@@ -616,7 +636,7 @@ def _dias_score(z):
 
 def composition_anomalies(sequence, window=None, step=None, min_windows=None,
                           background='contig', local_span=None, informative=False,
-                          score='robust_z'):
+                          score='robust_z', max_n=None):
     """Compute compositional statistics for the sliding windows of a single contig.
 
     Independent of any protein alignment: slides a window along the contig and
@@ -689,16 +709,35 @@ def composition_anomalies(sequence, window=None, step=None, min_windows=None,
             rows.append({'start': s + 1, 'end': s + window,
                          'gc': gc_content(seq[s:s + window]), 'tetra_dev': tetra})
 
-    gc_z = _robust_z([r['gc'] for r in rows])
-    tetra_z = _robust_z([r['tetra_dev'] for r in rows])
-    for r, gz, tz in zip(rows, gc_z, tetra_z):
+    # N-rich (assembly-gap) windows have gc=0.0 and a meaningless tetranucleotide
+    # profile; left in they both self-flag as spurious anomalies and distort the
+    # median/MAD background for every other window. Exclude them from the background
+    # estimate and never flag them.
+    max_n = STAT_PARAMS['composition_max_n'] if max_n is None else max_n
+    for i, s in enumerate(starts):
+        win = seq[s:s + window]
+        rows[i]['n_frac'] = round(win.count('N') / window, 4)
+    testable = [i for i, r in enumerate(rows) if r['n_frac'] <= max_n]
+    gc_z_sub = _robust_z([rows[i]['gc'] for i in testable])
+    tetra_z_sub = _robust_z([rows[i]['tetra_dev'] for i in testable])
+    gc_z = {i: z for i, z in zip(testable, gc_z_sub)}
+    tetra_z = {i: z for i, z in zip(testable, tetra_z_sub)}
+    for i, r in enumerate(rows):
+        if i not in gc_z:
+            # too many Ns to estimate composition -> not anomalous, not part of background
+            r['gc_z'] = 0.0
+            r['tetra_z'] = 0.0
+            r['score'] = 0.0
+            r['p_value'] = 1.0
+            r['reason'] = 'too_many_n'
+            continue
+        gz, tz = gc_z[i], tetra_z[i]
         r['gc_z'] = round(gz, 3)
         r['tetra_z'] = round(tz, 3)
         if score == 'dias':
             # accumulative score; p-value from the equivalent z (score/3 * max|z| band)
             sc = max(abs(_dias_score(gz)), abs(_dias_score(tz)))
             r['score'] = round(float(sc), 3)
-            eff_z = max(abs(gz), abs(tz))
             r['p_value'] = min(1.0, 2.0 * min(_two_sided_p(gz), _two_sided_p(tz))) if sc else 1.0
         else:
             r['score'] = round(max(abs(gz), abs(tz)), 3)

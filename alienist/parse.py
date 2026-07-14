@@ -32,6 +32,11 @@ except ImportError:
     import regions as regions_module
 
 try:
+    from alienist import provenance as provenance_module
+except ImportError:
+    import provenance as provenance_module
+
+try:
     from alienist import __version__ as ALIENIST_VERSION
 except ImportError:
     ALIENIST_VERSION = 'unknown'
@@ -46,6 +51,33 @@ qseqid sseqid pident length mismatch gapopen qstart qend sstart send evalue bits
 # Example DIAMOND command:
 diamond blastx --db ../DIAMOND_DB/uniprot_sprot.dmnd --query GCF_016604535.1_wInsert.fasta --max-target-seqs 999999999 --outfmt 6 qseqid sseqid pident length mismatch gapopen qstart qend sstart send evalue bitscore qstrand qseq_gapped sseq_gapped  --out GCF_016604535.1_wInsert.diamond.out
 """
+
+# The 15 tab-separated columns Alienist requires from DIAMOND (the outfmt-6 spec above).
+DIAMOND_COLUMNS = ('qseqid', 'sseqid', 'pident', 'length', 'mismatch', 'gapopen',
+                   'qstart', 'qend', 'sstart', 'send', 'evalue', 'bitscore',
+                   'qstrand', 'qseq_gapped', 'sseq_gapped')
+DIAMOND_NUM_COLUMNS = len(DIAMOND_COLUMNS)
+
+
+class DiamondFormatError(ValueError):
+    """Raised when a DIAMOND output line does not match the required column format."""
+
+
+def split_diamond_line(raw_line, line_number=None):
+    """Split one DIAMOND outfmt-6 line into its 15 fields, or raise a clear error.
+
+    Guards against the common mistakes (a default outfmt-6 file with 12 columns, a
+    header line, a truncated/blank line) with a message that names the expected format
+    rather than a bare ValueError/IndexError from tuple unpacking downstream."""
+    fields = raw_line.rstrip('\n').split('\t')
+    if len(fields) != DIAMOND_NUM_COLUMNS:
+        where = f' on line {line_number}' if line_number is not None else ''
+        raise DiamondFormatError(
+            f'expected {DIAMOND_NUM_COLUMNS} tab-separated columns from '
+            f'`--outfmt 6 {" ".join(DIAMOND_COLUMNS)}`, got {len(fields)}{where}. '
+            f'Re-run `alienist align` (or DIAMOND) with that exact --outfmt 6 field list; '
+            f'a default outfmt-6 file (12 columns, no qseq_gapped/sseq_gapped) will not work.')
+    return fields
 
 
 software_description = '''
@@ -486,11 +518,18 @@ def main(argv=None):
     print('Reading DIAMOND output (pass 1: collecting subject IDs)...',flush=True)
     swissprot_ids_to_import = set()
     fo = global_functions.open_maybe_gzip(diamond_file_path)
-    for line in fo:
-        rname = line.strip('\n').split('\t')[1]
-        sID = rname if do_not_split_id else rname.split('|')[-1]
-        swissprot_ids_to_import.add(sID)
-    fo.close()
+    try:
+        for ln, line in enumerate(fo):
+            if not line.strip():
+                continue
+            rname = split_diamond_line(line, line_number=ln + 1)[1]
+            sID = rname if do_not_split_id else rname.split('|')[-1]
+            swissprot_ids_to_import.add(sID)
+    except DiamondFormatError as exc:
+        print(f'ERROR: malformed DIAMOND alignment file {diamond_file_path}: {exc}')
+        return 1
+    finally:
+        fo.close()
 
     print('Number of swissprot IDs to import determined at '+str(len(swissprot_ids_to_import)))
 
@@ -649,7 +688,14 @@ def main(argv=None):
     return_counts = {}
     diamond_fo = global_functions.open_maybe_gzip(diamond_file_path)
     for ln,raw_line in enumerate(diamond_fo):
-        qname,rname,perc_ident,alen,num_MM,num_GO,qstart,qend,rstart,rend,evalue,bitscore,reported_strand,qseq,rseq = raw_line.strip('\n').split('\t')
+        if not raw_line.strip():
+            continue
+        try:
+            qname,rname,perc_ident,alen,num_MM,num_GO,qstart,qend,rstart,rend,evalue,bitscore,reported_strand,qseq,rseq = split_diamond_line(raw_line, line_number=ln + 1)
+        except DiamondFormatError as exc:
+            print(f'ERROR: malformed DIAMOND alignment file {diamond_file_path}: {exc}')
+            diamond_fo.close()
+            return 1
 
         perc_ident = float(perc_ident)
         alen,num_MM,num_GO = map(int,[alen,num_MM,num_GO])
@@ -803,12 +849,14 @@ def main(argv=None):
             mp_context = None
 
     if mp_context is not None:
+        execution_mode = f'fork x{num_threads}'
         with mp_context.Pool(processes=num_threads) as pool:
             results = pool.imap_unordered(_assign_winners_for_contig, ctg_diamond_idxs.items(), chunksize=1)
             for ctg, data in results:
                 ctgs_organisms_assignments_data[ctg] = data
     else:
         # Sequential (default, no overhead)
+        execution_mode = 'sequential'
         for ctg,diamond_idxs in ctg_diamond_idxs.items():
             _, data = _assign_winners_for_contig((ctg, diamond_idxs))
             ctgs_organisms_assignments_data[ctg] = data
@@ -858,9 +906,12 @@ def main(argv=None):
                 rseq = diamond_entry['rseq']
                 qseq = diamond_entry['qseq']
                 # get insertions in this alignment
-                ins_ranges = get_seq2_content_ranges_in_seq1_gaps(rseq,qseq,msa_base_coord=diamond_entry['qcoords'][0],seq1_base_coord=diamond_entry['qcoords'][0],seq2_base_coord=diamond_entry['rcoords'][0])
-                # get deletions in this alignment
-                del_ranges = get_seq2_content_ranges_in_seq1_gaps(qseq,rseq,msa_base_coord=diamond_entry['rcoords'][0],seq1_base_coord=diamond_entry['rcoords'][0],seq2_base_coord=diamond_entry['qcoords'][0])
+                # insertions: seq2 is the query -> content coords in query nt (step 3),
+                # based at the query HSP start.
+                ins_ranges = get_seq2_content_ranges_in_seq1_gaps(rseq,qseq,msa_base_coord=diamond_entry['qcoords'][0],seq1_base_coord=diamond_entry['qcoords'][0],seq2_base_coord=diamond_entry['qcoords'][0],seq2_step=3)
+                # deletions: seq2 is the reference -> content coords in reference AA (step 1),
+                # based at the reference HSP start.
+                del_ranges = get_seq2_content_ranges_in_seq1_gaps(qseq,rseq,msa_base_coord=diamond_entry['rcoords'][0],seq1_base_coord=diamond_entry['rcoords'][0],seq2_base_coord=diamond_entry['rcoords'][0],seq2_step=1)
                 ## Group deletions as "small" or "large"
                 large_dels = []
                 short_dels = []
@@ -942,28 +993,31 @@ def main(argv=None):
                     if best_insertion_candidate:
                         ins_ranges_insertions[ins_range_enum] = {'winner':best_insertion_candidate,'ident':best_insertion_candidate_ident}
                 ## Save to outer
-                # save short deletions
+                # save short deletions ('len' is the deleted reference span in amino acids)
                 for del_range  in short_dels:
-                    tmp_save = {'rcoords':del_range,'len':del_range[1]['seq2_end']-del_range[1]['seq2_start']+1,'called_within':diamond_idx}
+                    tmp_save = {'rcoords':del_range,'len':del_range[1]['content_end']-del_range[1]['content_start']+1,'called_within':diamond_idx}
                     DEL_short.append(tmp_save)
                 # save large deletions
                 for del_range  in large_dels:
-                    tmp_save = {'rcoords':del_range,'len':del_range[1]['seq2_end']-del_range[1]['seq2_start']+1,'called_within':diamond_idx}
+                    tmp_save = {'rcoords':del_range,'len':del_range[1]['content_end']-del_range[1]['content_start']+1,'called_within':diamond_idx}
                     DEL_large.append(tmp_save)
-                # save short insertions
+                # save short insertions ('len' is the inserted query span in nt, not the
+                # reference-side collapse which is always ~1)
                 for short_ins in short_inses:
-                    tmp_save = {'qcoords':short_ins,'len':short_ins[1]['seq1_end']-short_ins[1]['seq1_start']+1,'called_within':diamond_idx}
+                    tmp_save = {'qcoords':short_ins,'len':short_ins[1]['content_end']-short_ins[1]['content_start']+1,'called_within':diamond_idx}
                     INS_short.append(tmp_save)
                 # save large insertions
                 for ins_range_enum,ins_range in enumerate(large_inses):
-                    tmp_save = {'qcoords':ins_range,'len':ins_range[1]['seq1_end']-ins_range[1]['seq1_start']+1,'called_within':diamond_idx}
+                    tmp_save = {'qcoords':ins_range,'len':ins_range[1]['content_end']-ins_range[1]['content_start']+1,'called_within':diamond_idx}
                     # compute compositional signals (GC + tetranucleotide deviation) if query FASTA available.
                     # The insertion's query span is ins_range[0]..ins_range[-1] (MSA-derived); the reference-side
                     # seq1_start/seq1_end collapse to a point for an insertion, so they cannot be used here.
                     if query_sequences:
                         qname = diamond_entry['qname']
-                        ins_qstart = ins_range[0]
-                        ins_qend = ins_range[-1]
+                        # drift-free query span of the insert (not the MSA-column frame,
+                        # which shifts by 3 nt per upstream query gap in this HSP)
+                        ins_qstart = ins_range[1]['content_start']
+                        ins_qend = ins_range[1]['content_end']
                         if qname in query_sequences and 0 < ins_qstart <= ins_qend <= len(query_sequences[qname]):
                             host_seq = query_sequences[qname]
                             ins_seq = host_seq[ins_qstart-1:ins_qend]
@@ -1067,6 +1121,12 @@ def main(argv=None):
     # stretches), plus per-contig host info used to damp the taxonomy signal.
     region_features = []          # list of feature dicts (see regions.merge_feature_regions)
     ctg_host_info = {}            # contig -> {'family','genus','confidence','lineage','numBP'}
+    # genome-level roll-up, for detecting a whole contig that belongs to a different
+    # family than the rest of the assembly (a foreign contig -- plasmid / prophage /
+    # contaminant -- which has no intra-contig competitor to flag it as a conflict).
+    genome_family_numBP = defaultdict(int)   # family -> total assigned bp across all contigs
+    genome_family_lineage = {}               # family -> representative root->leaf lineage
+    ctg_extent = {}                          # contig -> (min_start, max_end) of assigned ranges
 
     ## Write something like.... Write output per contig per row:    winner organism, winner family, genus, lineage, number of uniqRanges, number of basepairs in uniq numBP, number of basepairs under swissprot hits (diamond idxs), number of swissprots hit (diamond idxs)
     with (open(output_path+'/'+output_basename+'.query.tsv','w') as nf_ctg,
@@ -1133,6 +1193,9 @@ def main(argv=None):
                 # track the dominant winner (host) and a representative lineage per family
                 winner_lineage = taxids_sID_entry[taxid]['organism_classification'] if taxid in taxids_sID_entry else []
                 ctg_family_lineage.setdefault(family, winner_lineage)
+                # genome-level roll-up (across all contigs)
+                genome_family_numBP[family] += numBP_uniqRanges
+                genome_family_lineage.setdefault(family, winner_lineage)
                 if numBP_uniqRanges > ctg_host['numBP']:
                     ctg_host = {'numBP': numBP_uniqRanges, 'family': family, 'genus': genus,
                                 'confidence': assign_conf, 'lineage': winner_lineage, 'taxid': taxid}
@@ -1157,6 +1220,11 @@ def main(argv=None):
             # remember the host (dominant winner) for the foreign-region caller
             if ctg_host['numBP'] >= 0:
                 ctg_host_info[ctg] = ctg_host
+            # remember the contig's assigned extent (min..max over every family's ranges),
+            # used as the span of a whole-contig foreign feature
+            all_ranges = [r for franges in families_numBPs_uniqRanges.values() for r in franges]
+            if all_ranges:
+                ctg_extent[ctg] = (min(r[0] for r in all_ranges), max(r[-1] for r in all_ranges))
             # a family other than the host on this contig is foreign relative to it:
             # emit each of its winner ranges as a conflict feature (host lineage vs donor)
             host_family = ctg_host.get('family')
@@ -1222,7 +1290,13 @@ def main(argv=None):
                     if taxonomy_db is not None:
                         div = taxonomy_db.divergence_rank(ins_taxid, target_taxid)
                         divergence_rank = div if div is not None else ''
-                        ins_and_target_different_family = taxonomy_module.rank_at_least_as_coarse(div, foreign_rank_threshold)
+                        if div is not None:
+                            ins_and_target_different_family = taxonomy_module.rank_at_least_as_coarse(div, foreign_rank_threshold)
+                        else:
+                            # taxid absent from the taxdump: fail OPEN to the positional
+                            # family comparison rather than silently calling it native,
+                            # so adding a taxdump never reduces sensitivity.
+                            ins_and_target_different_family = (ins_family != target_family)
                     else:
                         ins_and_target_different_family = (ins_family != target_family)
                     #
@@ -1379,6 +1453,30 @@ def main(argv=None):
     ## subranges, compositional anomalies, mobility genes) into one ranked list of foreign
     ## regions, so foreign DNA that does not interrupt a single gene (intergenic inserts,
     ## multi-gene islands, prophage, contig-edge elements) is detected and scored too.
+    ## Whole-contig foreign detection: a contig whose confidently-assigned dominant
+    ## family differs from the genome's dominant family is foreign relative to the rest
+    ## of the assembly (a plasmid / prophage / contaminant assembled as its own contig
+    ## has no intra-contig competitor and near-uniform composition, so nothing else
+    ## flags it). Emit the whole contig as a foreign feature, scored by taxonomy.
+    if genome_family_numBP:
+        genome_family = max(genome_family_numBP, key=lambda f: genome_family_numBP[f])
+        genome_lineage = genome_family_lineage.get(genome_family) or []
+        for ctg, host in ctg_host_info.items():
+            host_family = host.get('family')
+            if not host_family or host_family == genome_family:
+                continue
+            # only trust a confident assignment (a nearest-relative guess is unreliable)
+            if (host.get('confidence') or '').lower() == 'low':
+                continue
+            donor_lineage = host.get('lineage') or []
+            tax_dist = (global_functions.taxonomic_distance(genome_lineage, donor_lineage)
+                        if genome_lineage and donor_lineage else None)
+            start, end = ctg_extent.get(ctg, (1, host.get('numBP') or 1))
+            region_features.append({'contig': ctg, 'start': start, 'end': end,
+                                    'etype': 'foreign_contig', 'tax_distance': tax_dist,
+                                    'donor_org': host_family, 'donor_family': host_family,
+                                    'host_family': genome_family})
+
     summary_foreign_regions = []
     if emit_foreign_regions:
         merged_regions = regions_module.merge_feature_regions(region_features, gap=region_merge_gap)
@@ -1394,6 +1492,11 @@ def main(argv=None):
                 host = ctg_host_info.get(reg['contig'], {})
                 host_family = host.get('family','')
                 host_conf = host.get('confidence','')
+                # a whole-contig foreign feature carries the genome-level host family
+                # (the contig's own dominant family is the foreign donor here)
+                fc_feat = next((f for f in feats if f.get('etype') == 'foreign_contig'), None)
+                if fc_feat:
+                    host_family = fc_feat.get('host_family', host_family)
                 # aggregate the evidence across the merged features
                 tax_feats = [f for f in feats if f.get('tax_distance') is not None]
                 donor_feat = max(tax_feats, key=lambda f: f['tax_distance']) if tax_feats else None
@@ -1431,20 +1534,21 @@ def main(argv=None):
         # write data
         for ctg,assignment_data in ctgs_organisms_assignments_data.items():
             rows = []
-            # insertions are reported in query (contig) coordinates
+            # insertions are reported in query (contig) nucleotide coordinates (drift-free
+            # content span, not the MSA-column frame)
             for call_type in ('INS_short','INS_large'):
                 for call in assignment_data.get(call_type,[]):
-                    qcoords = call['qcoords']
+                    feat = call['qcoords'][1]
+                    start, end = feat['content_start'], feat['content_end']
                     within = diamond_idx_hits[call['called_within']]['sID']
-                    length = qcoords[-1]-qcoords[0]
-                    rows.append((qcoords[0], [ctg,call_type,'query',qcoords[0],qcoords[-1],length,within]))
-            # deletions are reported in reference (protein) coordinates
+                    rows.append((start, [ctg,call_type,'query',start,end,end-start+1,within]))
+            # deletions are reported in reference (protein) amino-acid coordinates
             for call_type in ('DEL_short','DEL_large'):
                 for call in assignment_data.get(call_type,[]):
-                    rcoords = call['rcoords']
+                    feat = call['rcoords'][1]
+                    start, end = feat['content_start'], feat['content_end']
                     within = diamond_idx_hits[call['called_within']]['sID']
-                    length = rcoords[-1]-rcoords[0]
-                    rows.append((rcoords[0], [ctg,call_type,'reference',rcoords[0],rcoords[-1],length,within]))
+                    rows.append((start, [ctg,call_type,'reference',start,end,end-start+1,within]))
             # sort by start coordinate and write
             for _,row in sorted(rows,key=lambda x: x[0]):
                 nf.write('\t'.join(map(str,row))+'\n')
@@ -1495,28 +1599,53 @@ def main(argv=None):
 
     ## Write a provenance manifest
     with open(output_path+'/'+output_basename+'.run_info.json','w') as nf:
-        def _file_info(path):
-            if path and os.path.exists(path):
-                return {'path': path, 'size_bytes': os.path.getsize(path)}
-            return {'path': path, 'size_bytes': None}
+        # ingest the alignment's provenance sidecar (written by `alienist align`) if it
+        # sits next to the alignment file, so the manifest reproduces the DIAMOND step
+        align_info = None
+        if diamond_file_path:
+            _sidecar = os.path.splitext(diamond_file_path)[0] + '.align_info.json'
+            for _cand in (diamond_file_path + '.align_info.json', _sidecar):
+                if os.path.exists(_cand):
+                    try:
+                        with open(_cand) as _fo:
+                            align_info = json.load(_fo)
+                        break
+                    except (OSError, ValueError):
+                        pass
         run_info = {
             'tool': 'alienist parse',
             'alienist_version': ALIENIST_VERSION,
-            'timestamp': datetime.datetime.now().isoformat(timespec='seconds'),
+            'timestamp_utc': provenance_module.utc_timestamp(),
+            'environment': provenance_module.environment(),
             'command': ['parse'] + sys.argv[1:],
-            'input_alignment': _file_info(diamond_file_path),
-            'metadata_database': _file_info(swissprot_db_file),
-            'query_fasta': _file_info(fasta_query_file),
+            'input_alignment': provenance_module.file_provenance(diamond_file_path),
+            'metadata_database': provenance_module.file_provenance(swissprot_db_file),
+            'query_fasta': provenance_module.file_provenance(fasta_query_file),
+            'alignment_provenance': align_info,
             'output_basename': output_basename,
+            'execution_mode': execution_mode,
             'parameters': {
                 'metadata_format': database_format,
                 'identity_key': identity_key_to_use,
                 'expected_ident': expected_ident,
+                'min_donor_identity': min_donor_ident,
                 'lca_margin': lca_margin,
                 'min_ins_del_size': min_ins_del_size,
                 'do_not_split_id': do_not_split_id,
                 'threads': num_threads,
+                'taxdump': taxdump_dir,
+                'foreign_rank_threshold': foreign_rank_threshold,
+                'emit_foreign_regions': emit_foreign_regions,
+                'region_merge_gap': region_merge_gap,
+                'composition_scan': composition_scan,
+                'composition_window': composition_window,
+                'composition_step': composition_step,
+                'composition_fdr': composition_fdr,
+                'emit_ins_regions': emit_ins_regions,
             },
+            # the exact scoring thresholds/weights that decided every call (defaults
+            # overlaid by _calibration.json), so a call can be re-derived years later
+            'stat_params': dict(global_functions.STAT_PARAMS),
             'counts': {
                 'contigs': num_contigs,
                 'short_insertions': len(INFO_small_ins_called),

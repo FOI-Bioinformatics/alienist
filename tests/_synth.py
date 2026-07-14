@@ -201,6 +201,7 @@ class ParsedOutputs:
         self.conflicts = _read_tsv(os.path.join(outdir, basename + '.query_conflicts.tsv'))
         self.calls = _read_tsv(os.path.join(outdir, basename + '.calls.tsv'))
         self.composition = _read_tsv(os.path.join(outdir, basename + '.composition.tsv'))
+        self.foreign_regions = _read_tsv(os.path.join(outdir, basename + '.foreign_regions.tsv'))
         sp = os.path.join(outdir, basename + '.summary.txt')
         self.summary = open(sp).read() if os.path.exists(sp) else ''
 
@@ -255,6 +256,17 @@ class InsertionCase:
         self._regions = {}              # contig -> list of (start, end, gc) for FASTA
         self._contig_gc = {}            # contig -> background gc
         self.truth = {'foreign': [], 'non_foreign': []}
+
+    def add_host_contig(self, contig, host_id, host_org, q0=1, host_gc=0.40):
+        """A contig cleanly assigned to one organism (no insertion, no conflict).
+        Used to build a whole foreign contig: give it a different family than the
+        genome's dominant one."""
+        qseq = 'M' * 120
+        self._rows.append(blast_row([contig, host_id, 99.0, 120, 0, 0, q0, q0 + 359,
+                                     1, 120, 1e-50, 200.0, '+', qseq, qseq]))
+        self._proteins[host_id] = (120, host_org)
+        self._regions.setdefault(contig, []).append((q0, q0 + 359, host_gc))
+        self._contig_gc[contig] = host_gc
 
     def add_insertion(self, contig, host_id, host_org, donor_id, donor_org,
                       q0=1, host_gc=0.40, ins_gc=0.40, strand='+', expect_foreign=True):

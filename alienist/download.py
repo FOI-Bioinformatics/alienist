@@ -26,6 +26,7 @@ module docstring.
 """
 
 import argparse
+import json
 import logging
 import os
 import shutil
@@ -34,6 +35,11 @@ import sys
 import tarfile
 import time
 import urllib.request
+
+try:
+    from alienist import provenance as provenance_module
+except ImportError:
+    import provenance as provenance_module
 
 log = logging.getLogger('alienist.download')
 
@@ -196,7 +202,35 @@ def _download_file(url, dest, force=False):
         _urllib_download(url, part)
     os.replace(part, dest)
     log.info(f'saved {dest} ({_human(os.path.getsize(dest))})')
+    _write_download_provenance(url, dest)
     return dest
+
+
+# hashing a multi-GB database is a full extra read; skip it above this size and
+# record size-only (the operator can hash on demand)
+_MAX_CHECKSUM_BYTES = 5 * 1024 ** 3
+
+
+def _write_download_provenance(url, dest):
+    """Write <dest>.provenance.json recording the source URL, UTC fetch time, size and
+    (for reasonably sized files) SHA-256, so a fetched database's identity is on record.
+    Best-effort: a failure here never fails the download."""
+    try:
+        size = os.path.getsize(dest)
+        checksum = provenance_module.sha256_file(dest) if size <= _MAX_CHECKSUM_BYTES else None
+        info = {
+            'tool': 'alienist download',
+            'url': url,
+            'timestamp_utc': provenance_module.utc_timestamp(),
+            'size_bytes': size,
+            'sha256': checksum,
+            'sha256_skipped_reason': None if checksum is not None else 'file exceeds checksum size limit',
+            'note': 'DIAMOND / sourmash versions are not pinned; record them separately if needed.',
+        }
+        with open(dest + '.provenance.json', 'w') as fo:
+            json.dump(info, fo, indent=2)
+    except OSError as exc:
+        log.warning(f'could not write download provenance for {dest}: {exc}')
 
 
 # ---- building --------------------------------------------------------------

@@ -52,6 +52,13 @@ def test_full_cli_pipeline(tmp_path):
     r = _alienist(work, 'align', '-q', genome, '-d', db, '-o', aln, '--sensitivity', 'more-sensitive')
     assert r.returncode == 0, f'align failed:\n{r.stderr}'
     assert os.path.getsize(aln) > 0
+    # align writes a provenance sidecar with the DIAMOND version and command
+    import json
+    sidecar = aln + '.align_info.json'
+    assert os.path.exists(sidecar), 'align provenance sidecar not written'
+    ai = json.loads(open(sidecar).read())
+    assert ai['diamond_version'] and ai['command'][0] == 'diamond'
+    assert ai['query_fasta']['sha256']
 
     # --- metadata (TSV, since UniProt .dat is not synthesised here) -------
     meta = os.path.join(work, 'meta.tsv')
@@ -71,6 +78,11 @@ def test_full_cli_pipeline(tmp_path):
     assert r.returncode == 0, f'parse failed:\n{r.stderr}'
     ins = (open(os.path.join(out, 'g.ins.tsv')).read())
     assert 'FOREIGNP' in ins, f'foreign insertion not detected end-to-end:\n{ins}'
+    # parse ingests the align sidecar so the manifest reproduces the DIAMOND step
+    ri = json.loads(open(os.path.join(out, 'g.run_info.json')).read())
+    assert ri['alignment_provenance'] is not None
+    assert ri['alignment_provenance']['diamond_version'] == ai['diamond_version']
+    assert ri['input_alignment']['sha256']
 
     # --- report: HTML output ---------------------------------------------
     r = _alienist(work, 'report', '-i', out, '-b', 'g')
