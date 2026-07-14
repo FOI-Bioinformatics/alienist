@@ -121,6 +121,41 @@ def test_gap_caller_two_separate_gaps():
     assert len(ranges) == 2
 
 
+def test_gap_caller_content_coords_no_upstream_gap():
+    # insertion frame: seq1=reference, seq2=query, 3 nt per column.
+    # X,Y are the insert -> query nt 7..12 with a 1-based query base of 1.
+    seq1 = 'AB--CD'
+    seq2 = 'ABXYCD'
+    ranges = gf.get_seq2_content_ranges_in_seq1_gaps(
+        seq1, seq2, seq2_base_coord=1, seq2_step=3)
+    d = ranges[0][1]
+    assert d['content_start'] == 7 and d['content_end'] == 12
+
+
+def test_gap_caller_content_coords_drift_free_with_upstream_query_gap():
+    # A query gap (deletion vs the reference) BEFORE the insertion must NOT shift the
+    # reported insert query coordinates. Columns: A/A, B/-, C/C, -/X, -/Y, D/D.
+    # Query nt: A=1-3, (B is a query gap), C=4-6, X=7-9, Y=10-12, D=13-15.
+    # So the insert (X,Y) is query nt 7..12 -- the MSA-column frame would drift to 10..15.
+    seq1 = 'ABC--D'   # reference
+    seq2 = 'A-CXYD'   # query (gap at column 1)
+    ranges = gf.get_seq2_content_ranges_in_seq1_gaps(
+        seq1, seq2, seq2_base_coord=1, seq2_step=3)
+    d = ranges[0][1]
+    assert d['content_start'] == 7 and d['content_end'] == 12
+
+
+def test_gap_caller_content_coords_deletion_amino_acid_units():
+    # deletion frame: seq1=query, seq2=reference, 1 AA per column.
+    # X,Y (reference residues 3,4) are deleted from the query.
+    seq1 = 'AB--E'   # query (gap where reference has content)
+    seq2 = 'ABXYE'   # reference
+    ranges = gf.get_seq2_content_ranges_in_seq1_gaps(
+        seq1, seq2, seq2_base_coord=1, seq2_step=1)
+    d = ranges[0][1]
+    assert d['content_start'] == 3 and d['content_end'] == 4
+
+
 # ---- extract_regions / remap_blast_coordinates (two-pass primitives) -------
 
 def test_extract_regions_basic():

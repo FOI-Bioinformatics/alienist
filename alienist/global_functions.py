@@ -297,11 +297,17 @@ def gc_content(sequence):
     return round(gc / total, 4)
 
 ### Call insertions/deletions from a gapped pairwise alignment
-def get_seq2_content_ranges_in_seq1_gaps(seq1,seq2,msa_base_coord=0,seq1_base_coord=0,seq2_base_coord=0):
+def get_seq2_content_ranges_in_seq1_gaps(seq1,seq2,msa_base_coord=0,seq1_base_coord=0,seq2_base_coord=0,seq2_step=3):
     """Report ranges where gaps exist in seq1 and sequence exists in seq2.
     Call insertions into reference (seq1) of query (seq2).
     Call deletions by swapping: input query as seq1 and reference as seq2.
     Returns coordinates as (1) MSA-positions, (2) seq1/seq2 coordinates adjusted to base_coord.
+
+    Each range's dict also carries drift-free content coordinates of the seq2 content in
+    seq2's OWN frame: content_start/content_end (1-based inclusive). These are derived from
+    the number of seq2 units actually consumed (not the MSA column index), so an upstream
+    gap in seq2 does not shift them, and they are scaled by seq2_step (3 for a nucleotide
+    query, 1 for an amino-acid reference) with seq2_base_coord as the 1-based HSP start.
     Pure function (no external state) so it can be unit-tested in isolation."""
     seq2_gap_content_ranges = []
     seq1_realpos = 0
@@ -320,6 +326,12 @@ def get_seq2_content_ranges_in_seq1_gaps(seq1,seq2,msa_base_coord=0,seq1_base_co
                                                       'seq2_start':seq2_realpos,'seq2_end':seq2_realpos}, pos])
     seq2_gap_content_ranges_coord_adjusted = []
     for rangee in seq2_gap_content_ranges:
+        # drift-free content coordinates in seq2's own frame, computed from the number of
+        # seq2 units consumed (realpos, tracked at x3) rather than the MSA column index.
+        units_first = rangee[1]['seq2_start'] // 3
+        units_last = rangee[1]['seq2_end'] // 3
+        rangee[1]['content_start'] = seq2_base_coord + (units_first - 1) * seq2_step
+        rangee[1]['content_end'] = seq2_base_coord + units_last * seq2_step - 1
         rangee_adjusted = [rangee[0]+msa_base_coord, rangee[1], rangee[-1]+msa_base_coord+2]
         if seq1_base_coord:
             rangee_adjusted[1]['seq1_start'] = rangee[1]['seq1_start']+seq1_base_coord

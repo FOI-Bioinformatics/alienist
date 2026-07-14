@@ -899,9 +899,12 @@ def main(argv=None):
                 rseq = diamond_entry['rseq']
                 qseq = diamond_entry['qseq']
                 # get insertions in this alignment
-                ins_ranges = get_seq2_content_ranges_in_seq1_gaps(rseq,qseq,msa_base_coord=diamond_entry['qcoords'][0],seq1_base_coord=diamond_entry['qcoords'][0],seq2_base_coord=diamond_entry['rcoords'][0])
-                # get deletions in this alignment
-                del_ranges = get_seq2_content_ranges_in_seq1_gaps(qseq,rseq,msa_base_coord=diamond_entry['rcoords'][0],seq1_base_coord=diamond_entry['rcoords'][0],seq2_base_coord=diamond_entry['qcoords'][0])
+                # insertions: seq2 is the query -> content coords in query nt (step 3),
+                # based at the query HSP start.
+                ins_ranges = get_seq2_content_ranges_in_seq1_gaps(rseq,qseq,msa_base_coord=diamond_entry['qcoords'][0],seq1_base_coord=diamond_entry['qcoords'][0],seq2_base_coord=diamond_entry['qcoords'][0],seq2_step=3)
+                # deletions: seq2 is the reference -> content coords in reference AA (step 1),
+                # based at the reference HSP start.
+                del_ranges = get_seq2_content_ranges_in_seq1_gaps(qseq,rseq,msa_base_coord=diamond_entry['rcoords'][0],seq1_base_coord=diamond_entry['rcoords'][0],seq2_base_coord=diamond_entry['rcoords'][0],seq2_step=1)
                 ## Group deletions as "small" or "large"
                 large_dels = []
                 short_dels = []
@@ -983,28 +986,31 @@ def main(argv=None):
                     if best_insertion_candidate:
                         ins_ranges_insertions[ins_range_enum] = {'winner':best_insertion_candidate,'ident':best_insertion_candidate_ident}
                 ## Save to outer
-                # save short deletions
+                # save short deletions ('len' is the deleted reference span in amino acids)
                 for del_range  in short_dels:
-                    tmp_save = {'rcoords':del_range,'len':del_range[1]['seq2_end']-del_range[1]['seq2_start']+1,'called_within':diamond_idx}
+                    tmp_save = {'rcoords':del_range,'len':del_range[1]['content_end']-del_range[1]['content_start']+1,'called_within':diamond_idx}
                     DEL_short.append(tmp_save)
                 # save large deletions
                 for del_range  in large_dels:
-                    tmp_save = {'rcoords':del_range,'len':del_range[1]['seq2_end']-del_range[1]['seq2_start']+1,'called_within':diamond_idx}
+                    tmp_save = {'rcoords':del_range,'len':del_range[1]['content_end']-del_range[1]['content_start']+1,'called_within':diamond_idx}
                     DEL_large.append(tmp_save)
-                # save short insertions
+                # save short insertions ('len' is the inserted query span in nt, not the
+                # reference-side collapse which is always ~1)
                 for short_ins in short_inses:
-                    tmp_save = {'qcoords':short_ins,'len':short_ins[1]['seq1_end']-short_ins[1]['seq1_start']+1,'called_within':diamond_idx}
+                    tmp_save = {'qcoords':short_ins,'len':short_ins[1]['content_end']-short_ins[1]['content_start']+1,'called_within':diamond_idx}
                     INS_short.append(tmp_save)
                 # save large insertions
                 for ins_range_enum,ins_range in enumerate(large_inses):
-                    tmp_save = {'qcoords':ins_range,'len':ins_range[1]['seq1_end']-ins_range[1]['seq1_start']+1,'called_within':diamond_idx}
+                    tmp_save = {'qcoords':ins_range,'len':ins_range[1]['content_end']-ins_range[1]['content_start']+1,'called_within':diamond_idx}
                     # compute compositional signals (GC + tetranucleotide deviation) if query FASTA available.
                     # The insertion's query span is ins_range[0]..ins_range[-1] (MSA-derived); the reference-side
                     # seq1_start/seq1_end collapse to a point for an insertion, so they cannot be used here.
                     if query_sequences:
                         qname = diamond_entry['qname']
-                        ins_qstart = ins_range[0]
-                        ins_qend = ins_range[-1]
+                        # drift-free query span of the insert (not the MSA-column frame,
+                        # which shifts by 3 nt per upstream query gap in this HSP)
+                        ins_qstart = ins_range[1]['content_start']
+                        ins_qend = ins_range[1]['content_end']
                         if qname in query_sequences and 0 < ins_qstart <= ins_qend <= len(query_sequences[qname]):
                             host_seq = query_sequences[qname]
                             ins_seq = host_seq[ins_qstart-1:ins_qend]
@@ -1478,20 +1484,21 @@ def main(argv=None):
         # write data
         for ctg,assignment_data in ctgs_organisms_assignments_data.items():
             rows = []
-            # insertions are reported in query (contig) coordinates
+            # insertions are reported in query (contig) nucleotide coordinates (drift-free
+            # content span, not the MSA-column frame)
             for call_type in ('INS_short','INS_large'):
                 for call in assignment_data.get(call_type,[]):
-                    qcoords = call['qcoords']
+                    feat = call['qcoords'][1]
+                    start, end = feat['content_start'], feat['content_end']
                     within = diamond_idx_hits[call['called_within']]['sID']
-                    length = qcoords[-1]-qcoords[0]
-                    rows.append((qcoords[0], [ctg,call_type,'query',qcoords[0],qcoords[-1],length,within]))
-            # deletions are reported in reference (protein) coordinates
+                    rows.append((start, [ctg,call_type,'query',start,end,end-start+1,within]))
+            # deletions are reported in reference (protein) amino-acid coordinates
             for call_type in ('DEL_short','DEL_large'):
                 for call in assignment_data.get(call_type,[]):
-                    rcoords = call['rcoords']
+                    feat = call['rcoords'][1]
+                    start, end = feat['content_start'], feat['content_end']
                     within = diamond_idx_hits[call['called_within']]['sID']
-                    length = rcoords[-1]-rcoords[0]
-                    rows.append((rcoords[0], [ctg,call_type,'reference',rcoords[0],rcoords[-1],length,within]))
+                    rows.append((start, [ctg,call_type,'reference',start,end,end-start+1,within]))
             # sort by start coordinate and write
             for _,row in sorted(rows,key=lambda x: x[0]):
                 nf.write('\t'.join(map(str,row))+'\n')
