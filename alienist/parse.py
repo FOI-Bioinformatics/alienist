@@ -47,6 +47,33 @@ qseqid sseqid pident length mismatch gapopen qstart qend sstart send evalue bits
 diamond blastx --db ../DIAMOND_DB/uniprot_sprot.dmnd --query GCF_016604535.1_wInsert.fasta --max-target-seqs 999999999 --outfmt 6 qseqid sseqid pident length mismatch gapopen qstart qend sstart send evalue bitscore qstrand qseq_gapped sseq_gapped  --out GCF_016604535.1_wInsert.diamond.out
 """
 
+# The 15 tab-separated columns Alienist requires from DIAMOND (the outfmt-6 spec above).
+DIAMOND_COLUMNS = ('qseqid', 'sseqid', 'pident', 'length', 'mismatch', 'gapopen',
+                   'qstart', 'qend', 'sstart', 'send', 'evalue', 'bitscore',
+                   'qstrand', 'qseq_gapped', 'sseq_gapped')
+DIAMOND_NUM_COLUMNS = len(DIAMOND_COLUMNS)
+
+
+class DiamondFormatError(ValueError):
+    """Raised when a DIAMOND output line does not match the required column format."""
+
+
+def split_diamond_line(raw_line, line_number=None):
+    """Split one DIAMOND outfmt-6 line into its 15 fields, or raise a clear error.
+
+    Guards against the common mistakes (a default outfmt-6 file with 12 columns, a
+    header line, a truncated/blank line) with a message that names the expected format
+    rather than a bare ValueError/IndexError from tuple unpacking downstream."""
+    fields = raw_line.rstrip('\n').split('\t')
+    if len(fields) != DIAMOND_NUM_COLUMNS:
+        where = f' on line {line_number}' if line_number is not None else ''
+        raise DiamondFormatError(
+            f'expected {DIAMOND_NUM_COLUMNS} tab-separated columns from '
+            f'`--outfmt 6 {" ".join(DIAMOND_COLUMNS)}`, got {len(fields)}{where}. '
+            f'Re-run `alienist align` (or DIAMOND) with that exact --outfmt 6 field list; '
+            f'a default outfmt-6 file (12 columns, no qseq_gapped/sseq_gapped) will not work.')
+    return fields
+
 
 software_description = '''
                         Classify contigs against UniProt to determine organism and detect foriegn sequences
@@ -486,11 +513,18 @@ def main(argv=None):
     print('Reading DIAMOND output (pass 1: collecting subject IDs)...',flush=True)
     swissprot_ids_to_import = set()
     fo = global_functions.open_maybe_gzip(diamond_file_path)
-    for line in fo:
-        rname = line.strip('\n').split('\t')[1]
-        sID = rname if do_not_split_id else rname.split('|')[-1]
-        swissprot_ids_to_import.add(sID)
-    fo.close()
+    try:
+        for ln, line in enumerate(fo):
+            if not line.strip():
+                continue
+            rname = split_diamond_line(line, line_number=ln + 1)[1]
+            sID = rname if do_not_split_id else rname.split('|')[-1]
+            swissprot_ids_to_import.add(sID)
+    except DiamondFormatError as exc:
+        print(f'ERROR: malformed DIAMOND alignment file {diamond_file_path}: {exc}')
+        return 1
+    finally:
+        fo.close()
 
     print('Number of swissprot IDs to import determined at '+str(len(swissprot_ids_to_import)))
 
@@ -649,7 +683,14 @@ def main(argv=None):
     return_counts = {}
     diamond_fo = global_functions.open_maybe_gzip(diamond_file_path)
     for ln,raw_line in enumerate(diamond_fo):
-        qname,rname,perc_ident,alen,num_MM,num_GO,qstart,qend,rstart,rend,evalue,bitscore,reported_strand,qseq,rseq = raw_line.strip('\n').split('\t')
+        if not raw_line.strip():
+            continue
+        try:
+            qname,rname,perc_ident,alen,num_MM,num_GO,qstart,qend,rstart,rend,evalue,bitscore,reported_strand,qseq,rseq = split_diamond_line(raw_line, line_number=ln + 1)
+        except DiamondFormatError as exc:
+            print(f'ERROR: malformed DIAMOND alignment file {diamond_file_path}: {exc}')
+            diamond_fo.close()
+            return 1
 
         perc_ident = float(perc_ident)
         alen,num_MM,num_GO = map(int,[alen,num_MM,num_GO])
