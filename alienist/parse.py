@@ -1114,6 +1114,12 @@ def main(argv=None):
     # stretches), plus per-contig host info used to damp the taxonomy signal.
     region_features = []          # list of feature dicts (see regions.merge_feature_regions)
     ctg_host_info = {}            # contig -> {'family','genus','confidence','lineage','numBP'}
+    # genome-level roll-up, for detecting a whole contig that belongs to a different
+    # family than the rest of the assembly (a foreign contig -- plasmid / prophage /
+    # contaminant -- which has no intra-contig competitor to flag it as a conflict).
+    genome_family_numBP = defaultdict(int)   # family -> total assigned bp across all contigs
+    genome_family_lineage = {}               # family -> representative root->leaf lineage
+    ctg_extent = {}                          # contig -> (min_start, max_end) of assigned ranges
 
     ## Write something like.... Write output per contig per row:    winner organism, winner family, genus, lineage, number of uniqRanges, number of basepairs in uniq numBP, number of basepairs under swissprot hits (diamond idxs), number of swissprots hit (diamond idxs)
     with (open(output_path+'/'+output_basename+'.query.tsv','w') as nf_ctg,
@@ -1180,6 +1186,9 @@ def main(argv=None):
                 # track the dominant winner (host) and a representative lineage per family
                 winner_lineage = taxids_sID_entry[taxid]['organism_classification'] if taxid in taxids_sID_entry else []
                 ctg_family_lineage.setdefault(family, winner_lineage)
+                # genome-level roll-up (across all contigs)
+                genome_family_numBP[family] += numBP_uniqRanges
+                genome_family_lineage.setdefault(family, winner_lineage)
                 if numBP_uniqRanges > ctg_host['numBP']:
                     ctg_host = {'numBP': numBP_uniqRanges, 'family': family, 'genus': genus,
                                 'confidence': assign_conf, 'lineage': winner_lineage, 'taxid': taxid}
@@ -1204,6 +1213,11 @@ def main(argv=None):
             # remember the host (dominant winner) for the foreign-region caller
             if ctg_host['numBP'] >= 0:
                 ctg_host_info[ctg] = ctg_host
+            # remember the contig's assigned extent (min..max over every family's ranges),
+            # used as the span of a whole-contig foreign feature
+            all_ranges = [r for franges in families_numBPs_uniqRanges.values() for r in franges]
+            if all_ranges:
+                ctg_extent[ctg] = (min(r[0] for r in all_ranges), max(r[-1] for r in all_ranges))
             # a family other than the host on this contig is foreign relative to it:
             # emit each of its winner ranges as a conflict feature (host lineage vs donor)
             host_family = ctg_host.get('family')
@@ -1432,6 +1446,30 @@ def main(argv=None):
     ## subranges, compositional anomalies, mobility genes) into one ranked list of foreign
     ## regions, so foreign DNA that does not interrupt a single gene (intergenic inserts,
     ## multi-gene islands, prophage, contig-edge elements) is detected and scored too.
+    ## Whole-contig foreign detection: a contig whose confidently-assigned dominant
+    ## family differs from the genome's dominant family is foreign relative to the rest
+    ## of the assembly (a plasmid / prophage / contaminant assembled as its own contig
+    ## has no intra-contig competitor and near-uniform composition, so nothing else
+    ## flags it). Emit the whole contig as a foreign feature, scored by taxonomy.
+    if genome_family_numBP:
+        genome_family = max(genome_family_numBP, key=lambda f: genome_family_numBP[f])
+        genome_lineage = genome_family_lineage.get(genome_family) or []
+        for ctg, host in ctg_host_info.items():
+            host_family = host.get('family')
+            if not host_family or host_family == genome_family:
+                continue
+            # only trust a confident assignment (a nearest-relative guess is unreliable)
+            if (host.get('confidence') or '').lower() == 'low':
+                continue
+            donor_lineage = host.get('lineage') or []
+            tax_dist = (global_functions.taxonomic_distance(genome_lineage, donor_lineage)
+                        if genome_lineage and donor_lineage else None)
+            start, end = ctg_extent.get(ctg, (1, host.get('numBP') or 1))
+            region_features.append({'contig': ctg, 'start': start, 'end': end,
+                                    'etype': 'foreign_contig', 'tax_distance': tax_dist,
+                                    'donor_org': host_family, 'donor_family': host_family,
+                                    'host_family': genome_family})
+
     summary_foreign_regions = []
     if emit_foreign_regions:
         merged_regions = regions_module.merge_feature_regions(region_features, gap=region_merge_gap)
@@ -1447,6 +1485,11 @@ def main(argv=None):
                 host = ctg_host_info.get(reg['contig'], {})
                 host_family = host.get('family','')
                 host_conf = host.get('confidence','')
+                # a whole-contig foreign feature carries the genome-level host family
+                # (the contig's own dominant family is the foreign donor here)
+                fc_feat = next((f for f in feats if f.get('etype') == 'foreign_contig'), None)
+                if fc_feat:
+                    host_family = fc_feat.get('host_family', host_family)
                 # aggregate the evidence across the merged features
                 tax_feats = [f for f in feats if f.get('tax_distance') is not None]
                 donor_feat = max(tax_feats, key=lambda f: f['tax_distance']) if tax_feats else None
