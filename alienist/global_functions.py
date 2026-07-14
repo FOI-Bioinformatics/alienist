@@ -148,6 +148,7 @@ _STAT_DEFAULTS = {
     'composition_fdr': 0.05,                 # Benjamini-Hochberg q-value cutoff
     'composition_zthreshold': 2.5,           # optional secondary |z| gate (heuristic)
     'composition_local_span': 50000,         # +/- flank (bp) for background='local' (SigHunt-style)
+    'composition_max_n': 0.5,                # windows with > this N-fraction are excluded (assembly gaps)
     # minimum insert length (bp) below which tetranucleotide signals are too noisy
     'tetra_min_length': 1000,
     # unified foreign-region caller (regions.py): the primary blend renormalises
@@ -616,7 +617,7 @@ def _dias_score(z):
 
 def composition_anomalies(sequence, window=None, step=None, min_windows=None,
                           background='contig', local_span=None, informative=False,
-                          score='robust_z'):
+                          score='robust_z', max_n=None):
     """Compute compositional statistics for the sliding windows of a single contig.
 
     Independent of any protein alignment: slides a window along the contig and
@@ -689,16 +690,35 @@ def composition_anomalies(sequence, window=None, step=None, min_windows=None,
             rows.append({'start': s + 1, 'end': s + window,
                          'gc': gc_content(seq[s:s + window]), 'tetra_dev': tetra})
 
-    gc_z = _robust_z([r['gc'] for r in rows])
-    tetra_z = _robust_z([r['tetra_dev'] for r in rows])
-    for r, gz, tz in zip(rows, gc_z, tetra_z):
+    # N-rich (assembly-gap) windows have gc=0.0 and a meaningless tetranucleotide
+    # profile; left in they both self-flag as spurious anomalies and distort the
+    # median/MAD background for every other window. Exclude them from the background
+    # estimate and never flag them.
+    max_n = STAT_PARAMS['composition_max_n'] if max_n is None else max_n
+    for i, s in enumerate(starts):
+        win = seq[s:s + window]
+        rows[i]['n_frac'] = round(win.count('N') / window, 4)
+    testable = [i for i, r in enumerate(rows) if r['n_frac'] <= max_n]
+    gc_z_sub = _robust_z([rows[i]['gc'] for i in testable])
+    tetra_z_sub = _robust_z([rows[i]['tetra_dev'] for i in testable])
+    gc_z = {i: z for i, z in zip(testable, gc_z_sub)}
+    tetra_z = {i: z for i, z in zip(testable, tetra_z_sub)}
+    for i, r in enumerate(rows):
+        if i not in gc_z:
+            # too many Ns to estimate composition -> not anomalous, not part of background
+            r['gc_z'] = 0.0
+            r['tetra_z'] = 0.0
+            r['score'] = 0.0
+            r['p_value'] = 1.0
+            r['reason'] = 'too_many_n'
+            continue
+        gz, tz = gc_z[i], tetra_z[i]
         r['gc_z'] = round(gz, 3)
         r['tetra_z'] = round(tz, 3)
         if score == 'dias':
             # accumulative score; p-value from the equivalent z (score/3 * max|z| band)
             sc = max(abs(_dias_score(gz)), abs(_dias_score(tz)))
             r['score'] = round(float(sc), 3)
-            eff_z = max(abs(gz), abs(tz))
             r['p_value'] = min(1.0, 2.0 * min(_two_sided_p(gz), _two_sided_p(tz))) if sc else 1.0
         else:
             r['score'] = round(max(abs(gz), abs(tz)), 3)

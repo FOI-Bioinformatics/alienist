@@ -109,3 +109,22 @@ def test_informative_kmer_weights_mean_about_one():
     profiles = [gf._kmer_frequencies(_block(5000, 0.5, s), 4) for s in range(8)]
     w = gf._informative_kmers([p for p in profiles if p])
     assert w and abs(sum(w.values()) / len(w) - 1.0) < 1e-6
+
+# ---- N-rich (assembly-gap) window guard ------------------------------------
+
+def test_n_rich_window_is_not_flagged():
+    # background + a 5 kb run of Ns (a scaffold gap) + more background.
+    # The all-N window has gc=0.0, which without a guard produces a large negative
+    # gc_z and a spurious anomaly; it must instead be excluded.
+    seq = (BG * (20000 // 5)) + ('N' * 5000) + (BG * (20000 // 5))
+    res = _scan(seq, window=5000, step=2500)
+    assert res['reason'] == 'ok'
+    n_windows = [w for w in res['windows'] if w['n_frac'] > 0.5]
+    assert n_windows, 'expected at least one N-dominated window'
+    for w in n_windows:
+        assert w['reason'] == 'too_many_n'
+        assert not w['anomalous']
+        assert w['gc_z'] == 0.0 and w['p_value'] == 1.0
+    # a pure-background window keeps a low N-fraction and is testable
+    bg = [w for w in res['windows'] if w['n_frac'] == 0.0]
+    assert bg and all('reason' not in w or w['reason'] != 'too_many_n' for w in bg)
