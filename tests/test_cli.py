@@ -66,3 +66,18 @@ def test_dispatcher_propagates_submodule_failure():
     r = _run(['alienist.alienist', 'parse', '-i', '/no/such/file',
               '-s', '/no/such/db', '-o', '/tmp/alienist_test_out'])
     assert r.returncode != 0
+
+
+# ---- align: missing DIAMOND binary is a clean error -----------------------
+
+def test_align_missing_diamond_binary_returns_nonzero(tmp_path):
+    import os
+    q = tmp_path / 'q.fasta'; q.write_text('>c\nACGTACGTACGT\n')
+    d = tmp_path / 'db.dmnd'; d.write_text('x')
+    out = tmp_path / 'aln.blast'
+    env = dict(os.environ, PATH='')   # hide the diamond binary
+    r = subprocess.run([sys.executable, '-m', 'alienist.align',
+                        '-q', str(q), '-d', str(d), '-o', str(out)],
+                       capture_output=True, text=True, env=env)
+    assert r.returncode == 1
+    assert 'DIAMOND not found' in (r.stdout + r.stderr)

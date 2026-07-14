@@ -32,6 +32,11 @@ except ImportError:
     import regions as regions_module
 
 try:
+    from alienist import provenance as provenance_module
+except ImportError:
+    import provenance as provenance_module
+
+try:
     from alienist import __version__ as ALIENIST_VERSION
 except ImportError:
     ALIENIST_VERSION = 'unknown'
@@ -844,12 +849,14 @@ def main(argv=None):
             mp_context = None
 
     if mp_context is not None:
+        execution_mode = f'fork x{num_threads}'
         with mp_context.Pool(processes=num_threads) as pool:
             results = pool.imap_unordered(_assign_winners_for_contig, ctg_diamond_idxs.items(), chunksize=1)
             for ctg, data in results:
                 ctgs_organisms_assignments_data[ctg] = data
     else:
         # Sequential (default, no overhead)
+        execution_mode = 'sequential'
         for ctg,diamond_idxs in ctg_diamond_idxs.items():
             _, data = _assign_winners_for_contig((ctg, diamond_idxs))
             ctgs_organisms_assignments_data[ctg] = data
@@ -1592,28 +1599,53 @@ def main(argv=None):
 
     ## Write a provenance manifest
     with open(output_path+'/'+output_basename+'.run_info.json','w') as nf:
-        def _file_info(path):
-            if path and os.path.exists(path):
-                return {'path': path, 'size_bytes': os.path.getsize(path)}
-            return {'path': path, 'size_bytes': None}
+        # ingest the alignment's provenance sidecar (written by `alienist align`) if it
+        # sits next to the alignment file, so the manifest reproduces the DIAMOND step
+        align_info = None
+        if diamond_file_path:
+            _sidecar = os.path.splitext(diamond_file_path)[0] + '.align_info.json'
+            for _cand in (diamond_file_path + '.align_info.json', _sidecar):
+                if os.path.exists(_cand):
+                    try:
+                        with open(_cand) as _fo:
+                            align_info = json.load(_fo)
+                        break
+                    except (OSError, ValueError):
+                        pass
         run_info = {
             'tool': 'alienist parse',
             'alienist_version': ALIENIST_VERSION,
-            'timestamp': datetime.datetime.now().isoformat(timespec='seconds'),
+            'timestamp_utc': provenance_module.utc_timestamp(),
+            'environment': provenance_module.environment(),
             'command': ['parse'] + sys.argv[1:],
-            'input_alignment': _file_info(diamond_file_path),
-            'metadata_database': _file_info(swissprot_db_file),
-            'query_fasta': _file_info(fasta_query_file),
+            'input_alignment': provenance_module.file_provenance(diamond_file_path),
+            'metadata_database': provenance_module.file_provenance(swissprot_db_file),
+            'query_fasta': provenance_module.file_provenance(fasta_query_file),
+            'alignment_provenance': align_info,
             'output_basename': output_basename,
+            'execution_mode': execution_mode,
             'parameters': {
                 'metadata_format': database_format,
                 'identity_key': identity_key_to_use,
                 'expected_ident': expected_ident,
+                'min_donor_identity': min_donor_ident,
                 'lca_margin': lca_margin,
                 'min_ins_del_size': min_ins_del_size,
                 'do_not_split_id': do_not_split_id,
                 'threads': num_threads,
+                'taxdump': taxdump_dir,
+                'foreign_rank_threshold': foreign_rank_threshold,
+                'emit_foreign_regions': emit_foreign_regions,
+                'region_merge_gap': region_merge_gap,
+                'composition_scan': composition_scan,
+                'composition_window': composition_window,
+                'composition_step': composition_step,
+                'composition_fdr': composition_fdr,
+                'emit_ins_regions': emit_ins_regions,
             },
+            # the exact scoring thresholds/weights that decided every call (defaults
+            # overlaid by _calibration.json), so a call can be re-derived years later
+            'stat_params': dict(global_functions.STAT_PARAMS),
             'counts': {
                 'contigs': num_contigs,
                 'short_insertions': len(INFO_small_ins_called),

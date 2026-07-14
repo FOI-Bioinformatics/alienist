@@ -196,3 +196,37 @@ def test_main_reports_clean_error_on_malformed_alignment(tmp_path):
     rc = parse.main(['-i', str(blast), '-s', str(meta), '-o', str(out), '-b', 'x',
                      '--metadata_format', 'tsv'])
     assert rc == 1
+
+
+# ---- provenance manifest (run_info.json) -----------------------------------
+
+def test_run_info_records_provenance(tmp_path):
+    import json
+    blast, meta = _write_fixture(tmp_path)
+    out = tmp_path / 'out'
+    rc = parse.main(['-i', blast, '-s', meta, '-o', str(out), '-b', 'x',
+                     '--metadata_format', 'tsv'])
+    assert rc == 0
+    ri = json.loads((out / 'x.run_info.json').read_text())
+    # input checksum present and stable
+    assert ri['input_alignment']['sha256'] and len(ri['input_alignment']['sha256']) == 64
+    assert ri['metadata_database']['sha256']
+    # environment + timestamp + execution mode
+    assert ri['timestamp_utc'].endswith('Z')
+    assert set(ri['environment']) >= {'python', 'platform', 'git_commit'}
+    assert ri['execution_mode'] in ('sequential',) or ri['execution_mode'].startswith('fork')
+    # the effective scoring parameters that decided every call
+    assert 'region_high' in ri['stat_params'] and 'composition_fdr' in ri['stat_params']
+    assert ri['parameters']['min_donor_identity'] is not None
+
+
+def test_run_info_input_checksum_is_deterministic(tmp_path):
+    import json
+    blast, meta = _write_fixture(tmp_path)
+    hashes = []
+    for i in range(2):
+        out = tmp_path / f'out{i}'
+        parse.main(['-i', blast, '-s', meta, '-o', str(out), '-b', 'x',
+                    '--metadata_format', 'tsv'])
+        hashes.append(json.loads((out / 'x.run_info.json').read_text())['input_alignment']['sha256'])
+    assert hashes[0] == hashes[1]
