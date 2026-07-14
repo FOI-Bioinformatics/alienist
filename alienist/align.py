@@ -120,13 +120,15 @@ def main(argv=None):
     if not os.path.exists(diamond_database_file_path):
         log.error(f'Could not locate Diamond database file at path: {diamond_database_file_path}')
         return 1
-    if shutil.which('diamond') is None:
-        log.error('DIAMOND not found on PATH. Install it (e.g. `mamba install -c bioconda diamond`) '
-                  'and ensure `diamond` is callable.')
-        return 1
+    # validate inputs before checking for the external tool, so an obviously bad query
+    # is reported as such regardless of whether DIAMOND happens to be installed
     query_error = _validate_query_fasta(query_file_path)
     if query_error:
         log.error(f'invalid query file {query_file_path}: {query_error}')
+        return 1
+    if shutil.which('diamond') is None:
+        log.error('DIAMOND not found on PATH. Install it (e.g. `mamba install -c bioconda diamond`) '
+                  'and ensure `diamond` is callable.')
         return 1
 
     ## Tiling: rewrite the query into overlapping tiles so the per-query cap is per-region.
