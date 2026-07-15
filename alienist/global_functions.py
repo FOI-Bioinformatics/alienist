@@ -332,6 +332,78 @@ def flanking_direct_repeat(sequence, ins_start, ins_end, min_len=3, max_len=12):
     return 0
 
 
+### Codon-usage bias (a synonymous-codon HGT signal, complementary to GC/tetranucleotide)
+_CODON_TABLE = {
+    'TTT': 'F', 'TTC': 'F', 'TTA': 'L', 'TTG': 'L', 'CTT': 'L', 'CTC': 'L', 'CTA': 'L', 'CTG': 'L',
+    'ATT': 'I', 'ATC': 'I', 'ATA': 'I', 'ATG': 'M', 'GTT': 'V', 'GTC': 'V', 'GTA': 'V', 'GTG': 'V',
+    'TCT': 'S', 'TCC': 'S', 'TCA': 'S', 'TCG': 'S', 'CCT': 'P', 'CCC': 'P', 'CCA': 'P', 'CCG': 'P',
+    'ACT': 'T', 'ACC': 'T', 'ACA': 'T', 'ACG': 'T', 'GCT': 'A', 'GCC': 'A', 'GCA': 'A', 'GCG': 'A',
+    'TAT': 'Y', 'TAC': 'Y', 'TAA': '*', 'TAG': '*', 'CAT': 'H', 'CAC': 'H', 'CAA': 'Q', 'CAG': 'Q',
+    'AAT': 'N', 'AAC': 'N', 'AAA': 'K', 'AAG': 'K', 'GAT': 'D', 'GAC': 'D', 'GAA': 'E', 'GAG': 'E',
+    'TGT': 'C', 'TGC': 'C', 'TGA': '*', 'TGG': 'W', 'CGT': 'R', 'CGC': 'R', 'CGA': 'R', 'CGG': 'R',
+    'AGT': 'S', 'AGC': 'S', 'AGA': 'R', 'AGG': 'R', 'GGT': 'G', 'GGC': 'G', 'GGA': 'G', 'GGG': 'G',
+}
+# amino acid -> its synonymous sense codons (families with >1 codon carry the usage signal)
+_SYNONYMOUS = {}
+for _c, _aa in _CODON_TABLE.items():
+    if _aa != '*':
+        _SYNONYMOUS.setdefault(_aa, []).append(_c)
+
+_REVCOMP = str.maketrans('ACGTacgt', 'TGCAtgca')
+
+
+def revcomp(dna):
+    """Reverse complement of a DNA string (non-ACGT bases map to themselves-ish via the
+    table, leaving unknown characters unchanged)."""
+    return str(dna).translate(_REVCOMP)[::-1]
+
+
+def codon_counts(dna):
+    """Count in-frame sense codons of a DNA string (read as triplets from position 0).
+    Stop codons and any triplet containing a non-ACGT base are skipped. Returns a dict
+    codon -> count."""
+    seq = str(dna).upper()
+    counts = {}
+    for i in range(0, len(seq) - 2, 3):
+        codon = seq[i:i + 3]
+        aa = _CODON_TABLE.get(codon)
+        if aa is None or aa == '*':
+            continue
+        counts[codon] = counts.get(codon, 0) + 1
+    return counts
+
+
+def codon_usage_distance(insert_counts, reference_counts, min_codons=60):
+    """Synonymous codon-usage distance in [0, 1] between an insert and a reference, or
+    None when the insert has too few codons to estimate (`min_codons`).
+
+    For each amino acid with a synonymous choice, this compares the insert's and the
+    reference's conditional codon distributions (frequencies within the AA's family) via
+    total-variation distance, and averages them weighted by the insert's usage of that
+    amino acid. It therefore isolates *codon preference* from amino-acid composition (which
+    GC / tetranucleotide already capture), so a horizontally-transferred gene translated
+    with a different codon bias than the host stands out. 0 = identical usage."""
+    total_insert = sum(insert_counts.values())
+    if total_insert < min_codons:
+        return None
+    dist_sum = 0.0
+    weight_sum = 0.0
+    for aa, codons in _SYNONYMOUS.items():
+        if len(codons) < 2:
+            continue
+        ins_total = sum(insert_counts.get(c, 0) for c in codons)
+        ref_total = sum(reference_counts.get(c, 0) for c in codons)
+        if ins_total == 0 or ref_total == 0:
+            continue
+        tv = 0.5 * sum(abs(insert_counts.get(c, 0) / ins_total - reference_counts.get(c, 0) / ref_total)
+                       for c in codons)
+        dist_sum += tv * ins_total
+        weight_sum += ins_total
+    if weight_sum == 0:
+        return None
+    return round(dist_sum / weight_sum, 4)
+
+
 ### GC content
 def gc_content(sequence):
     """Compute GC fraction of a nucleotide sequence. Ambiguous bases (N) are excluded."""

@@ -369,3 +369,35 @@ def test_tsd_still_detected_next_to_distinct_element():
     ins_start = len('TTTT') + len(tsd) + 1
     ins_end = ins_start + len('GGCCGGCCAT') - 1
     assert gf.flanking_direct_repeat(seq, ins_start, ins_end) == 5
+
+
+# ---- codon usage bias ------------------------------------------------------
+
+def test_revcomp():
+    assert gf.revcomp('ACGT') == 'ACGT'
+    assert gf.revcomp('AAAC') == 'GTTT'
+
+
+def test_codon_counts_skips_stops_and_n():
+    # ATG(M) AAA(K) TAA(stop) NNN -> only ATG and AAA counted
+    c = gf.codon_counts('ATGAAATAANNN')
+    assert c == {'ATG': 1, 'AAA': 1}
+
+
+def test_codon_usage_distance_identical_is_zero():
+    ref = gf.codon_counts('CTGCTGCTGCTG' * 30)   # all Leu -> CTG
+    ins = gf.codon_counts('CTGCTGCTGCTG' * 10)
+    assert gf.codon_usage_distance(ins, ref, min_codons=10) == 0.0
+
+
+def test_codon_usage_distance_opposite_synonymous_is_high():
+    # reference uses CTG for Leu; insert uses TTA for Leu (same amino acid, different codon)
+    ref = gf.codon_counts('CTG' * 200)
+    ins = gf.codon_counts('TTA' * 100)
+    d = gf.codon_usage_distance(ins, ref, min_codons=10)
+    assert d is not None and d > 0.9
+
+
+def test_codon_usage_distance_too_short_is_none():
+    ref = gf.codon_counts('CTG' * 200)
+    assert gf.codon_usage_distance(gf.codon_counts('CTG'), ref, min_codons=60) is None

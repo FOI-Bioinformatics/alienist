@@ -1168,6 +1168,28 @@ def main(argv=None):
     genome_family_lineage = {}               # family -> representative root->leaf lineage
     ctg_extent = {}                          # contig -> (min_start, max_end) of assigned ranges
 
+    # genome-wide coding codon-usage reference (host): accumulate codons from the aligned
+    # (protein-coding) query regions, strand-corrected, up to a cap so the cost is bounded
+    # regardless of alignment size. The genome is overwhelmingly host, so this is the host
+    # codon profile against which a foreign insertion's codon usage is compared.
+    host_codon_ref = {}
+    if query_sequences:
+        CODON_REF_CAP = 200000
+        ref_total = 0
+        for _idx in sorted(diamond_idx_hits):
+            if ref_total >= CODON_REF_CAP:
+                break
+            _e = diamond_idx_hits[_idx]
+            _qn = _e['qname']
+            if _qn not in query_sequences:
+                continue
+            _sub = query_sequences[_qn][_e['qcoords'][0] - 1:_e['qcoords'][-1]]
+            if _e['strand'] == '-':
+                _sub = global_functions.revcomp(_sub)
+            for _c, _n in global_functions.codon_counts(_sub).items():
+                host_codon_ref[_c] = host_codon_ref.get(_c, 0) + _n
+                ref_total += _n
+
     ## Write something like.... Write output per contig per row:    winner organism, winner family, genus, lineage, number of uniqRanges, number of basepairs in uniq numBP, number of basepairs under swissprot hits (diamond idxs), number of swissprots hit (diamond idxs)
     with (open(output_path+'/'+output_basename+'.query.tsv','w') as nf_ctg,
           open(output_path+'/'+output_basename+'.ins.tsv','w') as nf_ins,
@@ -1184,7 +1206,7 @@ def main(argv=None):
                   'identity_global','alen_AA','alen_nucl',
                   'insertion_gc','host_gc','gc_deviation','tetra_zscore',
                   'taxonomic_distance','confidence','call','n_signals','evidence','mobility_evidence',
-                  'flank_direct_repeat']
+                  'flank_direct_repeat','codon_bias']
 
         nf_ins.write('\t'.join(map(str,header))+'\n')
 
@@ -1386,13 +1408,24 @@ def main(argv=None):
                     if query_sequences and qname in query_sequences and qcoords:
                         tsd = global_functions.flanking_direct_repeat(
                             query_sequences[qname], qcoords[0], qcoords[-1])
+                    # codon-usage bias of the inserted (coding) element vs the host genome's
+                    # codon usage -- a horizontally-transferred gene often keeps its donor's
+                    # codon preference. Reporting-only (needs --query and the donor frame).
+                    codon_bias = ''
+                    if host_codon_ref and query_sequences and qname in query_sequences and qcoords:
+                        ins_sub = query_sequences[qname][qcoords[0] - 1:qcoords[-1]]
+                        if INS['insertion_data'].get('strand') == '-':
+                            ins_sub = global_functions.revcomp(ins_sub)
+                        cb = global_functions.codon_usage_distance(
+                            global_functions.codon_counts(ins_sub), host_codon_ref)
+                        codon_bias = cb if cb is not None else ''
                     writeArr = [ insertion_name,insertion_site_name,qname,qcoords_format,
                                 ins_family,ins_genus,ins_lineage,ins_taxid_name,ins_taxid,
                                 target_family,target_genus,target_lineage,target_taxid_name,target_taxid,
                                 ins_and_target_different_family,divergence_rank,foreign_call,
                                 ident,alen_AA,alen_nucl,
                                 ins_gc,host_gc,gc_dev,tetra_out,
-                                tax_distance,confidence,call,n_signals,evidence,mobility,tsd ]
+                                tax_distance,confidence,call,n_signals,evidence,mobility,tsd,codon_bias ]
 
                     nf_ins.write('\t'.join(map(str,writeArr))+'\n')
                     # accumulate for run-summary insertion ranking

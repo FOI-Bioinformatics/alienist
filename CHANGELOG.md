@@ -7,6 +7,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- **Codon-usage bias signal.** `.ins.tsv` gains a `codon_bias` column: a synonymous
+  codon-usage distance in [0,1] between an identified insertion and the host genome's
+  codon usage. Because it compares codon choice *within* each amino-acid family, it
+  isolates the horizontal-transfer signal from amino-acid composition (which GC /
+  tetranucleotide already capture). Reporting-only (needs `--query`); no calls change.
+  New pure `global_functions.codon_counts` / `codon_usage_distance` / `revcomp`. On the
+  engineered benchmark the foreign *E. coli* AmpC insert reads 0.72 against a Francisella
+  host versus 0.08-0.16 for native inserts.
 - **Adaptive tiling (`alienist align --tile auto`).** `--tile` now accepts `auto`, which
   picks a tile size from the query genome: it tiles (50000/5000) only when a contig is
   longer than one tile — exactly when a per-query `--max_target_seqs` cap would drop
