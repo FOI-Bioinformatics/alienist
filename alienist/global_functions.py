@@ -294,17 +294,21 @@ def mobility_evidence(text):
 
 
 ### Target-site duplication (structural mobile-element signal)
-def flanking_direct_repeat(sequence, ins_start, ins_end, min_len=3, max_len=20):
+def flanking_direct_repeat(sequence, ins_start, ins_end, min_len=3, max_len=12):
     """Length of the direct repeat immediately flanking an insertion, or 0.
 
     A transposon / IS element duplicates a short target site on insertion, so the
     inserted block is flanked by identical direct repeats (a target-site duplication,
     TSD). Given the host contig `sequence` and the insertion's 1-based inclusive query
     span [ins_start, ins_end], this returns the length of the longest exact direct
-    repeat (between min_len and max_len bp) shared by the sequence immediately 5' and 3'
-    of the insertion, or 0 when there is none. Low-complexity (single-base) repeats are
-    rejected to avoid homopolymer false positives. Pure/testable; reporting-only signal
-    (not fed into the confidence score)."""
+    repeat (between min_len and max_len bp; TSDs are typically 2-12 bp) shared by the
+    sequence immediately 5' and 3' of the insertion, or 0 when there is none.
+
+    Two false-positive guards: single-base (homopolymer) repeats are rejected, and a
+    "repeat" that is merely periodic background continuing into the element (the flank
+    equals the element's leading bases, as in a tandem-repeat region) is rejected -- a
+    real TSD boundary has different element sequence adjacent to the duplicated site.
+    Pure/testable; reporting-only signal (not fed into the confidence score)."""
     seq = str(sequence).upper()
     n = len(seq)
     left_end = ins_start - 1          # element occupies 0-based [left_end, ins_end)
@@ -315,8 +319,15 @@ def flanking_direct_repeat(sequence, ins_start, ins_end, min_len=3, max_len=20):
             continue
         left = seq[left_end - k:left_end]
         right = seq[ins_end:ins_end + k]
-        if left == right and len(set(left)) >= 2:
-            return k
+        if left != right or len(set(left)) < 2:
+            continue
+        # reject periodic background: if the element's leading (or trailing) k bases equal
+        # the flanking repeat, the sequence just continues a period and this is not a TSD
+        elem_lead = seq[left_end:left_end + k]
+        elem_tail = seq[ins_end - k:ins_end]
+        if elem_lead == left or elem_tail == right:
+            continue
+        return k
     return 0
 
 
