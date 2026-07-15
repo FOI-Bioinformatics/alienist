@@ -180,3 +180,23 @@ def test_ins_tsv_reports_flanking_direct_repeat(tmp_path):
     assert foreign, 'foreign insertion not detected'
     assert 'flank_direct_repeat' in foreign[0]
     assert int(foreign[0]['flank_direct_repeat']) == 5
+
+
+# ---- adaptive tiling (--tile auto) -----------------------------------------
+
+def test_choose_tiling_skips_when_all_contigs_fit():
+    assert align_mod.choose_tiling([]) == (None, None)
+    assert align_mod.choose_tiling([1000, 40000, 50000]) == (None, None)   # max <= tile
+
+
+def test_choose_tiling_tiles_long_contigs():
+    tile, overlap = align_mod.choose_tiling([2_000_000, 300_000])
+    assert tile == align_mod._TILE_AUTO_SIZE and overlap == align_mod._TILE_AUTO_OVERLAP
+
+
+def test_align_rejects_bad_tile_value(tmp_path):
+    q = tmp_path / 'q.fasta'; q.write_text('>c\n' + 'ACGT' * 100 + '\n')
+    d = tmp_path / 'db.dmnd'; d.write_text('x')
+    r = _run('alienist.align', ['-q', str(q), '-d', str(d), '-o', str(tmp_path / 'o'),
+                                 '--tile', 'notanumber'])
+    assert r.returncode == 1 and 'integer or "auto"' in (r.stdout + r.stderr)

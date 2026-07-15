@@ -60,6 +60,12 @@ then remaps hits back to genome coordinates:
 alienist align --database swissprot.dmnd --query genome.fasta --output genome.blast --tile 50000
 ```
 
+Pass `--tile auto` to let Alienist pick the tile size from the genome: it tiles
+(50000/5000) only when a contig is longer than one tile, and otherwise aligns whole.
+The `--tile_overlap` is the largest feature the tiling keeps intact (a gene or
+insertion up to that length is always inside one tile), so set it above the largest
+expected gene plus insertion.
+
 With very small tile blocks DIAMOND can deadlock when using all CPU cores; if
 `align --tile` stalls, pass a lower `--threads` (for example `--threads 4`).
 
