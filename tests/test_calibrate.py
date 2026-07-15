@@ -152,3 +152,20 @@ def test_calibration_provenance_is_ignored_by_loader(tmp_path, monkeypatch):
     values = gf._load_calibration()
     assert values['region_high'] == 0.61
     assert '_provenance' not in values
+
+
+# ---- committed calibration is intact (guards accidental recalibration writes) ----
+
+def test_committed_calibration_values():
+    import os
+    from alienist import global_functions as gf
+    path = os.path.join(os.path.dirname(gf.__file__), '_calibration.json')
+    d = json.load(open(path))
+    # the re-validated (2026-07-15) operating point; region_weight_taxonomy stays 0.6
+    assert d['region_weight_taxonomy'] == 0.6
+    assert d['region_weight_composition'] == 0.4
+    assert d['region_composition_only_cap'] == 0.3
+    assert d['region_high'] == 0.6 and d['region_medium'] == 0.35
+    assert '_provenance' in d and 'revalidated' in d['_provenance']
+    # the non-numeric provenance block must not leak into the loaded params
+    assert gf.STAT_PARAMS['region_weight_taxonomy'] == 0.6

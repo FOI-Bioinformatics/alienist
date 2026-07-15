@@ -45,6 +45,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   coordinates. The integration CI job now enforces a coverage floor (65%).
 
 ### Changed
+- **Calibration re-validated** against the benchmark regenerated with the current parser
+  (588 labelled regions, 73 true foreign). Re-running `alienist calibrate` proposed
+  lowering `region_weight_taxonomy` 0.60→0.40, but re-scoring the whole benchmark showed
+  identical precision/recall at both call thresholds (no true region demoted); since the
+  change is a spurious F1-max tie that would also lower taxonomy-driven cross-family calls
+  the benchmark under-represents, it was not adopted. All committed parameters are
+  re-confirmed; the `_calibration.json` provenance records the re-validation. Insertion
+  thresholds stay at defaults (only one labelled true insertion). See
+  `docs/2026-07-15-recalibration.md`.
+
 - **The compositional anomaly scan now runs by default** (when `--query` is given), rather
   than only with `--composition_scan`; disable it with `--no_composition_scan`. It detects
   non-coding foreign DNA the protein search misses -- genomic islands, prophage,
