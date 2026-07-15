@@ -122,7 +122,10 @@ Per run, written to `<output>/<basename>.*`:
   `confidence`/`call` plus `n_signals`/`evidence` (which signals contributed), a
   `mobility_evidence` tag (integrase/transposase/recombinase/phage/conjugation, from
   the donor protein description; after IslandPath-DIMOB it promotes a within-family
-  insert toward foreign), and a `divergence_rank`/`foreign_call` (foreign/suspect/native)
+  insert toward foreign), a `divergence_rank`/`foreign_call` (foreign/suspect/native),
+  and a `flank_direct_repeat` (length of a direct repeat flanking the insert -- a
+  target-site duplication, the structural hallmark of transposon/IS integration;
+  reporting-only, needs `--query`)
 - `.query_conflicts.tsv` - contigs assigned to more than one family/genus
 - `.calls.tsv` - INS/DEL calls (short/large) sorted by coordinate
 - `.calls_overview.tsv` - call counts

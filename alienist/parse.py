@@ -1183,7 +1183,8 @@ def main(argv=None):
                   'divergence_rank','foreign_call',
                   'identity_global','alen_AA','alen_nucl',
                   'insertion_gc','host_gc','gc_deviation','tetra_zscore',
-                  'taxonomic_distance','confidence','call','n_signals','evidence','mobility_evidence']
+                  'taxonomic_distance','confidence','call','n_signals','evidence','mobility_evidence',
+                  'flank_direct_repeat']
 
         nf_ins.write('\t'.join(map(str,header))+'\n')
 
@@ -1378,13 +1379,20 @@ def main(argv=None):
                     else:
                         foreign_call = 'native'
                     tetra_out = tetra_z if tetra_z is not None else ''
+                    # target-site duplication: a direct repeat flanking the inserted element
+                    # is a hallmark of transposon/IS-element integration. Reporting-only
+                    # (a structural corroboration column; not fed into the confidence score).
+                    tsd = ''
+                    if query_sequences and qname in query_sequences and qcoords:
+                        tsd = global_functions.flanking_direct_repeat(
+                            query_sequences[qname], qcoords[0], qcoords[-1])
                     writeArr = [ insertion_name,insertion_site_name,qname,qcoords_format,
                                 ins_family,ins_genus,ins_lineage,ins_taxid_name,ins_taxid,
                                 target_family,target_genus,target_lineage,target_taxid_name,target_taxid,
                                 ins_and_target_different_family,divergence_rank,foreign_call,
                                 ident,alen_AA,alen_nucl,
                                 ins_gc,host_gc,gc_dev,tetra_out,
-                                tax_distance,confidence,call,n_signals,evidence,mobility ]
+                                tax_distance,confidence,call,n_signals,evidence,mobility,tsd ]
 
                     nf_ins.write('\t'.join(map(str,writeArr))+'\n')
                     # accumulate for run-summary insertion ranking

@@ -324,3 +324,32 @@ def test_mobility_evidence_none_for_housekeeping():
     assert gf.mobility_evidence('RecName: Full=Beta-lactamase') == ''
     assert gf.mobility_evidence('') == ''
     assert gf.mobility_evidence(None) == ''
+
+
+# ---- flanking_direct_repeat (target-site duplication) ----------------------
+
+def test_tsd_detected_when_flanks_duplicated():
+    # element 'XXXXXX' flanked by the direct repeat 'ACGTA' (a 5 bp TSD)
+    tsd = 'ACGTA'
+    seq = 'TTTT' + tsd + 'GGGGGGGG' + tsd + 'CCCC'
+    ins_start = len('TTTT') + len(tsd) + 1          # 1-based start of the element
+    ins_end = ins_start + len('GGGGGGGG') - 1
+    assert gf.flanking_direct_repeat(seq, ins_start, ins_end) == 5
+
+
+def test_tsd_absent_returns_zero():
+    seq = 'TTTTACGTAGGGGGGGGTCAGTCCCC'   # flanks differ
+    assert gf.flanking_direct_repeat(seq, 10, 17) == 0
+
+
+def test_tsd_rejects_homopolymer_flanks():
+    # 'AAAA' on both sides is low-complexity, not a real TSD
+    seq = 'CGCG' + 'AAAA' + 'GGGGGGGG' + 'AAAA' + 'CGCG'
+    ins_start = 4 + 4 + 1
+    ins_end = ins_start + 8 - 1
+    assert gf.flanking_direct_repeat(seq, ins_start, ins_end) == 0
+
+
+def test_tsd_out_of_bounds_is_safe():
+    assert gf.flanking_direct_repeat('ACGT', 1, 4) == 0
+    assert gf.flanking_direct_repeat('', 1, 1) == 0
