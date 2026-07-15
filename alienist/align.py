@@ -47,6 +47,35 @@ def _read_fasta(path):
     return seqs
 
 
+# A tiled alignment guarantees that any feature no longer than the overlap is fully
+# contained in at least one tile (consecutive tiles start step=tile-overlap apart, so a
+# feature up to `overlap` bp always fits inside one window). Features longer than the
+# overlap that cross a tile boundary can be split and missed. This is the recommended
+# floor for the overlap: a typical bacterial gene plus a foreign insertion.
+_TILING_RECOMMENDED_MIN_OVERLAP = 5000
+
+
+def tiling_feature_guard(tile, overlap):
+    """Return (fatal_error, warnings) for a tiling configuration.
+
+    fatal_error is a string when the configuration cannot produce tiles at all
+    (overlap >= tile), else None. warnings is a list of advisory strings about the
+    largest feature the configuration guarantees to keep intact. Pure/testable."""
+    if overlap >= tile:
+        return (f'--tile ({tile}) must be larger than --tile_overlap ({overlap})', [])
+    warnings = []
+    warnings.append(
+        f'tiling keeps features up to the overlap ({overlap} bp) intact; a gene or '
+        f'insertion longer than {overlap} bp that crosses a tile boundary may be split '
+        f'and missed. Raise --tile_overlap above the largest expected feature if needed.')
+    if overlap < _TILING_RECOMMENDED_MIN_OVERLAP:
+        warnings.append(
+            f'--tile_overlap ({overlap}) is below the recommended {_TILING_RECOMMENDED_MIN_OVERLAP} bp; '
+            f'features between {overlap} and {_TILING_RECOMMENDED_MIN_OVERLAP} bp are at greater risk of '
+            f'being split across a tile boundary.')
+    return (None, warnings)
+
+
 def _validate_query_fasta(path, sample_bases=2000):
     """Lightweight sanity check of the blastx query FASTA. Returns an error string for a
     fatal problem (empty / no FASTA header), or None. Warns (does not fail) when the
@@ -92,7 +121,7 @@ def main(argv=None):
     # Fast whole-genome mode: tile long contigs so the per-query cap applies per tile (per region),
     # giving per-gene coverage without an exhaustive search over a single huge contig.
     argparser.add_argument('--tile',required=False,default=None,type=int,help='Tile contigs into windows of this many bp and align each tile, remapping hits back to genome coordinates. Makes whole-genome alignment fast with per-region coverage. Recommended ~50000 for bacterial genomes (default: off)')
-    argparser.add_argument('--tile_overlap',required=False,default=5000,type=int,help='Overlap (bp) between adjacent tiles, so genes/insertions near a tile boundary are fully contained in at least one tile (default: 5000)')
+    argparser.add_argument('--tile_overlap',required=False,default=5000,type=int,help='Overlap (bp) between adjacent tiles. This is the largest feature the tiling guarantees to keep intact: a gene or insertion up to this length is always fully contained in at least one tile, but anything longer that crosses a boundary may be split and missed. Set it above the largest expected gene+insertion (default: 5000)')
     # Performance / resource knobs (most relevant for large databases such as full TrEMBL)
     argparser.add_argument('--block_size',required=False,default=None,type=float,help='DIAMOND block size (-b), GB of query processed per block. Larger is faster but uses more RAM (default: DIAMOND default)')
     argparser.add_argument('--index_chunks',required=False,default=None,type=int,help='DIAMOND index chunks (-c). Fewer chunks (e.g. 1) is faster but uses more RAM (default: DIAMOND default)')
@@ -138,10 +167,13 @@ def main(argv=None):
     if args.tile:
         seqs = _read_fasta(query_file_path)
         regions = []
-        step = args.tile - args.tile_overlap
-        if step <= 0:
-            log.error('--tile must be larger than --tile_overlap')
+        fatal, tile_warnings = tiling_feature_guard(args.tile, args.tile_overlap)
+        if fatal:
+            log.error(fatal)
             return 1
+        for msg in tile_warnings:
+            log.warning(msg)
+        step = args.tile - args.tile_overlap
         for contig, seq in seqs.items():
             start = 1
             while start <= len(seq):

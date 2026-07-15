@@ -120,3 +120,26 @@ def test_parse_threads_gt_one_runs(tmp_path):
     assert rc == 0
     ri = json.loads((out / 'x.run_info.json').read_text())
     assert ri['execution_mode'] in ('sequential',) or ri['execution_mode'].startswith('fork')
+
+
+# ---- tiling feature guard --------------------------------------------------
+
+def test_tiling_guard_fatal_when_overlap_ge_tile():
+    fatal, warns = align_mod.tiling_feature_guard(500, 500)
+    assert fatal is not None and warns == []
+    fatal, _ = align_mod.tiling_feature_guard(500, 600)
+    assert fatal is not None
+
+
+def test_tiling_guard_warns_small_overlap():
+    fatal, warns = align_mod.tiling_feature_guard(50000, 1000)
+    assert fatal is None
+    text = ' '.join(warns)
+    assert 'up to the overlap (1000 bp)' in text          # states the guarantee
+    assert 'recommended' in text                           # flags the small overlap
+
+
+def test_tiling_guard_large_overlap_only_states_guarantee():
+    fatal, warns = align_mod.tiling_feature_guard(50000, 8000)
+    assert fatal is None
+    assert len(warns) == 1 and '8000 bp' in warns[0]       # guarantee only, no recommendation flag
