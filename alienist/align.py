@@ -55,6 +55,25 @@ def _read_fasta(path):
 _TILING_RECOMMENDED_MIN_OVERLAP = 5000
 
 
+# Adaptive tiling defaults (used by `--tile auto`). Tiling only helps when a contig is
+# longer than the tile: that is exactly when a per-query --max_target_seqs cap would drop
+# real per-gene hits on a single long contig. The 50 kb / 5 kb pair is the documented
+# recommendation for bacterial genomes.
+_TILE_AUTO_SIZE = 50000
+_TILE_AUTO_OVERLAP = 5000
+
+
+def choose_tiling(contig_lengths, tile=_TILE_AUTO_SIZE, overlap=_TILE_AUTO_OVERLAP):
+    """Pick a (tile, overlap) for `--tile auto` from the query contig lengths, or
+    (None, None) to skip tiling. Tiling is skipped when the longest contig already fits
+    in a single tile (no long contig to break up). Pure/testable."""
+    if not contig_lengths:
+        return (None, None)
+    if max(contig_lengths) <= tile:
+        return (None, None)
+    return (tile, overlap)
+
+
 def tiling_feature_guard(tile, overlap):
     """Return (fatal_error, warnings) for a tiling configuration.
 
@@ -120,7 +139,7 @@ def main(argv=None):
     argparser.add_argument('--max_target_seqs',required=False,default=0,type=int,help='Maximum target sequences reported PER QUERY SEQUENCE; 0 = exhaustive. For a whole-genome contig this is per-contig (not per-gene), so a low value drops real hits -> default 0. For speed on whole genomes use --tile (per-tile coverage) or the "screen" two-pass workflow (default: 0 = exhaustive)')
     # Fast whole-genome mode: tile long contigs so the per-query cap applies per tile (per region),
     # giving per-gene coverage without an exhaustive search over a single huge contig.
-    argparser.add_argument('--tile',required=False,default=None,type=int,help='Tile contigs into windows of this many bp and align each tile, remapping hits back to genome coordinates. Makes whole-genome alignment fast with per-region coverage. Recommended ~50000 for bacterial genomes (default: off)')
+    argparser.add_argument('--tile',required=False,default=None,help='Tile contigs into windows of this many bp and align each tile, remapping hits back to genome coordinates. Makes whole-genome alignment fast with per-region coverage. An integer sets the tile size (recommended ~50000 for bacterial genomes); "auto" picks a size from the genome (50000/5000, skipped when no contig exceeds one tile) (default: off)')
     argparser.add_argument('--tile_overlap',required=False,default=5000,type=int,help='Overlap (bp) between adjacent tiles. This is the largest feature the tiling guarantees to keep intact: a gene or insertion up to this length is always fully contained in at least one tile, but anything longer that crosses a boundary may be split and missed. Set it above the largest expected gene+insertion (default: 5000)')
     # Performance / resource knobs (most relevant for large databases such as full TrEMBL)
     argparser.add_argument('--block_size',required=False,default=None,type=float,help='DIAMOND block size (-b), GB of query processed per block. Larger is faster but uses more RAM (default: DIAMOND default)')
@@ -164,20 +183,37 @@ def main(argv=None):
     tile_origin = None        # tile header -> {contig, offset}
     diamond_query = query_file_path
     tmp_tiles = None
-    if args.tile:
+    # resolve --tile: an integer, "auto" (pick from the genome), or off (None)
+    tile_size = None
+    tile_overlap = args.tile_overlap
+    if args.tile is not None:
         seqs = _read_fasta(query_file_path)
+        if str(args.tile).lower() == 'auto':
+            tile_size, auto_overlap = choose_tiling([len(s) for s in seqs.values()])
+            if tile_size is None:
+                log.info('--tile auto: no contig exceeds a single tile; aligning whole (no tiling)')
+            else:
+                tile_overlap = auto_overlap
+                log.info(f'--tile auto: tile={tile_size} overlap={tile_overlap}')
+        else:
+            try:
+                tile_size = int(args.tile)
+            except (TypeError, ValueError):
+                log.error(f'--tile must be an integer or "auto" (got {args.tile!r})')
+                return 1
+    if tile_size:
         regions = []
-        fatal, tile_warnings = tiling_feature_guard(args.tile, args.tile_overlap)
+        fatal, tile_warnings = tiling_feature_guard(tile_size, tile_overlap)
         if fatal:
             log.error(fatal)
             return 1
         for msg in tile_warnings:
             log.warning(msg)
-        step = args.tile - args.tile_overlap
+        step = tile_size - tile_overlap
         for contig, seq in seqs.items():
             start = 1
             while start <= len(seq):
-                end = min(len(seq), start + args.tile - 1)
+                end = min(len(seq), start + tile_size - 1)
                 regions.append((contig, start, end))
                 if end >= len(seq):
                     break
@@ -188,7 +224,7 @@ def main(argv=None):
             tmp_tiles.write(f'>{header}\n{sub}\n')
         tmp_tiles.close()
         diamond_query = tmp_tiles.name
-        log.info(f'Tiling: {len(seqs)} contig(s) -> {len(regions)} tiles of {args.tile} bp (overlap {args.tile_overlap})')
+        log.info(f'Tiling: {len(seqs)} contig(s) -> {len(regions)} tiles of {tile_size} bp (overlap {tile_overlap})')
 
     ### Execute diamond blastx
     diamond_out = alignment_output_path if tile_origin is None else (alignment_output_path + '.tiles')
@@ -278,8 +314,9 @@ def main(argv=None):
             'evalue': evalue_threshold,
             'max_target_seqs': max_target_seqs,
             'threads': threads_to_use,
-            'tile': args.tile,
-            'tile_overlap': args.tile_overlap if args.tile else None,
+            'tile_requested': args.tile,
+            'tile': tile_size,
+            'tile_overlap': tile_overlap if tile_size else None,
         },
     }
     try:

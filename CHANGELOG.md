@@ -7,6 +7,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- **Adaptive tiling (`alienist align --tile auto`).** `--tile` now accepts `auto`, which
+  picks a tile size from the query genome: it tiles (50000/5000) only when a contig is
+  longer than one tile — exactly when a per-query `--max_target_seqs` cap would drop
+  per-gene hits on a long contig — and otherwise aligns whole. `--tile` still accepts an
+  explicit integer. The chosen values are recorded in the alignment provenance sidecar.
 - **Target-site-duplication (TSD) signal.** `.ins.tsv` gains a `flank_direct_repeat`
   column: the length of the direct repeat immediately flanking an identified insertion
   (0 when none). A short direct repeat on both sides of an inserted element is a hallmark

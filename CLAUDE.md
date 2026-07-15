@@ -156,7 +156,7 @@ Per run, written to `<output>/<basename>.*`:
 `nodes.dmp`/`names.dmp`) resolves family/genus by true rank and grades the foreign
 call by divergence rank (backward-compatible positional fallback when absent).
 `parse --composition_scan` adds the standalone compositional anomaly detector.
-`align --tile <bp>` is the fast whole-genome alignment mode (per-region hit cap via
+`align --tile <bp|auto>` is the fast whole-genome alignment mode (per-region hit cap via
 tiling + coordinate remap), an alternative to the exhaustive default.
 
 ## Testing

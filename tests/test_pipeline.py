@@ -110,3 +110,12 @@ def test_full_cli_pipeline(tmp_path):
         qs, qe = int(row[6]), int(row[7])
         assert 1 <= min(qs, qe) and max(qs, qe) <= contig_len, \
             f'FOREIGNP query coords {qs}-{qe} not remapped to genome (contig len {contig_len})'
+
+    # --- --tile auto: this small genome has no contig longer than a tile, so auto
+    #     skips tiling and aligns whole; the foreign gene is still detected ---------
+    aln_a = os.path.join(work, 'aln_auto.blast')
+    r = _alienist(work, 'align', '-q', genome, '-d', db, '-o', aln_a,
+                  '--sensitivity', 'more-sensitive', '--tile', 'auto')
+    assert r.returncode == 0, f'auto-tile align failed:\n{r.stderr}'
+    assert 'no contig exceeds a single tile' in (r.stdout + r.stderr)
+    assert any(ln.split('\t')[1] == 'FOREIGNP' for ln in open(aln_a).read().splitlines())
