@@ -7,6 +7,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- **Tiling feature guard.** `alienist align --tile` now warns that its `--tile_overlap`
+  is the largest feature the tiling guarantees to keep intact (a gene or insertion up to
+  that length is always fully contained in one tile; anything longer that crosses a tile
+  boundary can be split and missed), and flags an overlap below the recommended 5 kb. The
+  `--tile_overlap` help text documents the guarantee.
 - **Metadata-pipeline and tiling tests.** The previously untested `uniprot_to_sqlite`
   (`.dat` -> SQLite) and its `metadata` wrapper are now covered, including an end-to-end
   check that `parse` consumes the generated `.sql` metadata. A DIAMOND-gated tile-boundary
