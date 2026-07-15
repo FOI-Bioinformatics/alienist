@@ -90,3 +90,23 @@ def test_full_cli_pipeline(tmp_path):
     report_html = os.path.join(out, 'g.report.html')
     assert os.path.exists(report_html)
     assert 'Alienist report' in open(report_html).read()
+
+    # --- tiled align: hits remap to genome coordinates across tile boundaries -
+    # The foreign gene sits at roughly nt 331-627; tile=500/overlap=200 puts the
+    # 1-500 / 301-800 boundary near it. Tiling must still recover the FOREIGNP hit
+    # and remap its query coordinates back to genome space (not tile-local), which
+    # the overlap + remap_blast_coordinates path is responsible for.
+    aln_t = os.path.join(work, 'aln_tiled.blast')
+    r = _alienist(work, 'align', '-q', genome, '-d', db, '-o', aln_t,
+                  '--sensitivity', 'more-sensitive', '--tile', '500', '--tile_overlap', '200')
+    assert r.returncode == 0, f'tiled align failed:\n{r.stderr}'
+    contig_len = len(contig)
+    foreign_rows = [ln.split('\t') for ln in open(aln_t).read().splitlines()
+                    if ln.split('\t')[1] == 'FOREIGNP']
+    assert foreign_rows, 'FOREIGNP hit lost by tiling'
+    for row in foreign_rows:
+        # qseqid is the original contig, not a tile header; coords are within the genome
+        assert row[0] == 'ctg1'
+        qs, qe = int(row[6]), int(row[7])
+        assert 1 <= min(qs, qe) and max(qs, qe) <= contig_len, \
+            f'FOREIGNP query coords {qs}-{qe} not remapped to genome (contig len {contig_len})'

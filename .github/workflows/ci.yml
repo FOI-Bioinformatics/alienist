@@ -62,4 +62,6 @@ jobs:
           pip install -e ".[test]"
 
       - name: Run full test suite (including two-pass integration)
-        run: python -m pytest -q
+        # With a real DIAMOND the align/build/cluster/screen paths are exercised too,
+        # so this job carries a higher coverage floor than the no-DIAMOND `test` job.
+        run: python -m pytest -q --cov=alienist --cov-report=term-missing --cov-fail-under=65
