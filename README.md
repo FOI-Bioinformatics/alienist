@@ -121,7 +121,7 @@ Per run, written to `<output>/<basename>.*`:
 | `<basename>.calls_overview.tsv` | Call counts |
 | `<basename>.summary.txt` | Human-readable run summary |
 | `<basename>.run_info.json` | Provenance manifest: version, command, input SHA-256 checksums, DIAMOND version and command (from the align sidecar), full parameters, the effective scoring parameters, execution environment (Python/platform/git), and counts |
-| `<basename>.composition.tsv` | Sliding-window compositional anomaly scan (only with `--composition_scan`) |
+| `<basename>.composition.tsv` | Sliding-window compositional anomaly scan (on by default with `--query`; disable with `--no_composition_scan`) |
 | `<basename>.region_taxonomy.tsv` | Per-region nucleotide classification (only with `alienist classify`) |
 | `<basename>.report.html` | Interactive report (only with `alienist report`) |
 
@@ -132,10 +132,12 @@ Per run, written to `<output>/<basename>.*`:
   far the donor and host diverge (`divergence_rank`, `foreign_call` =
   foreign/suspect/native). Without it, family/genus fall back to the positional
   last-two lineage entries.
-- `--composition_scan` (requires `--query`) writes a sliding-window
-  GC/tetranucleotide anomaly scan (`<basename>.composition.tsv`) that flags
-  compositionally atypical regions independent of protein hits, complementing the
-  protein-family foreign detection.
+- The sliding-window GC/tetranucleotide anomaly scan (`<basename>.composition.tsv`)
+  runs by default when `--query` is given, flagging compositionally atypical regions
+  independent of protein hits. This catches non-coding foreign DNA the protein search
+  misses -- genomic islands, prophage, intergenic inserts -- which on the benchmark are
+  the only foreign regions found in several cases. Compositional-only anomalies stay
+  low-confidence candidates unless corroborated. Disable with `--no_composition_scan`.
 - The unified foreign-region caller is on by default (disable with
   `--no_foreign_regions`; `--region_merge_gap` coalesces adjacent features).
   `--min_donor_identity` admits a divergent foreign organism — matched only to a

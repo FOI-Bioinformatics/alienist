@@ -81,3 +81,15 @@ def test_align_missing_diamond_binary_returns_nonzero(tmp_path):
                        capture_output=True, text=True, env=env)
     assert r.returncode == 1
     assert 'DIAMOND not found' in (r.stdout + r.stderr)
+
+
+# ---- screen: composition scan runs by default in the thorough workflow ------
+
+def test_screen_final_parse_runs_composition_by_default():
+    from alienist import screen
+    # parse runs composition by default, so no extra flag when enabled and no sourmash
+    assert screen.final_parse_extra_flags(None, True) == []
+    # opt-out passes --no_composition_scan through to parse
+    assert screen.final_parse_extra_flags(None, False) == ['--no_composition_scan']
+    # with sourmash: the nucleotide-layer ROIs are emitted (composition still default-on)
+    assert screen.final_parse_extra_flags(['gtdb.zip'], True) == ['--emit_ins_regions']

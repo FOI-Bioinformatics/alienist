@@ -78,6 +78,19 @@ def _read_blast_rows(path):
     return rows
 
 
+def final_parse_extra_flags(sourmash_db, composition_scan):
+    """Extra flags for screen's final parse. parse runs the compositional anomaly scan by
+    default (broadening detection to non-coding foreign DNA the protein search misses), so
+    this only opts OUT when requested; the nucleotide layer's ROIs (--emit_ins_regions) are
+    added when a sourmash database is supplied. Pure/testable."""
+    flags = []
+    if not composition_scan:
+        flags.append('--no_composition_scan')
+    if sourmash_db:
+        flags.append('--emit_ins_regions')
+    return flags
+
+
 def main(argv=None):
     logging.basicConfig(level=logging.INFO, format='[%(levelname)s] %(message)s')
 
@@ -103,6 +116,7 @@ def main(argv=None):
     argparser.add_argument('--do_not_split_id', required=False, default=False, action='store_true', help='Passed through to parse (see parse --help)')
     argparser.add_argument('--keep_intermediate', required=False, default=False, action='store_true', help='Keep the intermediate work directory (default: remove it)')
     argparser.add_argument('--sourmash_db', required=False, default=None, nargs='+', help='Optional: after the final parse, run "alienist classify" on the flagged regions against one or more sourmash nucleotide databases (e.g. GTDB + NCBI-viruses) to name foreign DNA with no protein hit (requires the "classify" extra)')
+    argparser.add_argument('--no_composition_scan', required=False, default=False, action='store_true', help='Do not run the compositional anomaly scan in the final parse. By default screen (the thorough workflow) runs it to detect non-coding foreign DNA the protein search misses (default: run it)')
 
     args = argparser.parse_args(argv)
 
@@ -146,8 +160,10 @@ def main(argv=None):
 
     ### Parse pass 1 to assign organisms and emit unidentified-insertion regions
     log.info('Parsing fast pass and emitting candidate insertion regions')
+    # pass 1 only needs the candidate ROIs; skip the composition scan (it re-runs, with the
+    # full genome context, in the final parse) and it has no --query here anyway
     rc = _run_module('parse', ['-i', pass1_blast, '-s', args.metadata, '-o', pass1_parse_dir,
-                               '-b', 'p1', '--emit_ins_regions'] + common_parse_format).returncode
+                               '-b', 'p1', '--emit_ins_regions', '--no_composition_scan'] + common_parse_format).returncode
     if rc != 0:
         log.error('Parsing of the fast pass failed')
         return rc
@@ -183,9 +199,7 @@ def main(argv=None):
     log.info('Final analysis on the merged alignments')
     final_args = ['-i', merged_blast, '-s', args.metadata, '-o', args.output, '-b', args.basename,
                   '--query', args.query] + common_parse_format
-    if args.sourmash_db:
-        # emit the ROIs the nucleotide layer needs (unidentified insertions + anomalous windows)
-        final_args += ['--emit_ins_regions', '--composition_scan']
+    final_args += final_parse_extra_flags(args.sourmash_db, not args.no_composition_scan)
     rc = _run_module('parse', final_args).returncode
     if rc != 0:
         log.error('Final parse failed')

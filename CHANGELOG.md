@@ -45,6 +45,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   coordinates. The integration CI job now enforces a coverage floor (65%).
 
 ### Changed
+- **The compositional anomaly scan now runs by default** (when `--query` is given), rather
+  than only with `--composition_scan`; disable it with `--no_composition_scan`. It detects
+  non-coding foreign DNA the protein search misses -- genomic islands, prophage,
+  intergenic inserts. On the regenerated benchmark this is decisive: three of the five
+  cases (a CRISPR/Cas9 knock-in and the *E. coli* MG1655 / *Salmonella* LT2 genomic
+  islands) have **no** confident foreign region without it. Verified non-regressing across
+  all five cases -- every high/medium region called with the scan off is still covered by
+  a high/medium region with it on (composition merges and raises, it never drops a call);
+  compositional-only anomalies remain low-confidence unless corroborated. `screen` runs
+  the scan in its final parse for the same reason (`alienist/screen.py`). The old
+  `--composition_scan` flag is accepted but redundant.
+
 - **Robustness hardening.** `parse` no longer aborts when some alignment subject IDs are
   absent from the metadata (those hits are skipped with a warning; only a total mismatch
   is fatal), and the SQLite metadata loader skips rows with a missing/malformed
