@@ -117,7 +117,8 @@ Per run, written to `<output>/<basename>.*`:
   damped by host assignment confidence; `region_*` weights in `STAT_PARAMS` are
   calibratable. Off with `--no_foreign_regions`; `--region_merge_gap` coalesces features.
   `--min_donor_identity` lets a divergent foreign organism (below `--expected_ident`) win
-  its range and appear here
+  its range and appear here. A target-site duplication flanking a foreign insert adds a
+  bounded corroboration bonus (`tsd` column; `region_tsd_bonus`)
 - `.ins.tsv` - identified foreign insertions with GC deviation + `tetra_zscore`, a
   `confidence`/`call` plus `n_signals`/`evidence` (which signals contributed), a
   `mobility_evidence` tag (integrase/transposase/recombinase/phage/conjugation, from

@@ -79,7 +79,7 @@ def _host_confidence_factor(host_confidence):
 
 
 def score_region(tax_distance, host_confidence, gc_z, tetra_z, mobility,
-                 nucleotide_relation, params=None):
+                 nucleotide_relation, tsd=False, params=None):
     """Fused foreign-evidence index in [0, 1] (NOT a probability) plus a call label,
     the number of contributing signals, and which signals contributed.
 
@@ -93,6 +93,8 @@ def score_region(tax_distance, host_confidence, gc_z, tetra_z, mobility,
     Corroborating signals (bounded additive bonuses; cannot reach a high call alone):
       - mobility:            a mobility gene / element overlaps the region (truthy).
       - nucleotide_relation: 'foreign' (bonus), 'host' or '' (none) from the sourmash layer.
+      - tsd:                 a target-site duplication flanks the region (truthy), the
+                             structural hallmark of transposon/IS integration.
 
     Returns (score, call, n_signals, evidence) where evidence is a comma-joined list of
     the contributing signal names and call is 'high'/'medium'/'low'.
@@ -134,6 +136,9 @@ def score_region(tax_distance, host_confidence, gc_z, tetra_z, mobility,
     if nucleotide_relation == 'foreign':
         score += P['region_nucleotide_bonus']
         contributing.append('nucleotide')
+    if tsd:
+        score += P['region_tsd_bonus']
+        contributing.append('tsd')
 
     score = round(max(0.0, min(score, 1.0)), 4)
     if score >= P['region_high']:

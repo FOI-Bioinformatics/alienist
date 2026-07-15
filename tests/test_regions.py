@@ -107,6 +107,17 @@ def test_score_mobility_and_nucleotide_boost_a_primary_signal():
         gf._STAT_DEFAULTS['region_mobility_bonus'] + gf._STAT_DEFAULTS['region_nucleotide_bonus'], 4)
 
 
+def test_score_tsd_boosts_a_primary_signal():
+    base = regions.score_region(0.5, 'high', 2.0, 2.0, '', '', params=gf._STAT_DEFAULTS)[0]
+    boosted, _, _, ev = regions.score_region(0.5, 'high', 2.0, 2.0, '', '', tsd=True,
+                                             params=gf._STAT_DEFAULTS)
+    assert round(boosted - base, 4) == round(gf._STAT_DEFAULTS['region_tsd_bonus'], 4)
+    assert 'tsd' in ev
+    # a bonus alone cannot manufacture a call from nothing
+    assert regions.score_region(None, '', None, None, '', '', tsd=True,
+                                params=gf._STAT_DEFAULTS)[0] == gf._STAT_DEFAULTS['region_tsd_bonus']
+
+
 def test_score_no_signals_is_low_zero():
     score, call, n, ev = regions.score_region(None, '', None, None, '', '')
     assert score == 0.0 and call == 'low' and n == 0 and ev == ''

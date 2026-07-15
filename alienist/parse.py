@@ -1405,7 +1405,8 @@ def main(argv=None):
                         region_features.append({'contig':qname,'start':qcoords[0],'end':qcoords[-1],
                                                 'etype':'insertion','tax_distance':tax_distance,
                                                 'donor_org':ins_taxid_name,'donor_family':ins_family,
-                                                'tetra_z':tetra_z,'mobility':mobility,'ins_name':insertion_name})
+                                                'tetra_z':tetra_z,'mobility':mobility,
+                                                'tsd':bool(tsd),'ins_name':insertion_name})
 
     ## Standalone compositional anomaly scan (independent of protein hits)
     if composition_scan:
@@ -1531,7 +1532,7 @@ def main(argv=None):
         with open(output_path+'/'+output_basename+'.foreign_regions.tsv','w') as nf_fr:
             header = ['contig','start','end','length','evidence_types','n_evidence',
                       'top_donor_organism','top_donor_family','host_family','host_confidence',
-                      'gc_z','tetra_z','mobility','nucleotide_taxon','taxonomic_distance',
+                      'gc_z','tetra_z','mobility','tsd','nucleotide_taxon','taxonomic_distance',
                       'confidence','call']
             nf_fr.write('\t'.join(header)+'\n')
             scored_rows = []
@@ -1556,14 +1557,15 @@ def main(argv=None):
                 gc_z = round(max(gc_zs),3) if gc_zs else None
                 tetra_z = round(max(tetra_zs),3) if tetra_zs else None
                 mobility = next((f.get('mobility') for f in feats if f.get('mobility')), '')
+                tsd_flag = any(f.get('tsd') for f in feats)
                 nucleotide_relation = ''   # populated downstream by `alienist classify`
                 score, call, n_sig, evidence = regions_module.score_region(
-                    tax_distance, host_conf, gc_z, tetra_z, mobility, nucleotide_relation)
+                    tax_distance, host_conf, gc_z, tetra_z, mobility, nucleotide_relation, tsd=tsd_flag)
                 length = reg['end']-reg['start']+1
                 scored_rows.append((score, [reg['contig'],reg['start'],reg['end'],length,
                     ','.join(reg['etypes']),n_sig,top_donor_org,top_donor_family,host_family,host_conf,
                     gc_z if gc_z is not None else '', tetra_z if tetra_z is not None else '',
-                    mobility, nucleotide_relation,
+                    mobility, 'yes' if tsd_flag else '', nucleotide_relation,
                     tax_distance if tax_distance is not None else '', score, call]))
                 summary_foreign_regions.append({'contig':reg['contig'],'start':reg['start'],
                     'end':reg['end'],'call':call,'confidence':score,'etypes':reg['etypes'],
