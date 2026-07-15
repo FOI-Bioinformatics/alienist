@@ -353,3 +353,19 @@ def test_tsd_rejects_homopolymer_flanks():
 def test_tsd_out_of_bounds_is_safe():
     assert gf.flanking_direct_repeat('ACGT', 1, 4) == 0
     assert gf.flanking_direct_repeat('', 1, 1) == 0
+
+
+def test_tsd_rejects_periodic_background():
+    # a perfectly periodic region (tandem 'ACGT') must not be read as a TSD: the
+    # flanks match only because the whole region repeats, not because of a duplication
+    seq = 'ACGT' * 100
+    # element spans the middle; flanks are part of the same periodic run
+    assert gf.flanking_direct_repeat(seq, 121, 240) == 0
+
+
+def test_tsd_still_detected_next_to_distinct_element():
+    tsd = 'ACGTA'
+    seq = 'TTTT' + tsd + 'GGCCGGCCAT' + tsd + 'CCCC'   # element differs from the TSD
+    ins_start = len('TTTT') + len(tsd) + 1
+    ins_end = ins_start + len('GGCCGGCCAT') - 1
+    assert gf.flanking_direct_repeat(seq, ins_start, ins_end) == 5

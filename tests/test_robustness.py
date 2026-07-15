@@ -164,9 +164,12 @@ def test_ins_tsv_reports_flanking_direct_repeat(tmp_path):
     meta.write_text('\n'.join([
         'id\ttaxonomy_id\torganism\torganism_classification\tsequence_length',
         f'HOSTP\t100\tHost\t{eco}\t80', f'FOREIGNP\t200\tForeign\t{bac}\t40']) + '\n')
-    # query FASTA with a 5 bp target-site duplication flanking the element [121, 240]
-    seq = list('ACGT' * 100)                 # 400 bp valid DNA
-    tsd = 'ACGTA'
+    # query FASTA with a 5 bp target-site duplication flanking the element [121, 240].
+    # Use non-periodic DNA (a periodic background would be correctly rejected as a
+    # pseudo-TSD), then plant the same repeat immediately 5' and 3' of the element.
+    from _synth import random_dna
+    seq = list(random_dna(4242, 400, gc=0.5))
+    tsd = 'GTCAG'
     seq[115:120] = list(tsd)                  # immediately 5' of position 121
     seq[240:245] = list(tsd)                  # immediately 3' of position 240
     genome = tmp_path / 'genome.fasta'

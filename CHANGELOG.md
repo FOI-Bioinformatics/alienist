@@ -13,11 +13,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   per-gene hits on a long contig — and otherwise aligns whole. `--tile` still accepts an
   explicit integer. The chosen values are recorded in the alignment provenance sidecar.
 - **Target-site-duplication (TSD) signal.** `.ins.tsv` gains a `flank_direct_repeat`
-  column: the length of the direct repeat immediately flanking an identified insertion
-  (0 when none). A short direct repeat on both sides of an inserted element is a hallmark
-  of transposon / IS-element integration. This is a reporting-only structural
+  column: the length of the direct repeat (2-12 bp) immediately flanking an identified
+  insertion (0 when none). A short direct repeat on both sides of an inserted element is
+  a hallmark of transposon / IS-element integration. This is a reporting-only structural
   corroboration column (not fed into the confidence score, so calls are unchanged); it
-  requires `--query`. New pure `global_functions.flanking_direct_repeat`.
+  requires `--query`. New pure `global_functions.flanking_direct_repeat`, which rejects
+  homopolymer and periodic-background pseudo-repeats (a tandem-repeat region does not
+  count as a TSD).
 - **Tiling feature guard.** `alienist align --tile` now warns that its `--tile_overlap`
   is the largest feature the tiling guarantees to keep intact (a gene or insertion up to
   that length is always fully contained in one tile; anything longer that crosses a tile
