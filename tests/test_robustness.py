@@ -203,3 +203,39 @@ def test_align_rejects_bad_tile_value(tmp_path):
     r = _run('alienist.align', ['-q', str(q), '-d', str(d), '-o', str(tmp_path / 'o'),
                                  '--tile', 'notanumber'])
     assert r.returncode == 1 and 'integer or "auto"' in (r.stdout + r.stderr)
+
+
+# ---- codon-usage bias reported end-to-end ----------------------------------
+
+def test_ins_tsv_reports_codon_bias(tmp_path):
+    import alienist.parse as parse
+    from alienist import global_functions as gf
+    eco = 'Bacteria;Proteobacteria;Gammaproteobacteria;Enterobacterales;Enterobacteriaceae;Escherichia'
+    bac = 'Bacteria;Firmicutes;Bacilli;Bacillales;Bacillaceae;Bacillus'
+    # host gene with an 80-codon reference gap (a 240 bp insert -> >= min_codons)
+    hq = 'M' * 40 + 'L' * 80 + 'M' * 40
+    hr = 'M' * 40 + '-' * 80 + 'M' * 40
+    blast = tmp_path / 'aln.blast'
+    blast.write_text('\n'.join([
+        '\t'.join(map(str, ['ctg1', 'HOSTP', 70.0, 160, 0, 1, 1, 480, 1, 160, 1e-50, 200.0, '+', hq, hr])),
+        '\t'.join(map(str, ['ctg1', 'FOREIGNP', 100.0, 80, 0, 0, 121, 360, 1, 80, 1e-40, 150.0, '+', 'L' * 80, 'L' * 80])),
+    ]) + '\n')
+    meta = tmp_path / 'metadata.tsv'
+    meta.write_text('\n'.join([
+        'id\ttaxonomy_id\torganism\torganism_classification\tsequence_length',
+        f'HOSTP\t100\tHost\t{eco}\t160', f'FOREIGNP\t200\tForeign\t{bac}\t80']) + '\n')
+    # host regions use Leu codon CTG, the insert uses Leu codon TTA -> a codon-usage
+    # difference the metric must pick up (same amino acid, different synonymous codon)
+    seq = ['CTG'] * 40 + ['TTA'] * 80 + ['CTG'] * 40      # 480 bp, 160 codons
+    genome = tmp_path / 'genome.fasta'
+    genome.write_text('>ctg1\n' + ''.join(seq) + 'AAAA\n')
+    out = tmp_path / 'out'
+    rc = parse.main(['-i', str(blast), '-s', str(meta), '-o', str(out), '-b', 'x',
+                     '--metadata_format', 'tsv', '--query', str(genome)])
+    assert rc == 0
+    rows = gf.read_tsv(str(out / 'x.ins.tsv'))
+    foreign = [r for r in rows if r['ins_name'] == 'FOREIGNP']
+    assert foreign, 'insertion not detected'
+    cb = foreign[0]['codon_bias']
+    assert cb != '', 'codon_bias not populated'
+    assert 0.0 < float(cb) <= 1.0
