@@ -174,18 +174,11 @@ def main(argv=None):
     if query_error:
         log.error(f'invalid query file {query_file_path}: {query_error}')
         return 1
-    if shutil.which('diamond') is None:
-        log.error('DIAMOND not found on PATH. Install it (e.g. `mamba install -c bioconda diamond`) '
-                  'and ensure `diamond` is callable.')
-        return 1
-
-    ## Tiling: rewrite the query into overlapping tiles so the per-query cap is per-region.
-    tile_origin = None        # tile header -> {contig, offset}
-    diamond_query = query_file_path
-    tmp_tiles = None
-    # resolve --tile: an integer, "auto" (pick from the genome), or off (None)
+    # resolve --tile (an integer, "auto", or off) as part of input validation, before the
+    # external-tool check, so a bad --tile value is reported regardless of DIAMOND presence
     tile_size = None
     tile_overlap = args.tile_overlap
+    seqs = None
     if args.tile is not None:
         seqs = _read_fasta(query_file_path)
         if str(args.tile).lower() == 'auto':
@@ -201,6 +194,15 @@ def main(argv=None):
             except (TypeError, ValueError):
                 log.error(f'--tile must be an integer or "auto" (got {args.tile!r})')
                 return 1
+    if shutil.which('diamond') is None:
+        log.error('DIAMOND not found on PATH. Install it (e.g. `mamba install -c bioconda diamond`) '
+                  'and ensure `diamond` is callable.')
+        return 1
+
+    ## Tiling: rewrite the query into overlapping tiles so the per-query cap is per-region.
+    tile_origin = None        # tile header -> {contig, offset}
+    diamond_query = query_file_path
+    tmp_tiles = None
     if tile_size:
         regions = []
         fatal, tile_warnings = tiling_feature_guard(tile_size, tile_overlap)
