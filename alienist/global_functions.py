@@ -158,6 +158,7 @@ _STAT_DEFAULTS = {
     'region_weight_composition': 0.4,  # GC / tetranucleotide window z of the region
     'region_mobility_bonus': 0.15,     # additive bonus when a mobility gene / element overlaps
     'region_nucleotide_bonus': 0.20,   # additive bonus when the nucleotide layer calls it foreign-to-host
+    'region_tsd_bonus': 0.10,          # additive bonus when a target-site duplication flanks the region
     'region_high': 0.60,               # fused score >= -> 'high'
     'region_medium': 0.35,             # fused score >= -> 'medium', else 'low'
     # a compositional anomaly with no taxonomic / protein corroboration is a weak,

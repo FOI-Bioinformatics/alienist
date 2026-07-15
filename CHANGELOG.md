@@ -15,11 +15,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Target-site-duplication (TSD) signal.** `.ins.tsv` gains a `flank_direct_repeat`
   column: the length of the direct repeat (2-12 bp) immediately flanking an identified
   insertion (0 when none). A short direct repeat on both sides of an inserted element is
-  a hallmark of transposon / IS-element integration. This is a reporting-only structural
-  corroboration column (not fed into the confidence score, so calls are unchanged); it
-  requires `--query`. New pure `global_functions.flanking_direct_repeat`, which rejects
-  homopolymer and periodic-background pseudo-repeats (a tandem-repeat region does not
-  count as a TSD).
+  a hallmark of transposon / IS-element integration. New pure
+  `global_functions.flanking_direct_repeat`, which rejects homopolymer and
+  periodic-background pseudo-repeats (a tandem-repeat region does not count as a TSD);
+  requires `--query`.
+  The foreign-region caller now folds a TSD into its score as a bounded corroboration
+  bonus (`region_tsd_bonus`, surfaced in a `tsd` column of `.foreign_regions.tsv`). This
+  is strictly non-regressing: a TSD is only computed for insertions already called
+  foreign/suspect, so the bonus can only raise the confidence of an already-flagged
+  region -- it never removes a call nor flags native DNA. Verified on the engineered
+  benchmark (identical high/medium calls and confidences).
 - **Tiling feature guard.** `alienist align --tile` now warns that its `--tile_overlap`
   is the largest feature the tiling guarantees to keep intact (a gene or insertion up to
   that length is always fully contained in one tile; anything longer that crosses a tile
