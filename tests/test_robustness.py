@@ -143,3 +143,40 @@ def test_tiling_guard_large_overlap_only_states_guarantee():
     fatal, warns = align_mod.tiling_feature_guard(50000, 8000)
     assert fatal is None
     assert len(warns) == 1 and '8000 bp' in warns[0]       # guarantee only, no recommendation flag
+
+
+# ---- target-site duplication reported end-to-end ---------------------------
+
+def test_ins_tsv_reports_flanking_direct_repeat(tmp_path):
+    import alienist.parse as parse
+    from alienist import global_functions as gf
+    eco = 'Bacteria;Proteobacteria;Gammaproteobacteria;Enterobacterales;Enterobacteriaceae;Escherichia'
+    bac = 'Bacteria;Firmicutes;Bacilli;Bacillales;Bacillaceae;Bacillus'
+    hq = 'M' * 40 + 'I' * 40 + 'M' * 40
+    hr = 'M' * 40 + '-' * 40 + 'M' * 40
+    blast = tmp_path / 'aln.blast'
+    blast.write_text('\n'.join([
+        '\t'.join(map(str, ['ctg1', 'HOSTP', 70.0, 120, 0, 1, 1, 360, 1, 80, 1e-50, 200.0, '+', hq, hr])),
+        # donor element occupies query 121..240
+        '\t'.join(map(str, ['ctg1', 'FOREIGNP', 98.0, 40, 0, 0, 121, 240, 1, 40, 1e-40, 150.0, '+', 'F' * 40, 'F' * 40])),
+    ]) + '\n')
+    meta = tmp_path / 'metadata.tsv'
+    meta.write_text('\n'.join([
+        'id\ttaxonomy_id\torganism\torganism_classification\tsequence_length',
+        f'HOSTP\t100\tHost\t{eco}\t80', f'FOREIGNP\t200\tForeign\t{bac}\t40']) + '\n')
+    # query FASTA with a 5 bp target-site duplication flanking the element [121, 240]
+    seq = list('ACGT' * 100)                 # 400 bp valid DNA
+    tsd = 'ACGTA'
+    seq[115:120] = list(tsd)                  # immediately 5' of position 121
+    seq[240:245] = list(tsd)                  # immediately 3' of position 240
+    genome = tmp_path / 'genome.fasta'
+    genome.write_text('>ctg1\n' + ''.join(seq) + '\n')
+    out = tmp_path / 'out'
+    rc = parse.main(['-i', str(blast), '-s', str(meta), '-o', str(out), '-b', 'x',
+                     '--metadata_format', 'tsv', '--query', str(genome)])
+    assert rc == 0
+    rows = gf.read_tsv(str(out / 'x.ins.tsv'))
+    foreign = [r for r in rows if r['ins_name'] == 'FOREIGNP']
+    assert foreign, 'foreign insertion not detected'
+    assert 'flank_direct_repeat' in foreign[0]
+    assert int(foreign[0]['flank_direct_repeat']) == 5

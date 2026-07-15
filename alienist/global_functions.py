@@ -293,6 +293,33 @@ def mobility_evidence(text):
     return ''
 
 
+### Target-site duplication (structural mobile-element signal)
+def flanking_direct_repeat(sequence, ins_start, ins_end, min_len=3, max_len=20):
+    """Length of the direct repeat immediately flanking an insertion, or 0.
+
+    A transposon / IS element duplicates a short target site on insertion, so the
+    inserted block is flanked by identical direct repeats (a target-site duplication,
+    TSD). Given the host contig `sequence` and the insertion's 1-based inclusive query
+    span [ins_start, ins_end], this returns the length of the longest exact direct
+    repeat (between min_len and max_len bp) shared by the sequence immediately 5' and 3'
+    of the insertion, or 0 when there is none. Low-complexity (single-base) repeats are
+    rejected to avoid homopolymer false positives. Pure/testable; reporting-only signal
+    (not fed into the confidence score)."""
+    seq = str(sequence).upper()
+    n = len(seq)
+    left_end = ins_start - 1          # element occupies 0-based [left_end, ins_end)
+    if left_end < 0 or ins_end > n:
+        return 0
+    for k in range(max_len, min_len - 1, -1):
+        if left_end - k < 0 or ins_end + k > n:
+            continue
+        left = seq[left_end - k:left_end]
+        right = seq[ins_end:ins_end + k]
+        if left == right and len(set(left)) >= 2:
+            return k
+    return 0
+
+
 ### GC content
 def gc_content(sequence):
     """Compute GC fraction of a nucleotide sequence. Ambiguous bases (N) are excluded."""
