@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-07-16
+
 ### Added
 - **Codon-usage bias signal.** `.ins.tsv` gains a `codon_bias` column: a synonymous
   codon-usage distance in [0,1] between an identified insertion and the host genome's
