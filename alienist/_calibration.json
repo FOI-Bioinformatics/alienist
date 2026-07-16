@@ -10,7 +10,8 @@
       "region_nucleotide_bonus",
       "region_weight_composition",
       "region_weight_taxonomy"
-    ]
+    ],
+    "revalidated": "2026-07-15: re-run against the benchmark regenerated with the current parser (composition scan on, 588 labelled regions / 73 true). The F1-max search proposed region_weight_taxonomy 0.6->0.4, but that gives IDENTICAL benchmark precision/recall at both call thresholds (no true region demoted) while risking lower scores for taxonomy-driven cross-family calls the benchmark under-represents, so it was not adopted. All committed values re-confirmed; insertion thresholds kept at defaults (only 1 true labelled insertion, below the minimum). See docs/2026-07-15-recalibration.md."
   },
   "region_composition_only_cap": 0.3,
   "region_high": 0.6,
