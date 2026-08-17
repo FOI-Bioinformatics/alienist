@@ -255,6 +255,7 @@ class InsertionCase:
         self._proteins = {}             # id -> (seqlen, Organism)
         self._regions = {}              # contig -> list of (start, end, gc) for FASTA
         self._contig_gc = {}            # contig -> background gc
+        self._tsds = {}                 # contig -> list of (start, end, repeat) to plant
         self.truth = {'foreign': [], 'non_foreign': []}
 
     def add_host_contig(self, contig, host_id, host_org, q0=1, host_gc=0.40):
@@ -269,22 +270,51 @@ class InsertionCase:
         self._contig_gc[contig] = host_gc
 
     def add_insertion(self, contig, host_id, host_org, donor_id, donor_org,
-                      q0=1, host_gc=0.40, ins_gc=0.40, strand='+', expect_foreign=True):
+                      q0=1, host_gc=0.40, ins_gc=0.40, strand='+', expect_foreign=True,
+                      upstream_query_gaps=0, plant_tsd=None, donor_codons=(0, 40),
+                      identified=True):
+        """One host gene interrupted by a 120 nt inserted element.
+
+        upstream_query_gaps=N inserts N query-gap columns (reference residues
+        the query lacks) upstream of the insertion in the host HSP; the MSA
+        column frame then drifts 3*N nt from the true content coordinates,
+        while the element still occupies query [q0+120, q0+239]. plant_tsd
+        writes that exact repeat immediately 5' and 3' of the element in the
+        generated FASTA (a target-site duplication at the element boundaries).
+        donor_codons=(first, n) aligns the donor protein to only n codons of
+        the element starting at codon `first` (a partial-donor HSP whose span
+        differs from the element's)."""
         ins_a, ins_b = q0 + 120, q0 + 239          # inserted region (query coords)
-        # host: gapped alignment spanning q0..q0+359, reference 1..80
-        self._rows.append(blast_row([contig, host_id, 99.0, 120, 0, 1, q0, q0 + 359,
-                                     1, 80, 1e-50, 200.0, '+', self.HOST_QSEQ, self.HOST_RSEQ]))
-        # donor: matches the inserted region fully (high within-window identity)
-        if strand == '+':
-            qs, qe = ins_a, ins_b
+        n_gaps = upstream_query_gaps
+        if n_gaps:
+            host_qseq = 'M' * 40 + '-' * n_gaps + 'I' * 40 + 'M' * 40
+            host_rseq = 'M' * (40 + n_gaps) + '-' * 40 + 'M' * 40
+            host_rlen = 80 + n_gaps
         else:
-            qs, qe = ins_b, ins_a                  # DIAMOND reports qstart>qend on minus strand
-        self._rows.append(blast_row([contig, donor_id, 100.0, 40, 0, 0, qs, qe,
-                                     1, 40, 1e-40, 150.0, strand, 'F' * 40, 'F' * 40]))
-        self._proteins[host_id] = (80, host_org)
-        self._proteins[donor_id] = (40, donor_org)
+            host_qseq, host_rseq, host_rlen = self.HOST_QSEQ, self.HOST_RSEQ, 80
+        # host: gapped alignment spanning q0..q0+359
+        self._rows.append(blast_row([contig, host_id, 99.0, 120, 0, 1, q0, q0 + 359,
+                                     1, host_rlen, 1e-50, 200.0, '+', host_qseq, host_rseq]))
+        # donor: matches (part of) the inserted region with high within-window
+        # identity. identified=False omits it, leaving the insertion unidentified
+        # (the .ins_regions.tsv ROI path used by screen's sensitive pass).
+        if identified:
+            first_codon, n_codons = donor_codons
+            dqs = ins_a + first_codon * 3
+            dqe = dqs + n_codons * 3 - 1
+            if strand == '+':
+                qs, qe = dqs, dqe
+            else:
+                qs, qe = dqe, dqs                  # DIAMOND reports qstart>qend on minus strand
+            self._rows.append(blast_row([contig, donor_id, 100.0, n_codons, 0, 0, qs, qe,
+                                         1, n_codons, 1e-40, 150.0, strand,
+                                         'F' * n_codons, 'F' * n_codons]))
+            self._proteins[donor_id] = (40, donor_org)
+        self._proteins[host_id] = (host_rlen, host_org)
         self._regions.setdefault(contig, []).append((ins_a, ins_b, ins_gc))
         self._contig_gc[contig] = host_gc
+        if plant_tsd:
+            self._tsds.setdefault(contig, []).append((ins_a, ins_b, plant_tsd))
         (self.truth['foreign'] if expect_foreign else self.truth['non_foreign']).append(
             {'contig': contig, 'donor': donor_id, 'site': host_id})
 
@@ -307,6 +337,11 @@ class InsertionCase:
                 for i, (s, e, gc) in enumerate(regions):
                     block = random_dna(900 + i, e - s + 1, gc=gc)
                     seq[s - 1:e] = list(block)
+                # plant target-site duplications immediately flanking their element
+                for s, e, repeat in self._tsds.get(contig, []):
+                    k = len(repeat)
+                    seq[s - 1 - k:s - 1] = list(repeat)
+                    seq[e:e + k] = list(repeat)
                 f.write(f'>{contig}\n{"".join(seq)}\n')
         out = os.path.join(d, 'out')
         cmd = [sys.executable, '-m', 'alienist.parse', '-i', blast, '-s', meta,

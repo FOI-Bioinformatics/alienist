@@ -206,7 +206,9 @@ def get_winner(input_diamond_idxs,expected_ident=90,ident_ignore_thresh=0,exclud
     # keep only taxids with at least one hit above the assignment identity threshold
     taxids_hits_idents_filt = {}
     for taxid, idents in taxids_hits_idents.items():
-        idents_filt = [ident for ident in idents if ident > expected_ident]
+        # inclusive: a hit exactly at --expected_ident passes (consistent with the
+        # exclusive < used for ident_ignore_thresh)
+        idents_filt = [ident for ident in idents if ident >= expected_ident]
         if idents_filt:
             taxids_hits_idents_filt[taxid] = idents_filt
 
@@ -231,7 +233,7 @@ def get_winner(input_diamond_idxs,expected_ident=90,ident_ignore_thresh=0,exclud
     # Second pass: the winner's merged query ranges and its diamond indices.
     qRanges_winner, diamond_idxs_winner = _winner_ranges(
         input_diamond_idxs, candidate_winner, exclude_ranges_with_taxids)
-    qRanges_winner_numBP = sum(rangee[-1] - rangee[0]
+    qRanges_winner_numBP = sum(rangee[-1] - rangee[0] + 1
                                for ranges in qRanges_winner.values() for rangee in ranges)
 
     return {'winner':candidate_winner,'ranges':qRanges_winner,'numBP':qRanges_winner_numBP,
@@ -278,7 +280,6 @@ def get_family_genus_from_taxids_input(input_taxids,return_dict_keys=False,input
     families_found = {}
     genuses_found = {}
     for taxid in input_taxids:
-        organism = taxid2organism[taxid]
         # copy: the stored lineage is shared via taxids_sID_entry, and appending
         # the placeholder in place would corrupt it for every later reader
         lineage = list(taxids_sID_entry[taxid]['organism_classification'])
@@ -1013,20 +1014,25 @@ def main(argv=None):
                 # deletions: seq2 is the reference -> content coords in reference AA (step 1),
                 # based at the reference HSP start.
                 del_ranges = get_seq2_content_ranges_in_seq1_gaps(qseq,rseq,msa_base_coord=diamond_entry['rcoords'][0],seq1_base_coord=diamond_entry['rcoords'][0],seq2_base_coord=diamond_entry['rcoords'][0],seq2_step=1)
-                ## Group deletions as "small" or "large"
+                ## Group deletions as "small" or "large". Size is the drift-free content
+                ## length converted to nt (the reference side of a deletion advances in
+                ## AA, so *3); --min_ins_del_size is documented in bp. The MSA-column
+                ## span used previously mixed units and drifted through upstream gaps.
                 large_dels = []
                 short_dels = []
                 for del_range in del_ranges:
-                    if del_range[-1] - del_range[0] >= large_INS_DEL_threshold:
+                    del_len_nt = (del_range[1]['content_end'] - del_range[1]['content_start'] + 1) * 3
+                    if del_len_nt >= large_INS_DEL_threshold:
                         large_dels.append(del_range)
                     else:
                         short_dels.append(del_range)
                 ## Check insertions, group as "small" or "large. For large insertions, check if there is diamond mappings that match the insertion coordinates
-                # sort inses
+                # sort inses (size = drift-free content length of the inserted query span, in nt)
                 large_inses = []
                 short_inses = []
                 for ins_range in ins_ranges:
-                    if ins_range[-1] - ins_range[0] >= large_INS_DEL_threshold:
+                    ins_len_nt = ins_range[1]['content_end'] - ins_range[1]['content_start'] + 1
+                    if ins_len_nt >= large_INS_DEL_threshold:
                         large_inses.append(ins_range)
                     else:
                         short_inses.append(ins_range)
@@ -1038,15 +1044,16 @@ def main(argv=None):
                 coord_index = ctg_coord_index.get(ctg_qname, [])
                 coord_starts = ctg_coord_starts.get(ctg_qname, [])
                 for ins_range_enum,ins_range in enumerate(large_inses):
-                    # Spatial filter uses the insertion's QUERY span (ins_range[0]..ins_range[-1]).
-                    # Do NOT use the reference-side seq1_start/seq1_end: for an insertion the
-                    # reference does not advance through the gap, so they collapse to the insertion
-                    # START point, which wrongly excludes a donor protein that begins inside the
-                    # insertion (e.g. an inserted gene aligning from just past the gap start).
-                    ins_qstart = ins_range[0]
-                    ins_qend = ins_range[-1]
-                    ins_len = ins_qend - ins_qstart
-                    if ins_len == 0: continue
+                    # Spatial filter uses the insertion's drift-free QUERY span (the
+                    # content coordinates). The MSA-column frame (ins_range[0]..[-1])
+                    # shifts 3 nt per upstream query gap in this HSP, and the
+                    # reference-side seq1_start/seq1_end collapse to the insertion
+                    # START point (the reference does not advance through the gap) --
+                    # so neither of those frames can be used here.
+                    ins_qstart = ins_range[1]['content_start']
+                    ins_qend = ins_range[1]['content_end']
+                    ins_len = ins_qend - ins_qstart + 1
+                    if ins_len <= 0: continue
                     # find candidates using bisect: any hit whose qstart <= insertion end could overlap
                     right_bound = bisect_right(coord_starts, ins_qend)
                     # find candidates for insertion
@@ -1067,20 +1074,21 @@ def main(argv=None):
                         # compute overlap
                         ins_candidate_numBP_ovlp = global_functions.getRangeOvlp([ins_qstart,ins_qend],diamond_entry2['qcoords'])
                         if ins_candidate_numBP_ovlp < 0: continue
-                        # compute identity within insertion range using coordinate arithmetic
-                        # determine MSA position range that maps to the insertion coordinates
+                        # compute identity within the insertion window, walking the
+                        # candidate alignment with a drift-free query position (the
+                        # position advances only on non-gap query columns)
                         qseq2 = diamond_entry2['qseq']
                         rseq2 = diamond_entry2['rseq']
                         qstart2 = diamond_entry2['qcoords'][0]
                         diamond_entry2_ins_numBP_match = 0
-                        for MSA_pos,(rnucl,qnucl) in enumerate(zip(rseq2,qseq2)):
-                            qpos = qstart2 + MSA_pos*3
-                            if qpos > ins_range[-1]: break # early exit: past insertion end
-                            if qpos < ins_range[0]: continue # before insertion start
+                        for qpos, rnucl, qnucl in global_functions.iter_query_positions(qseq2, rseq2, qstart2, step=3):
+                            if qpos > ins_qend: break # early exit: past insertion end
+                            if qpos < ins_qstart: continue # before insertion start
                             if rnucl != '-' and rnucl == qnucl:
                                 diamond_entry2_ins_numBP_match += 3
-                        # identity within the insertion window, as a percentage
-                        diamond_entry2_ins_ident = (diamond_entry2_ins_numBP_match / ins_len) * 100
+                        # identity within the insertion window, as a percentage (capped:
+                        # the per-codon counting can overshoot the window edge by <3 nt)
+                        diamond_entry2_ins_ident = min(100.0, (diamond_entry2_ins_numBP_match / ins_len) * 100)
                         # a candidate with no matching bases in the insertion window is not an
                         # identification (guards against spurious 0%-identity calls)
                         if diamond_entry2_ins_numBP_match == 0: continue
@@ -1105,11 +1113,18 @@ def main(argv=None):
                 # save short insertions ('len' is the inserted query span in nt, not the
                 # reference-side collapse which is always ~1)
                 for short_ins in short_inses:
-                    tmp_save = {'qcoords':short_ins,'len':short_ins[1]['content_end']-short_ins[1]['content_start']+1,'called_within':diamond_idx}
+                    tmp_save = {'qcoords':short_ins,
+                                'qspan':(short_ins[1]['content_start'],short_ins[1]['content_end']),
+                                'len':short_ins[1]['content_end']-short_ins[1]['content_start']+1,'called_within':diamond_idx}
                     INS_short.append(tmp_save)
-                # save large insertions
+                # save large insertions. 'qspan' is the drift-free query span of the
+                # inserted element (content coordinates) -- the single source of truth
+                # for every downstream coordinate report; 'qcoords' keeps the raw
+                # MSA-frame range for the gap-calling internals only.
                 for ins_range_enum,ins_range in enumerate(large_inses):
-                    tmp_save = {'qcoords':ins_range,'len':ins_range[1]['content_end']-ins_range[1]['content_start']+1,'called_within':diamond_idx}
+                    tmp_save = {'qcoords':ins_range,
+                                'qspan':(ins_range[1]['content_start'],ins_range[1]['content_end']),
+                                'len':ins_range[1]['content_end']-ins_range[1]['content_start']+1,'called_within':diamond_idx}
                     # compute compositional signals (GC + tetranucleotide deviation) if query FASTA available.
                     # The insertion's query span is ins_range[0]..ins_range[-1] (MSA-derived); the reference-side
                     # seq1_start/seq1_end collapse to a point for an insertion, so they cannot be used here.
@@ -1172,7 +1187,7 @@ def main(argv=None):
 
         # print found INSes
         for INS in INS_large_identified:
-            print(f"ctg={ctg}\t name={INS['insertion']}\t start,end={INS['qcoords'][0]},{INS['qcoords'][-1]}\t foreign_organism={INS['insertion_data']['organism']}\t ident={INS['insertion_data']['perc_ident']}")
+            print(f"ctg={ctg}\t name={INS['insertion']}\t start,end={INS['qspan'][0]},{INS['qspan'][-1]}\t foreign_organism={INS['insertion_data']['organism']}\t ident={INS['insertion_data']['perc_ident']}")
     print('###########################################')
 
     # Print some stats
@@ -1206,8 +1221,11 @@ def main(argv=None):
             nf_regions.write('\t'.join(['contig','start','end'])+'\n')
             for ctg,assignment_data in ctgs_organisms_assignments_data.items():
                 for INS in assignment_data.get('INS_large',[]):
-                    qcoords = INS['qcoords']
-                    nf_regions.write('\t'.join(map(str,[ctg,qcoords[0],qcoords[-1]]))+'\n')
+                    # drift-free element span: screen's sensitive pass extracts exactly
+                    # this region, so an MSA-frame offset here would compound through
+                    # the second alignment's coordinate remap
+                    qspan = INS['qspan']
+                    nf_regions.write('\t'.join(map(str,[ctg,qspan[0],qspan[-1]]))+'\n')
 
     ## Accumulate stats for the run summary (populated during the writes below)
     summary_organism_numBP = defaultdict(int)    # organism name -> total uniq bp assigned
@@ -1297,7 +1315,7 @@ def main(argv=None):
                 idents = []
                 for diamond_idx in winner_data['diamond_idxs']:
                     diamond_entry = diamond_idx_hits[diamond_idx]
-                    numBP += diamond_entry['qcoords'][-1]-diamond_entry['qcoords'][0]
+                    numBP += diamond_entry['qcoords'][-1]-diamond_entry['qcoords'][0]+1
                     idents.append(diamond_entry[identity_key_to_use])
                 #idents_sorted = sorted(idents,reverse=True)
                 idents_median = round(median(idents),2)
@@ -1307,7 +1325,7 @@ def main(argv=None):
                 num_uniqRanges = len(winner_data['ranges'][ctg])
                 numBP_uniqRanges = 0
                 for uniqRange in winner_data['ranges'][ctg]:
-                    numBP_uniqRanges += uniqRange[-1]-uniqRange[0]
+                    numBP_uniqRanges += uniqRange[-1]-uniqRange[0]+1
                 # LCA over organisms that tie with the winner on identity (taxonomic ambiguity)
                 lca_str = ', '.join(winner_data.get('lca_lineage') or []) or 'unresolved'
                 num_tied = winner_data.get('num_tied_candidates', 1)
@@ -1426,7 +1444,11 @@ def main(argv=None):
                         ins_and_target_different_family = (ins_family != target_family)
                     #
                     qname = INS['insertion_data']['qname'] # query name of insertion loci
-                    qcoords = INS['insertion_data']['qcoords'] # coordinates of insertion loci
+                    # drift-free query span of the inserted ELEMENT. The donor HSP's own
+                    # qcoords describe where the donor protein aligned, not the element
+                    # boundaries -- using them put the TSD/codon-bias windows and every
+                    # reported coordinate on the donor gene instead of the insert.
+                    qcoords = INS['qspan']
                     qcoords_format = '-'.join(map(str,qcoords))
                     ident = round(INS['insertion_data'][identity_key_to_use],2)
                     alen_AA = INS['insertion_data']['alen']
