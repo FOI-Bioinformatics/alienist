@@ -89,6 +89,18 @@ def main(argv=None):
         log.error('DIAMOND not found on PATH. Install it (e.g. `mamba install -c bioconda diamond`) '
                   'and ensure `diamond` is callable.')
         return 1
+    # the cluster/linclust subcommands and --approx-id need DIAMOND >= 2.1.9;
+    # an older binary fails with a cryptic unknown-subcommand error
+    try:
+        version_out = subprocess.run(['diamond', 'version'], capture_output=True, text=True)
+        version_str = (version_out.stdout or '').strip().split()[-1]
+        version_tuple = tuple(int(x) for x in version_str.split('.')[:3])
+        if version_tuple < (2, 1, 9):
+            log.error(f'DIAMOND {version_str} found, but `alienist cluster` needs the '
+                      'cluster/linclust subcommands introduced in DIAMOND 2.1.9')
+            return 1
+    except (OSError, ValueError, IndexError):
+        pass  # unparseable version output: proceed and let DIAMOND report
 
     threads = args.threads if args.threads is not None else os.cpu_count()
 
@@ -104,7 +116,8 @@ def main(argv=None):
         else:
             log.info('Building a temporary full DIAMOND database from the input FASTA')
             tmp_full_db = os.path.join(workdir, 'full.dmnd')
-            rc = subprocess.run(['diamond', 'makedb', '--in', args.input, '--db', tmp_full_db]).returncode
+            rc = subprocess.run(['diamond', 'makedb', '--in', args.input, '--db', tmp_full_db,
+                                 '--threads', str(threads)]).returncode
             if rc != 0:
                 log.error('diamond makedb (temporary full database) failed')
                 return rc
@@ -137,7 +150,8 @@ def main(argv=None):
 
         log.info('Building the representative DIAMOND database')
         os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
-        rc = subprocess.run(['diamond', 'makedb', '--in', rep_fasta, '--db', args.output]).returncode
+        rc = subprocess.run(['diamond', 'makedb', '--in', rep_fasta, '--db', args.output,
+                             '--threads', str(threads)]).returncode
         if rc != 0:
             log.error('diamond makedb (representative database) failed')
             return rc
@@ -153,6 +167,10 @@ def main(argv=None):
     finally:
         if args.keep_intermediate:
             kept = os.path.join(os.path.dirname(os.path.abspath(args.output)) or '.', os.path.basename(args.output) + '.cluster_intermediate')
+            # a leftover from a previous run would make shutil.move nest the new
+            # workdir INSIDE the old directory instead of replacing it
+            if os.path.exists(kept):
+                shutil.rmtree(kept, ignore_errors=True)
             shutil.move(workdir, kept)
             log.info(f'Intermediate files kept in: {kept}')
         else:

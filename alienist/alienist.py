@@ -17,14 +17,21 @@ software_description = '''
 log = logging.getLogger('alienist')
 
 
+# options that legitimately repeat (list-valued nargs in the submodules)
+_REPEATABLE_OPTIONS = {'--sourmash_db'}
+
+
 def _check_duplicate_arguments(submodule_args):
-    """Return a list of [arg, count] for option-like arguments supplied more than once."""
+    """Return a list of [arg, count] for option-like arguments supplied more than
+    once, ignoring options that are legitimately repeatable."""
     args_count = {}
     for arg in submodule_args:
         args_count[arg] = args_count.get(arg, 0) + 1
 
     duplicates = []
     for arg, count in args_count.items():
+        if arg in _REPEATABLE_OPTIONS:
+            continue
         if (arg.startswith('-') or arg.startswith('--')) and count >= 2:
             duplicates.append([arg, count])
     return duplicates
@@ -34,6 +41,11 @@ def main(argv=None):
     logging.basicConfig(level=logging.INFO, format='[%(levelname)s] %(message)s')
 
     argparser = argparse.ArgumentParser(description=software_description)
+    try:
+        from alienist import __version__
+    except ImportError:
+        __version__ = 'unknown'
+    argparser.add_argument('--version', action='version', version=f'alienist {__version__}')
     argparser.add_argument('submodule', choices=submodules_available, help='Submodule to run')
     argparser.add_argument('args', nargs=argparse.REMAINDER, help='Arguments to pass to the submodule')
 
@@ -68,7 +80,7 @@ def main(argv=None):
 
     mins, secs = divmod(time_end - time_start, 60)
     hours, mins = divmod(mins, 60)
-    log.info(f'[RUNTIME] Elapsed time: {int(hours):02d} hours and {int(mins):02d} minutes')
+    log.info(f'[RUNTIME] Elapsed time: {int(hours):02d}:{int(mins):02d}:{int(secs):02d}')
 
     if completed.returncode != 0:
         log.error(f'Submodule "{submodule}" failed with exit code {completed.returncode}')

@@ -314,3 +314,24 @@ def test_report_missing_basename_errors_instead_of_empty_report(tmp_path):
     rc = report.main(['-i', str(tmp_path), '-b', 'nosuchbasename'])
     assert rc == 1
     assert not (tmp_path / 'nosuchbasename.report.html').exists()
+
+
+def test_foreign_regions_table_shows_tsd_and_nucleotide_columns():
+    rows = [{'call': 'high', 'contig': 'c1', 'start': '100', 'end': '900',
+             'length': '801', 'evidence_types': 'insertion', 'top_donor_organism': 'Bacillus',
+             'host_family': 'Enterobacteriaceae', 'gc_z': '3.2', 'tetra_z': '',
+             'mobility': '', 'tsd': 'yes', 'nucleotide_taxon': 'Bacillus phage SPP1',
+             'nucleotide_relation': 'foreign', 'confidence': '0.8'}]
+    html = report._foreign_regions_table(rows)
+    assert 'TSD' in html and 'nucleotide' in html
+    assert 'Bacillus phage SPP1' in html and 'foreign' in html
+
+
+def test_foreign_table_shows_tsd_and_codon_bias():
+    rows = [{'foreign_insertion': 'True', 'call': 'high', 'ins_name': 'AMPC',
+             'ins_site': 'HOSTP', 'ins_loci_name': 'c1', 'ins_loci_coordinates': '10-500',
+             'ins_organism': 'E. coli', 'confidence': '0.9', 'evidence': 'taxonomy',
+             'n_signals': '1', 'mobility_evidence': '', 'flank_direct_repeat': '6',
+             'gc_deviation': '0.1', 'codon_bias': '0.42', 'taxonomic_distance': '0.8'}]
+    html = report._foreign_table(rows)
+    assert '6 bp' in html and '0.42' in html

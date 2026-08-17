@@ -132,7 +132,10 @@ def main(argv=None):
     num_skipped = 0
     num_missing_lineage = 0
     os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
-    with open(args.output, 'w') as out:
+    # write via a temp file + atomic rename, so an interrupted run cannot leave a
+    # truncated TSV that parse would read without complaint
+    tmp_output = args.output + '.tmp'
+    with open(tmp_output, 'w') as out:
         out.write('\t'.join(['id', 'taxonomy_id', 'organism', 'organism_classification', 'sequence_length', 'protein_name']) + '\n')
         with global_functions.open_maybe_gzip(args.input) as fin:
             for record in SeqIO.parse(fin, 'fasta'):
@@ -160,6 +163,7 @@ def main(argv=None):
                     meta.get('description', ''),
                 ]) + '\n')
                 num_written += 1
+    os.replace(tmp_output, args.output)
 
     log.info(f'Wrote {num_written} metadata rows to {args.output}')
     if num_skipped:

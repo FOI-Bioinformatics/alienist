@@ -32,14 +32,30 @@ def sha256_file(path, _chunk=1024 * 1024):
     return h.hexdigest()
 
 
-def file_provenance(path, checksum=True):
-    """{path, size_bytes, sha256} for an input file. sha256 is None when the file is
-    absent or checksum=False (skip for very large files when a hash is not needed)."""
+# hashing is a full extra read of the file; above this size record size-only.
+# Matches the download module's cap. A TrEMBL-scale metadata database would
+# otherwise add hours of pure hashing to every parse run.
+MAX_CHECKSUM_BYTES = 5 * 1024 ** 3
+
+
+def file_provenance(path, checksum=True, max_checksum_bytes=MAX_CHECKSUM_BYTES):
+    """{path, size_bytes, sha256} for an input file. sha256 is None when the file
+    is absent, checksum=False, or the file exceeds max_checksum_bytes (a
+    sha256_skipped_reason field says which)."""
     if path and os.path.exists(path):
-        return {'path': path,
-                'size_bytes': os.path.getsize(path),
-                'sha256': sha256_file(path) if checksum else None}
-    return {'path': path, 'size_bytes': None, 'sha256': None}
+        size = os.path.getsize(path)
+        skipped = None
+        digest = None
+        if not checksum:
+            skipped = 'checksum disabled'
+        elif max_checksum_bytes is not None and size > max_checksum_bytes:
+            skipped = f'file exceeds checksum size limit ({max_checksum_bytes} bytes)'
+        else:
+            digest = sha256_file(path)
+        return {'path': path, 'size_bytes': size, 'sha256': digest,
+                'sha256_skipped_reason': skipped}
+    return {'path': path, 'size_bytes': None, 'sha256': None,
+            'sha256_skipped_reason': None}
 
 
 def utc_timestamp():

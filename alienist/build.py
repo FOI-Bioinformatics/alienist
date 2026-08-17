@@ -28,6 +28,7 @@ def main(argv=None):
     argparser = argparse.ArgumentParser(description=software_description)
     argparser.add_argument('-i','--input',required=True,help='Path to UniProt sequence file (e.g. Swissprot: uniprot_sprot.fasta.gz')
     argparser.add_argument('-o','--output',required=True,help='Path to output Diamond database (e.g. uniprot.dmnd)')
+    argparser.add_argument('-t','--threads',required=False,default=None,type=int,help='Threads for diamond makedb (default: DIAMOND default)')
     args = argparser.parse_args(argv)
 
     uniprot_sequence_file_path = args.input
@@ -48,6 +49,8 @@ def main(argv=None):
                   'makedb',
                   '--in',uniprot_sequence_file_path,
                   '--db',diamond_output_path]
+    if args.threads is not None:
+        cmd_makedb += ['--threads',str(args.threads)]
     completed = subprocess.run(cmd_makedb)
     if completed.returncode != 0:
         log.error(f'diamond makedb failed (exit code {completed.returncode}). Attempted command: {cmd_makedb}')
