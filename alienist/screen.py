@@ -31,8 +31,10 @@ from Bio import SeqIO
 
 try:
     from alienist import global_functions
+    from alienist.classify import sourmash_available
 except ImportError:
     import global_functions
+    from classify import sourmash_available
 
 
 software_description = '''
@@ -78,6 +80,60 @@ def _read_blast_rows(path):
     return rows
 
 
+# parse options screen forwards verbatim to the FINAL parse when given (None = use
+# parse's own default). Kept explicit so `screen --help` stays honest about what is
+# and is not forwarded.
+PASSTHROUGH_PARSE_OPTIONS = ('taxdump', 'foreign_rank_threshold', 'expected_ident',
+                             'min_donor_identity', 'lca_margin', 'min_ins_del_size',
+                             'region_merge_gap', 'composition_window',
+                             'composition_step', 'composition_fdr')
+
+
+def pass1_align_args(args, fast_database, pass1_blast):
+    """Command line for the fast whole-assembly align pass. Tiles (default: auto) so
+    the per-query hit cap applies per tile rather than per contig -- a closed genome
+    is a single query, and an untiled cap of N would truncate the entire genome to
+    N subject proteins. Pure/testable."""
+    cmd = ['-q', args.query, '-d', fast_database, '-o', pass1_blast,
+           '--sensitivity', args.fast_sensitivity,
+           '--max_target_seqs', str(args.fast_max_target_seqs)]
+    if str(args.fast_tile).lower() != 'off':
+        cmd += ['--tile', str(args.fast_tile)]
+    if args.threads is not None:
+        cmd += ['--threads', str(args.threads)]
+    return cmd
+
+
+def final_parse_args(args, merged_blast):
+    """Command line for the final parse over the merged alignments, forwarding every
+    supported pass-through option that was given. Pure/testable."""
+    cmd = ['-i', merged_blast, '-s', args.metadata, '-o', args.output, '-b', args.basename,
+           '--query', args.query, '--metadata_format', args.metadata_format]
+    if args.do_not_split_id:
+        cmd.append('--do_not_split_id')
+    if args.threads is not None:
+        cmd += ['--threads', str(args.threads)]
+    for name in PASSTHROUGH_PARSE_OPTIONS:
+        value = getattr(args, name)
+        if value is not None:
+            cmd += ['--' + name, str(value)]
+    cmd += final_parse_extra_flags(args.sourmash_db, not args.no_composition_scan)
+    return cmd
+
+
+def classify_args_for(args):
+    """Command line for the optional nucleotide-layer classify step, forwarding the
+    sketch parameters (--scaled/--ksize) -- the NCBI-viruses database needs
+    --scaled 50 to keep prophage resolution. Pure/testable."""
+    cmd = ['-i', args.output, '-b', args.basename, '-q', args.query,
+           '--sourmash_db'] + list(args.sourmash_db)
+    if args.scaled is not None:
+        cmd += ['--scaled', str(args.scaled)]
+    if args.ksize is not None:
+        cmd += ['--ksize', str(args.ksize)]
+    return cmd
+
+
 def final_parse_extra_flags(sourmash_db, composition_scan):
     """Extra flags for screen's final parse. parse runs the compositional anomaly scan by
     default (broadening detection to non-coding foreign DNA the protein search misses), so
@@ -109,14 +165,30 @@ def main(argv=None):
     argparser.add_argument('--sensitive_sensitivity', required=False, default='very-sensitive',
                            choices=('fast', 'default', 'mid-sensitive', 'sensitive', 'more-sensitive', 'very-sensitive', 'ultra-sensitive'),
                            help='Sensitivity for the second (insertion-region) pass (default: "very-sensitive")')
-    argparser.add_argument('--fast_max_target_seqs', required=False, default=10, type=int, help='max-target-seqs for the fast pass (default: 10)')
+    argparser.add_argument('--fast_max_target_seqs', required=False, default=25, type=int, help='max-target-seqs for the fast pass. Applies per tile (the fast pass tiles by default, see --fast_tile), so it approximates per-region coverage (default: 25)')
     argparser.add_argument('--sensitive_max_target_seqs', required=False, default=25, type=int, help='max-target-seqs for the sensitive pass (default: 25)')
+    argparser.add_argument('--fast_tile', required=False, default='auto', help='Tiling for the fast pass, passed to align --tile: an integer tile size, "auto", or "off". DIAMOND\'s hit cap is per query sequence, so without tiling a closed genome (one contig) would be capped to --fast_max_target_seqs hits in total (default: "auto")')
     argparser.add_argument('--region_padding', required=False, default=0, type=int, help='Flanking bp added around each insertion region before the sensitive pass (default: 0)')
     argparser.add_argument('--metadata_format', required=False, default='auto', choices=('auto', 'uniprot_dat', 'uniprot_sql', 'tsv'), help='Metadata format passed to parse (default: auto)')
     argparser.add_argument('--do_not_split_id', required=False, default=False, action='store_true', help='Passed through to parse (see parse --help)')
     argparser.add_argument('--keep_intermediate', required=False, default=False, action='store_true', help='Keep the intermediate work directory (default: remove it)')
     argparser.add_argument('--sourmash_db', required=False, default=None, nargs='+', help='Optional: after the final parse, run "alienist classify" on the flagged regions against one or more sourmash nucleotide databases (e.g. GTDB + NCBI-viruses) to name foreign DNA with no protein hit (requires the "classify" extra)')
     argparser.add_argument('--no_composition_scan', required=False, default=False, action='store_true', help='Do not run the compositional anomaly scan in the final parse. By default screen (the thorough workflow) runs it to detect non-coding foreign DNA the protein search misses (default: run it)')
+    argparser.add_argument('--scaled', required=False, default=None, type=int, help='Passed to classify when --sourmash_db is given: query sketch scaled factor. Use 50 when the NCBI-viruses database is included (default: classify\'s default)')
+    argparser.add_argument('--ksize', required=False, default=None, type=int, help='Passed to classify when --sourmash_db is given: sourmash k-mer size; must match the database (default: classify\'s default)')
+
+    # options forwarded verbatim to the final parse when given (see parse --help for
+    # semantics; defaults are parse's own)
+    argparser.add_argument('--taxdump', required=False, default=None, help='Passed to parse: NCBI taxdump directory for rank-aware family/genus resolution and graded foreign calls')
+    argparser.add_argument('--foreign_rank_threshold', required=False, default=None, help='Passed to parse (needs --taxdump): divergence rank at or above which an insertion is called foreign')
+    argparser.add_argument('--expected_ident', required=False, default=None, type=float, help='Passed to parse: minimum identity threshold for organism assignment')
+    argparser.add_argument('--min_donor_identity', required=False, default=None, type=float, help='Passed to parse: minimum identity for secondary (non-host) organism candidates')
+    argparser.add_argument('--lca_margin', required=False, default=None, type=float, help='Passed to parse: identity margin for the per-contig LCA tie set')
+    argparser.add_argument('--min_ins_del_size', required=False, default=None, type=int, help='Passed to parse: minimum size in bp to classify an insertion/deletion as "large"')
+    argparser.add_argument('--region_merge_gap', required=False, default=None, type=int, help='Passed to parse: merge candidate foreign features within this many bp')
+    argparser.add_argument('--composition_window', required=False, default=None, type=int, help='Passed to parse: composition-scan window size in bp')
+    argparser.add_argument('--composition_step', required=False, default=None, type=int, help='Passed to parse: composition-scan step size in bp')
+    argparser.add_argument('--composition_fdr', required=False, default=None, type=float, help='Passed to parse: composition-scan Benjamini-Hochberg q-value cutoff')
 
     args = argparser.parse_args(argv)
 
@@ -130,6 +202,21 @@ def main(argv=None):
     if args.fast_database is not None and not os.path.exists(args.fast_database):
         log.error(f'Could not locate fast_database at path: {args.fast_database}')
         return 1
+    if args.taxdump is not None and not os.path.isdir(args.taxdump):
+        log.error(f'Could not locate taxdump directory at path: {args.taxdump}')
+        return 1
+    # check the optional nucleotide layer's requirements NOW, not after the whole
+    # pipeline has run: a missing sourmash or database would otherwise surface only
+    # after hours of alignment
+    if args.sourmash_db:
+        if not sourmash_available():
+            log.error('--sourmash_db was given but sourmash is not on PATH. '
+                      'Install with: pip install "alienist[classify]"')
+            return 1
+        missing_dbs = [d for d in args.sourmash_db if not os.path.exists(d)]
+        if missing_dbs:
+            log.error(f'sourmash database(s) not found: {missing_dbs}')
+            return 1
 
     threads_args = ['--threads', str(args.threads)] if args.threads is not None else []
     common_parse_format = ['--metadata_format', args.metadata_format]
@@ -157,10 +244,10 @@ def main(argv=None):
             os.remove(stale)
 
     ### Pass 1: fast alignment over the whole assembly (against the reduced db if given)
-    log.info(f'Pass 1: fast DIAMOND alignment over the whole assembly (db={fast_database})')
-    rc = _run_module('align', ['-q', args.query, '-d', fast_database, '-o', pass1_blast,
-                               '--sensitivity', args.fast_sensitivity,
-                               '--max_target_seqs', str(args.fast_max_target_seqs)] + threads_args).returncode
+    log.info(f'Pass 1: fast DIAMOND alignment over the whole assembly '
+             f'(db={fast_database}, tile={args.fast_tile}, '
+             f'max_target_seqs={args.fast_max_target_seqs} per tile)')
+    rc = _run_module('align', pass1_align_args(args, fast_database, pass1_blast)).returncode
     if rc != 0:
         log.error('Fast alignment pass failed')
         return rc
@@ -170,7 +257,8 @@ def main(argv=None):
     # pass 1 only needs the candidate ROIs; skip the composition scan (it re-runs, with the
     # full genome context, in the final parse) and it has no --query here anyway
     rc = _run_module('parse', ['-i', pass1_blast, '-s', args.metadata, '-o', pass1_parse_dir,
-                               '-b', 'p1', '--emit_ins_regions', '--no_composition_scan'] + common_parse_format).returncode
+                               '-b', 'p1', '--emit_ins_regions', '--no_composition_scan']
+                     + common_parse_format + threads_args).returncode
     if rc != 0:
         log.error('Parsing of the fast pass failed')
         return rc
@@ -209,10 +297,7 @@ def main(argv=None):
 
     ### Final analysis on the merged alignments
     log.info('Final analysis on the merged alignments')
-    final_args = ['-i', merged_blast, '-s', args.metadata, '-o', args.output, '-b', args.basename,
-                  '--query', args.query] + common_parse_format
-    final_args += final_parse_extra_flags(args.sourmash_db, not args.no_composition_scan)
-    rc = _run_module('parse', final_args).returncode
+    rc = _run_module('parse', final_parse_args(args, merged_blast)).returncode
     if rc != 0:
         log.error('Final parse failed')
         return rc
@@ -220,8 +305,7 @@ def main(argv=None):
     ### Optional nucleotide layer: name foreign DNA with no protein hit
     if args.sourmash_db:
         log.info('Classifying flagged regions with the nucleotide layer (sourmash)')
-        rc = _run_module('classify', ['-i', args.output, '-b', args.basename, '-q', args.query,
-                                      '--sourmash_db'] + list(args.sourmash_db)).returncode
+        rc = _run_module('classify', classify_args_for(args)).returncode
         if rc != 0:
             log.warning('Nucleotide-layer classification failed (continuing); see messages above')
 

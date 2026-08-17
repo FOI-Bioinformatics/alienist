@@ -158,3 +158,28 @@ def test_screen_fast_database_is_used_for_first_pass(tmp_path):
     foreign_rows = [x for x in rows if x['ins_name'] == 'FOREIGNP']
     assert foreign_rows, f'foreign insertion not recovered with reduced fast db; rows={rows}'
     assert foreign_rows[0]['foreign_insertion'] == 'True'
+
+
+def test_screen_passes_taxdump_through_for_rank_aware_calls(tmp_path):
+    # rank-aware graded foreign calls were previously unreachable via screen:
+    # --taxdump was silently dropped
+    from _synth import write_taxdump
+    work = str(tmp_path)
+    host, foreign, db, meta = _build_db_and_meta(work)
+    contig = _contig_with_insertion(work, host, foreign)
+    taxdump = write_taxdump(os.path.join(work, 'taxdump'), [
+        (1, 1, 'no rank', 'root'),
+        (2, 1, 'phylum', 'Proteobacteria'),
+        (3, 1, 'phylum', 'Firmicutes'),
+        (100, 2, 'species', 'Host organism'),
+        (200, 3, 'species', 'Foreign organism'),
+    ])
+    outdir = os.path.join(work, 'out')
+    r = _run_screen(contig, db, meta, outdir, extra=['--taxdump', taxdump])
+    assert r.returncode == 0, f'screen failed:\n{r.stderr}'
+    rows = _read_ins(outdir)
+    foreign_rows = [x for x in rows if x['ins_name'] == 'FOREIGNP']
+    assert foreign_rows
+    # divergence_rank populated proves --taxdump reached the final parse
+    assert foreign_rows[0]['divergence_rank'] not in ('', None)
+    assert foreign_rows[0]['foreign_call'] == 'foreign'

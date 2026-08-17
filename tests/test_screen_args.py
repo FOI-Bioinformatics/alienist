@@ -1,0 +1,113 @@
+"""Pure tests for screen's command-line forwarding (no DIAMOND, no subprocess).
+
+screen used to forward almost nothing to align/parse/classify, contradicting the
+documentation and making rank-aware foreign calls unreachable through the
+recommended workflow. These tests pin the forwarding helpers.
+"""
+
+import argparse
+
+import pytest
+
+from alienist import screen as screen_mod
+
+
+def _args(**overrides):
+    base = dict(query='q.fasta', database='db.dmnd', fast_database=None,
+                metadata='meta.tsv', output='out', basename='b', threads=None,
+                fast_sensitivity='fast', sensitive_sensitivity='very-sensitive',
+                fast_max_target_seqs=25, sensitive_max_target_seqs=25,
+                fast_tile='auto', region_padding=0, metadata_format='auto',
+                do_not_split_id=False, keep_intermediate=False, sourmash_db=None,
+                no_composition_scan=False, scaled=None, ksize=None,
+                taxdump=None, foreign_rank_threshold=None, expected_ident=None,
+                min_donor_identity=None, lca_margin=None, min_ins_del_size=None,
+                region_merge_gap=None, composition_window=None,
+                composition_step=None, composition_fdr=None)
+    base.update(overrides)
+    return argparse.Namespace(**base)
+
+
+# ---- pass 1: tiling makes the per-query cap per-region ---------------------
+
+def test_pass1_align_tiles_by_default():
+    cmd = screen_mod.pass1_align_args(_args(), 'db.dmnd', 'p1.blast')
+    assert '--tile' in cmd and cmd[cmd.index('--tile') + 1] == 'auto'
+    assert cmd[cmd.index('--max_target_seqs') + 1] == '25'
+
+
+def test_pass1_align_tile_off():
+    cmd = screen_mod.pass1_align_args(_args(fast_tile='off'), 'db.dmnd', 'p1.blast')
+    assert '--tile' not in cmd
+
+
+def test_pass1_align_forwards_threads():
+    cmd = screen_mod.pass1_align_args(_args(threads=8), 'db.dmnd', 'p1.blast')
+    assert cmd[cmd.index('--threads') + 1] == '8'
+
+
+# ---- final parse: explicit pass-through ------------------------------------
+
+def test_final_parse_defaults_forward_nothing_extra():
+    cmd = screen_mod.final_parse_args(_args(), 'merged.blast')
+    for flag in ('--taxdump', '--expected_ident', '--lca_margin', '--threads',
+                 '--min_ins_del_size', '--region_merge_gap', '--composition_window'):
+        assert flag not in cmd
+
+
+@pytest.mark.parametrize('name,value,expected', [
+    ('taxdump', '/tax', '/tax'),
+    ('foreign_rank_threshold', 'order', 'order'),
+    ('expected_ident', 85.0, '85.0'),
+    ('min_donor_identity', 60.0, '60.0'),
+    ('lca_margin', 3.5, '3.5'),
+    ('min_ins_del_size', 250, '250'),
+    ('region_merge_gap', 2000, '2000'),
+    ('composition_window', 4000, '4000'),
+    ('composition_step', 1000, '1000'),
+    ('composition_fdr', 0.01, '0.01'),
+])
+def test_final_parse_forwards_each_option(name, value, expected):
+    cmd = screen_mod.final_parse_args(_args(**{name: value}), 'merged.blast')
+    flag = '--' + name
+    assert flag in cmd and cmd[cmd.index(flag) + 1] == expected
+
+
+def test_final_parse_forwards_threads_to_parse():
+    # the final parse previously always ran single-threaded: --threads only
+    # reached align
+    cmd = screen_mod.final_parse_args(_args(threads=6), 'merged.blast')
+    assert cmd[cmd.index('--threads') + 1] == '6'
+
+
+def test_final_parse_keeps_composition_and_roi_flags():
+    cmd = screen_mod.final_parse_args(_args(no_composition_scan=True,
+                                            sourmash_db=['db.zip']), 'merged.blast')
+    assert '--no_composition_scan' in cmd and '--emit_ins_regions' in cmd
+
+
+# ---- classify: sketch parameters -------------------------------------------
+
+def test_classify_args_forward_scaled_and_ksize():
+    cmd = screen_mod.classify_args_for(_args(sourmash_db=['a.zip', 'b.zip'],
+                                             scaled=50, ksize=21))
+    assert cmd[cmd.index('--scaled') + 1] == '50'
+    assert cmd[cmd.index('--ksize') + 1] == '21'
+    i = cmd.index('--sourmash_db')
+    assert cmd[i + 1:i + 3] == ['a.zip', 'b.zip']
+
+
+# ---- sourmash requirements checked before the pipeline runs ----------------
+
+def test_screen_checks_sourmash_before_running_anything(tmp_path, monkeypatch):
+    q = tmp_path / 'q.fasta'; q.write_text('>c1\nACGT\n')
+    d = tmp_path / 'db.dmnd'; d.write_text('x')
+    s = tmp_path / 'meta.tsv'; s.write_text('id\n')
+    db = tmp_path / 'sour.zip'; db.write_text('x')
+    monkeypatch.setattr(screen_mod, 'sourmash_available', lambda: False)
+    def _no_run(*a, **k):
+        raise AssertionError('pipeline must not start when sourmash is missing')
+    monkeypatch.setattr(screen_mod, '_run_module', _no_run)
+    rc = screen_mod.main(['-q', str(q), '-d', str(d), '-s', str(s),
+                          '-o', str(tmp_path / 'out'), '--sourmash_db', str(db)])
+    assert rc == 1
