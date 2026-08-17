@@ -239,3 +239,19 @@ def test_ins_tsv_reports_codon_bias(tmp_path):
     cb = foreign[0]['codon_bias']
     assert cb != '', 'codon_bias not populated'
     assert 0.0 < float(cb) <= 1.0
+
+
+# ---- tiling argument validation --------------------------------------------
+
+def test_align_rejects_tile_zero(tmp_path):
+    q = tmp_path / 'q.fasta'; q.write_text('>c1\n' + 'ACGT' * 100 + '\n')
+    d = tmp_path / 'db.dmnd'; d.write_text('x')
+    r = _run('alienist.align', ['-q', str(q), '-d', str(d), '-o', str(tmp_path / 'o'),
+                                '--tile', '0'])
+    assert r.returncode == 1 and 'positive integer' in (r.stdout + r.stderr)
+
+
+def test_tiling_guard_rejects_negative_overlap():
+    # a negative overlap makes the step exceed the tile, leaving unaligned gaps
+    fatal, _ = align_mod.tiling_feature_guard(50000, -100)
+    assert fatal is not None and 'non-negative' in fatal

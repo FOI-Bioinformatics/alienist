@@ -473,6 +473,14 @@ def main(argv=None):
         print(f'Could not locate diamond alignment file at path {diamond_file_path}')
         print('Terminating!')
         return 1
+    # output directory: create (and thereby validate writability) up front, so an
+    # unwritable path fails now rather than after the whole analysis has run
+    try:
+        os.makedirs(output_path, exist_ok=True)
+    except OSError as exc:
+        print(f'Could not create output directory {output_path}: {exc}')
+        print('Terminating!')
+        return 1
 
 
     """ SWISSDB ENTRIES (entries on rows)

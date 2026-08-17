@@ -80,6 +80,10 @@ def tiling_feature_guard(tile, overlap):
     fatal_error is a string when the configuration cannot produce tiles at all
     (overlap >= tile), else None. warnings is a list of advisory strings about the
     largest feature the configuration guarantees to keep intact. Pure/testable."""
+    if overlap < 0:
+        # a negative overlap makes the step exceed the tile size, leaving gaps of
+        # sequence between tiles that would never be aligned
+        return (f'--tile_overlap ({overlap}) must be non-negative', [])
     if overlap >= tile:
         return (f'--tile ({tile}) must be larger than --tile_overlap ({overlap})', [])
     warnings = []
@@ -198,9 +202,21 @@ def main(argv=None):
             except (TypeError, ValueError):
                 log.error(f'--tile must be an integer or "auto" (got {args.tile!r})')
                 return 1
+            if tile_size <= 0:
+                # 0 is falsy and would silently skip the tiling block entirely
+                log.error(f'--tile must be a positive integer or "auto" (got {args.tile!r})')
+                return 1
     if shutil.which('diamond') is None:
         log.error('DIAMOND not found on PATH. Install it (e.g. `mamba install -c bioconda diamond`) '
                   'and ensure `diamond` is callable.')
+        return 1
+
+    # create the output directory up front (also needed for the tiling temp file)
+    output_dir = os.path.dirname(os.path.abspath(alignment_output_path))
+    try:
+        os.makedirs(output_dir, exist_ok=True)
+    except OSError as exc:
+        log.error(f'could not create output directory {output_dir}: {exc}')
         return 1
 
     ## Tiling: rewrite the query into overlapping tiles so the per-query cap is per-region.
@@ -264,39 +280,41 @@ def main(argv=None):
     log.info(f'Running diamond blastx (sensitivity={sensitivity_mode}, threads={threads_to_use})')
     time_start = time.time()
     try:
-        completed = subprocess.run(cmd_diamond_blastx)
-    except FileNotFoundError:
-        log.error('DIAMOND not found on PATH when launching the alignment.')
-        if tmp_tiles is not None:
-            os.unlink(tmp_tiles.name)
-        return 1
-    elapsed = time.time() - time_start
-    if completed.returncode != 0:
-        log.error(f'diamond blastx failed (exit code {completed.returncode}). Attempted command: {cmd_diamond_blastx}')
-        if tmp_tiles is not None:
-            os.unlink(tmp_tiles.name)
-        return completed.returncode
-    log.info(f'diamond blastx finished in {elapsed:.1f} s')
+        try:
+            completed = subprocess.run(cmd_diamond_blastx)
+        except FileNotFoundError:
+            log.error('DIAMOND not found on PATH when launching the alignment.')
+            return 1
+        elapsed = time.time() - time_start
+        if completed.returncode != 0:
+            log.error(f'diamond blastx failed (exit code {completed.returncode}). Attempted command: {cmd_diamond_blastx}')
+            return completed.returncode
+        log.info(f'diamond blastx finished in {elapsed:.1f} s')
 
-    ## If tiled: remap tile hits back to genome coordinates and de-duplicate overlap-zone hits
-    if tile_origin is not None:
-        rows = []
-        with open(diamond_out) as fo:
-            for line in fo:
-                line = line.rstrip('\n')
-                if line:
-                    rows.append(line.split('\t'))
-        remapped = global_functions.remap_blast_coordinates(rows, tile_origin)
-        seen = set()
-        with open(alignment_output_path, 'w') as fo:
-            for r in remapped:
-                key = (r[0], r[1], r[6], r[7], r[8], r[9])   # contig, sID, qstart, qend, sstart, send
-                if key in seen:
-                    continue
-                seen.add(key)
-                fo.write('\t'.join(r) + '\n')
-        os.unlink(diamond_out)
-        os.unlink(tmp_tiles.name)
+        ## If tiled: remap tile hits back to genome coordinates and de-duplicate overlap-zone hits.
+        ## The de-duplication is overlap-aware: the same gene found in adjacent tiles yields
+        ## HSPs whose boundaries differ slightly, so an exact-coordinate comparison would
+        ## keep both and double-count the hit downstream.
+        if tile_origin is not None:
+            rows = []
+            with open(diamond_out) as fo:
+                for line in fo:
+                    line = line.rstrip('\n')
+                    if line:
+                        rows.append(line.split('\t'))
+            remapped = global_functions.remap_blast_coordinates(rows, tile_origin)
+            deduped = global_functions.dedupe_tiled_hits(remapped)
+            if len(deduped) < len(remapped):
+                log.info(f'Tile de-duplication removed {len(remapped) - len(deduped)} overlap-zone duplicate hit(s)')
+            with open(alignment_output_path, 'w') as fo:
+                for r in deduped:
+                    fo.write('\t'.join(r) + '\n')
+    finally:
+        # remove tiling temp files on every path (success, DIAMOND failure, interrupt)
+        if tmp_tiles is not None and os.path.exists(tmp_tiles.name):
+            os.unlink(tmp_tiles.name)
+        if tile_origin is not None and os.path.exists(diamond_out):
+            os.unlink(diamond_out)
 
     ### Validate. DIAMOND exited 0 above, so an empty output file is a legitimate
     ### zero-hit result (small query, unrelated database, strict thresholds) and
@@ -322,7 +340,8 @@ def main(argv=None):
         'parameters': {
             'sensitivity': sensitivity_mode,
             'evalue': evalue_threshold,
-            'max_target_seqs': max_target_seqs,
+            'max_target_seqs': args.max_target_seqs,          # as given (0 = exhaustive)
+            'max_target_seqs_effective': max_target_seqs,     # value passed to DIAMOND
             'threads': threads_to_use,
             'tile_requested': args.tile,
             'tile': tile_size,

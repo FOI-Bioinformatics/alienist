@@ -43,6 +43,7 @@ def main(argv=None):
         return 1
 
     ### Execute diamond makedb
+    os.makedirs(os.path.dirname(os.path.abspath(diamond_output_path)), exist_ok=True)
     cmd_makedb = ['diamond',
                   'makedb',
                   '--in',uniprot_sequence_file_path,

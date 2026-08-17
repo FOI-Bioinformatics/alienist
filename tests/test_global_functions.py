@@ -401,3 +401,41 @@ def test_codon_usage_distance_opposite_synonymous_is_high():
 def test_codon_usage_distance_too_short_is_none():
     ref = gf.codon_counts('CTG' * 200)
     assert gf.codon_usage_distance(gf.codon_counts('CTG'), ref, min_codons=60) is None
+
+
+# ---- overlap-aware tile de-duplication -------------------------------------
+
+def _blast6(qseqid, sseqid, qstart, qend, bitscore):
+    return [qseqid, sseqid, '90.0', '100', '5', '1', str(qstart), str(qend),
+            '1', '100', '1e-50', str(bitscore), '+', 'M' * 10, 'M' * 10]
+
+
+def test_dedupe_tiled_hits_collapses_overlap_zone_duplicates():
+    # same gene seen from two adjacent tiles: boundaries differ slightly, exact
+    # comparison would keep both; overlap-aware dedup keeps the higher bitscore
+    rows = [_blast6('c1', 'P1', 1000, 2000, 180.0),
+            _blast6('c1', 'P1', 1010, 2005, 200.0)]
+    out = gf.dedupe_tiled_hits(rows)
+    assert len(out) == 1
+    assert out[0][11] == '200.0'
+
+
+def test_dedupe_tiled_hits_keeps_distinct_hits():
+    rows = [_blast6('c1', 'P1', 1000, 2000, 180.0),
+            _blast6('c1', 'P1', 5000, 6000, 170.0),    # same subject, elsewhere
+            _blast6('c1', 'P2', 1000, 2000, 160.0),    # other subject, same spot
+            _blast6('c2', 'P1', 1000, 2000, 150.0)]    # other contig
+    assert len(gf.dedupe_tiled_hits(rows)) == 4
+
+
+def test_dedupe_tiled_hits_exact_duplicates_and_minus_strand():
+    rows = [_blast6('c1', 'P1', 2000, 1000, 180.0),    # minus strand (qstart>qend)
+            _blast6('c1', 'P1', 2000, 1000, 180.0)]
+    assert len(gf.dedupe_tiled_hits(rows)) == 1
+
+
+def test_dedupe_tiled_hits_small_overlap_not_collapsed():
+    # 20% overlap of the shorter span: two neighbouring genes, not a duplicate
+    rows = [_blast6('c1', 'P1', 1000, 2000, 180.0),
+            _blast6('c1', 'P1', 1800, 2900, 170.0)]
+    assert len(gf.dedupe_tiled_hits(rows)) == 2
