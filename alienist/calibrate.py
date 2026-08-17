@@ -474,12 +474,17 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     cases = discover_cases(args.benchmark_dir, args.truth_name)
+    # region calibration (weights + thresholds) over the .foreign_regions.tsv outputs
+    region_cases = discover_cases(args.benchmark_dir, args.truth_name, suffix='.foreign_regions.tsv')
+    if not cases and not region_cases:
+        # a benchmark directory with nothing usable is an error (matching evaluate's
+        # exit contract), so a misconfigured path cannot look like a clean run
+        print(f'No benchmark cases (*.ins.tsv/*.foreign_regions.tsv + {args.truth_name}) '
+              f'found under {args.benchmark_dir}', file=sys.stderr)
+        return 1
     if not cases:
         print(f'No insertion cases (*.ins.tsv + {args.truth_name}) found under {args.benchmark_dir}', file=sys.stderr)
     result = evaluate(cases)
-
-    # region calibration (weights + thresholds) over the .foreign_regions.tsv outputs
-    region_cases = discover_cases(args.benchmark_dir, args.truth_name, suffix='.foreign_regions.tsv')
     region_result = evaluate_regions(region_cases) if region_cases else None
 
     report = render_markdown(result)

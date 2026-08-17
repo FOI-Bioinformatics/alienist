@@ -232,8 +232,14 @@ def _composition_track_figure(go, comp_rows):
     if not comp_rows:
         return None
     contigs = sorted({r['contig'] for r in comp_rows})
-    # lay contigs end-to-end; use each contig's max window end as a length proxy
-    ends = {c: max(float(r['end']) for r in comp_rows if r['contig'] == c) for c in contigs}
+    # lay contigs end-to-end; use each contig's max window end as a length proxy.
+    # One pass over the rows (a per-contig max() inside a contig loop is
+    # quadratic on draft assemblies with thousands of contigs)
+    ends = {}
+    for r in comp_rows:
+        e = float(r['end'])
+        if e > ends.get(r['contig'], 0.0):
+            ends[r['contig']] = e
     gap = (max(ends.values()) * 0.02) if len(contigs) > 1 else 0.0
     offset, cum = {}, 0.0
     for c in contigs:
@@ -453,7 +459,8 @@ def _foreign_table(ins_rows, comp_rows=None):
                 '<b>Foreign regions</b> above.</p>')
     qlookup = _composition_qlookup(comp_rows or [])
     cols = ['call', 'insertion', 'in protein', 'contig', 'position', 'donor organism',
-            'confidence', 'evidence', 'mobility', 'GC dev', 'tax dist', 'comp. q']
+            'confidence', 'evidence', 'mobility', 'TSD', 'GC dev', 'codon bias',
+            'tax dist', 'comp. q']
     head = ''.join(f'<th>{_esc(c)}</th>' for c in cols)
     body = ''
     for r in foreign:
@@ -474,7 +481,11 @@ def _foreign_table(ins_rows, comp_rows=None):
             f'<b>{_fmt_pct(r.get("confidence"))}</b>',
             f'<span class="evidence">{evidence}</span> <span class="muted">({n_sig})</span>' if evidence else '<span class="muted">&ndash;</span>',
             mob_cell,
+            (f'<span class="mono">{_esc(r.get("flank_direct_repeat", ""))} bp</span>'
+             if (r.get('flank_direct_repeat', '') or '') not in ('', '0')
+             else '<span class="muted">&ndash;</span>'),
             _esc(r.get('gc_deviation', '')),
+            _esc(r.get('codon_bias', '')) or '<span class="muted">&ndash;</span>',
             _esc(r.get('taxonomic_distance', '')),
             q_cell,
         ]
@@ -548,7 +559,7 @@ def _foreign_regions_table(region_rows):
                         '<span class="mono">.foreign_regions.tsv</span>.</p>')
     called.sort(key=lambda r: float(r.get('confidence') or 0), reverse=True)
     cols = ['call', 'contig', 'position', 'length', 'evidence', 'donor', 'host family',
-            'GC z', 'tetra z', 'mobility', 'confidence']
+            'GC z', 'tetra z', 'mobility', 'TSD', 'nucleotide', 'confidence']
     head = ''.join(f'<th>{_esc(c)}</th>' for c in cols)
     body = ''
     for r in called:
@@ -565,6 +576,11 @@ def _foreign_regions_table(region_rows):
             _esc(r.get('host_family', '')),
             _esc(r.get('gc_z', '')), _esc(r.get('tetra_z', '')),
             mob_cell,
+            ('<span class="mono">yes</span>' if (r.get('tsd', '') or '').strip() == 'yes'
+             else '<span class="muted">&ndash;</span>'),
+            (f'{_esc(r.get("nucleotide_taxon", ""))} '
+             f'<span class="muted">({_esc(r.get("nucleotide_relation", ""))})</span>'
+             if r.get('nucleotide_taxon', '') else '<span class="muted">&ndash;</span>'),
             f'<b>{_fmt_pct(r.get("confidence"))}</b>',
         ]
         body += '<tr>' + ''.join(f'<td>{c}</td>' for c in cells) + '</tr>'
@@ -576,7 +592,10 @@ def _foreign_regions_table(region_rows):
 
 def _methods_panel():
     """Methods, glossary and caveats, so the report's numbers are read in context."""
-    from . import global_functions as gf
+    try:
+        from alienist import global_functions as gf
+    except ImportError:
+        import global_functions as gf
     P = gf.STAT_PARAMS
     glossary = [
         ('Confidence',
@@ -896,8 +915,10 @@ a region is usually flagged by only one or two of them, not all.</p>
 {_footer(run_info)}
 </div></body></html>
 """
-    with open(output_path, 'w', encoding='utf-8') as fo:
+    tmp_output = output_path + '.tmp'
+    with open(tmp_output, 'w', encoding='utf-8') as fo:
         fo.write(page)
+    os.replace(tmp_output, output_path)
     return output_path
 
 

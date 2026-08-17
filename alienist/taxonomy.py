@@ -161,14 +161,19 @@ class Taxonomy:
         # ancestors differ. Two genera in one family share a family but differ at
         # genus -> 'genus'; a bacterium vs a eukaryote differ at the top -> the
         # coarsest rank, 'superkingdom'.
+        compared_any = False
         for rk in reversed(STANDARD_RANKS):
             anc_a = self.rank_ancestor(taxid_a, rk)
             anc_b = self.rank_ancestor(taxid_b, rk)
             if anc_a is None or anc_b is None:
                 continue
+            compared_any = True
             if anc_a != anc_b:
                 return rk
-        return 'same'
+        # no standard rank was comparable (unclassified/environmental taxa): report
+        # unknown (None) so callers fall open to the positional comparison --
+        # returning 'same' here would silently call such an insertion native
+        return 'same' if compared_any else None
 
 
 def rank_at_least_as_coarse(rank, threshold):

@@ -142,7 +142,9 @@ def _urllib_download(url, part, retries=5, chunk=1 << 20):
         if have:
             req.add_header('Range', f'bytes={have}-')
         try:
-            with urllib.request.urlopen(req) as resp:
+            # a socket timeout so a stalled connection re-enters the retry loop
+            # instead of blocking forever
+            with urllib.request.urlopen(req, timeout=60) as resp:
                 # total expected bytes: from Content-Range when resuming, else Content-Length
                 content_range = resp.headers.get('Content-Range')
                 if resp.status == 200 and have:
@@ -187,8 +189,13 @@ def _download_file(url, dest, force=False):
     "<dest>.part" sidecar and renames on success. Prefers curl/wget when present,
     falling back to the stdlib resumable downloader."""
     if os.path.exists(dest) and not force:
-        log.info(f'already present, skipping: {dest}')
-        return dest
+        if os.path.getsize(dest) == 0:
+            log.warning(f'{dest} exists but is empty; re-downloading')
+            os.remove(dest)
+        else:
+            log.info(f'already present, skipping: {dest} '
+                     f'({_human(os.path.getsize(dest))}; use --force to re-fetch)')
+            return dest
     part = dest + '.part'
     if force and os.path.exists(part):
         os.remove(part)
@@ -243,7 +250,12 @@ def _extract_taxdump(tarball, outdir):
         members = [m for m in tf.getmembers() if os.path.basename(m.name) in ('nodes.dmp', 'names.dmp')]
         for m in members:
             m.name = os.path.basename(m.name)  # flatten; avoid path traversal
-            tf.extract(m, dest)
+            try:
+                tf.extract(m, dest, filter='data')
+            except TypeError:
+                # Python before 3.10.12/3.11.4 lacks the filter parameter; the
+                # basename flatten above already neutralises path traversal
+                tf.extract(m, dest)
     log.info(f'extracted taxdump to {dest}')
     return dest
 
@@ -266,7 +278,10 @@ def _build_dataset(name, spec, outdir, downloaded, taxdump, threads):
     if kind == 'uniprot':
         dmnd = os.path.join(outdir, name + '.dmnd')
         log.info(f'building DIAMOND database {dmnd}')
-        rc = _run_module('build', ['-i', fasta, '-o', dmnd])
+        build_args = ['-i', fasta, '-o', dmnd]
+        if threads is not None:
+            build_args += ['--threads', str(threads)]
+        rc = _run_module('build', build_args)
         if rc != 0:
             return rc
         dat = next((f for f in downloaded if f.endswith('.dat.gz')), None)
@@ -334,7 +349,7 @@ def main(argv=None):
     ap.add_argument('--build', action='store_true', help='Also build the ready-to-use database (DIAMOND .dmnd + SQLite .sql, UniRef TSV, or extracted taxdump)')
     ap.add_argument('--taxdump', default=None, help='Path to an existing NCBI taxdump directory (nodes.dmp/names.dmp) for --build of a UniRef dataset. If omitted, one is fetched automatically')
     ap.add_argument('--force', action='store_true', help='Re-download even if the target file already exists')
-    ap.add_argument('-t', '--threads', default=None, type=int, help='Threads for the build step (passed through to build/metadata; default: all cores)')
+    ap.add_argument('-t', '--threads', default=None, type=int, help='Threads for the DIAMOND database build step (--build with a uniprot dataset; the metadata build is single-threaded) (default: DIAMOND default)')
     args = ap.parse_args(argv)
 
     if args.list:

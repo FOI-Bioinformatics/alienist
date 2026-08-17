@@ -169,9 +169,17 @@ def classify_regions(regions, query_index, dbs, ksize=31, scaled=200, min_len=0)
                                     'reason': 'too_short_or_missing'})
                     continue
                 name = f'{contig}:{s}-{e}'
+                sub = seq[max(0, s - 1):e]
+                if not sub:
+                    # an out-of-range region (stale ROI vs a different assembly)
+                    # would write a headerless-body FASTA record sourmash rejects
+                    results.append({'contig': contig, 'start': s, 'end': e, 'sources': sources,
+                                    'length': length, 'assigned_taxon': '', 'f_match': '',
+                                    'reason': 'out_of_range'})
+                    continue
                 name_to_region[name] = {'contig': contig, 'start': s, 'end': e,
                                         'sources': sources, 'length': length}
-                fo.write(f'>{name}\n{seq[max(0, s - 1):e]}\n')
+                fo.write(f'>{name}\n{sub}\n')
 
         if name_to_region:
             sig = os.path.join(workdir, 'regions.sig')

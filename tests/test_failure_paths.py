@@ -278,3 +278,72 @@ def test_parse_outputs_identical_across_hash_seeds(tmp_path):
         outputs[seed] = {name: (outdir / name).read_bytes()
                          for name in ('x.query.tsv', 'x.ins.tsv', 'x.calls.tsv')}
     assert outputs['0'] == outputs['4242']
+
+
+# ---- Phase 6: robustness and ergonomics ------------------------------------
+
+def test_file_provenance_skips_checksum_above_size_cap(tmp_path, monkeypatch):
+    from alienist import provenance
+    big = tmp_path / 'big.sql'; big.write_text('x')
+    monkeypatch.setattr(provenance.os.path, 'getsize', lambda p: 10 * 1024 ** 3)
+    info = provenance.file_provenance(str(big))
+    assert info['sha256'] is None
+    assert 'size limit' in info['sha256_skipped_reason']
+    assert info['size_bytes'] == 10 * 1024 ** 3
+
+
+def test_file_provenance_hashes_small_files(tmp_path):
+    from alienist import provenance
+    small = tmp_path / 'small.txt'; small.write_text('hello')
+    info = provenance.file_provenance(str(small))
+    assert info['sha256'] is not None and info['sha256_skipped_reason'] is None
+
+
+def test_cli_version_flag():
+    import alienist
+    r = subprocess.run([sys.executable, '-m', 'alienist.alienist', '--version'],
+                       capture_output=True, text=True)
+    assert r.returncode == 0
+    assert alienist.__version__ in (r.stdout + r.stderr)
+
+
+def test_repeatable_sourmash_db_not_rejected():
+    from alienist.alienist import _check_duplicate_arguments
+    dups = _check_duplicate_arguments(['--sourmash_db', 'a.zip', '--sourmash_db', 'b.zip',
+                                      '-i', 'x'])
+    assert dups == []
+    # a genuinely duplicated option is still caught
+    assert _check_duplicate_arguments(['-i', 'x', '-i', 'y'])
+
+
+def test_divergence_rank_unclassified_pair_is_unknown(tmp_path):
+    from _synth import write_taxdump
+    from alienist import taxonomy
+    # two taxa whose only ancestors carry no standard rank: divergence must be
+    # unknown (None -> callers fail open), not 'same' (which called them native)
+    d = write_taxdump(str(tmp_path / 'td'), [
+        (1, 1, 'no rank', 'root'),
+        (10, 1, 'no rank', 'environmental samples'),
+        (11, 10, 'no rank', 'uncultured bug A'),
+        (12, 10, 'no rank', 'uncultured bug B'),
+    ])
+    db = taxonomy.Taxonomy.load(d)
+    assert db.divergence_rank(11, 12) is None
+
+
+def test_calibrate_empty_benchmark_dir_is_an_error(tmp_path):
+    from alienist import calibrate as cal2
+    rc = cal2.main(['--benchmark_dir', str(tmp_path)])
+    assert rc == 1
+
+
+def test_classify_out_of_range_region_reported(tmp_path, monkeypatch):
+    # a region beyond the contig end must be reported, not written as a
+    # headerless FASTA record for sourmash to choke on
+    def fake_run(cmd, **kwargs):
+        raise AssertionError('sourmash must not run for out-of-range-only input')
+    monkeypatch.setattr(classify_mod.subprocess, 'run', fake_run)
+    results = classify_mod.classify_regions([('ctg1', 500, 900, 'x')],
+                                            {'ctg1': 'ACGT' * 25},  # 100 bp contig
+                                            ['db.zip'], min_len=0)
+    assert results[0]['reason'] == 'out_of_range'

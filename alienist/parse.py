@@ -739,8 +739,14 @@ def main(argv=None):
             print('GC content analysis will be skipped')
         else:
             print('Loading query FASTA for GC content analysis...',flush=True)
+            num_dup_query_ids = 0
             for record in SeqIO.parse(fasta_query_file, 'fasta'):
+                if record.id in query_sequences:
+                    num_dup_query_ids += 1
                 query_sequences[record.id] = record.seq
+            if num_dup_query_ids:
+                print(f'WARNING: {num_dup_query_ids} duplicate sequence ID(s) in the query FASTA; '
+                      'only the last occurrence of each is used')
             print(f'Loaded {len(query_sequences)} sequences from query FASTA')
 
     ### qlens placeholder (not currently used; reserved for read-input strategy)
@@ -863,15 +869,21 @@ def main(argv=None):
     taxid2organism = {}
     organism2taxid = {}
     taxids_sID_entry = {}
+    num_organism_taxid_collisions = 0
     for entry_idx,entry in diamond_idx_hits.items():
         # get taxid/organism
         taxid = entry['taxid']
         organism = entry['organism']
         taxid2organism[taxid] = organism
+        if organism in organism2taxid and organism2taxid[organism] != taxid:
+            num_organism_taxid_collisions += 1
         organism2taxid[organism] = taxid
         # save pointer to sID entry (e.g. for taxonomy) for taxid
         if not taxid in taxids_sID_entry:
             taxids_sID_entry[taxid] = swissprot_data[entry['sID']]
+    if num_organism_taxid_collisions:
+        print(f'WARNING: {num_organism_taxid_collisions} organism name(s) map to more than one '
+              'taxid in the metadata; the last-seen taxid is used for each name')
 
     lineages_data = {} # lineage_entry -> upstream linages, e.g. "francisella" -> francisellaceae,...,bacteria,root
     for sID in swissprot_data.values():
@@ -1575,8 +1587,16 @@ def main(argv=None):
                 per_contig.append((ctg, res['reason'], res['windows']))
                 pooled.extend(res['windows'])
             # Benjamini-Hochberg q-values + anomalous flag across the pooled windows.
-            global_functions.fdr_label_windows(pooled, fdr=composition_fdr,
+            # N-rich (assembly-gap) windows carry a forced p=1.0 and are excluded from
+            # the pool: they cannot be anomalous but would inflate the correction's n
+            # on N-rich assemblies, making it needlessly conservative.
+            testable_windows = [w for w in pooled if w.get('reason') != 'too_many_n']
+            global_functions.fdr_label_windows(testable_windows, fdr=composition_fdr,
                                                z_secondary=composition_zthreshold)
+            for w in pooled:
+                if w.get('reason') == 'too_many_n':
+                    w['q_value'] = ''
+                    w['anomalous'] = False
             n_anom = sum(1 for w in pooled if w['anomalous'])
             n_untestable = sum(1 for _, reason, _ in per_contig if reason != 'ok')
             with open(output_path+'/'+output_basename+'.composition.tsv','w') as nf_comp:
