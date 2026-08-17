@@ -306,3 +306,11 @@ def test_report_shows_low_confidence_caveat(tmp_path):
     page = open(out).read()
     assert 'low confidence' in page
     assert 'nearest reference-database relative' in page
+
+
+def test_report_missing_basename_errors_instead_of_empty_report(tmp_path):
+    # a typo'd basename must not produce a valid-looking empty report
+    pytest.importorskip('plotly')
+    rc = report.main(['-i', str(tmp_path), '-b', 'nosuchbasename'])
+    assert rc == 1
+    assert not (tmp_path / 'nosuchbasename.report.html').exists()

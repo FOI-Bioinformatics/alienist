@@ -812,7 +812,15 @@ def build_report(input_dir, basename, output_path, offline=True):
     except ImportError as e:
         raise ImportError('plotly is required for the report (install with: pip install "alienist[report]")') from e
 
-    query_rows = read_tsv(os.path.join(input_dir, basename + '.query.tsv'))
+    # a typo'd basename/input_dir must not produce a valid-looking empty report:
+    # require the core parse output before rendering anything
+    core_output = os.path.join(input_dir, basename + '.query.tsv')
+    if not os.path.exists(core_output):
+        raise FileNotFoundError(
+            f'no parse outputs found for basename {basename!r} in {input_dir!r} '
+            f'(expected {core_output}); check --input and --basename')
+
+    query_rows = read_tsv(core_output)
     ins_rows = read_tsv(os.path.join(input_dir, basename + '.ins.tsv'))
     conflict_rows = read_tsv(os.path.join(input_dir, basename + '.query_conflicts.tsv'))
     run_info = read_json(os.path.join(input_dir, basename + '.run_info.json'))
@@ -910,7 +918,7 @@ def main(argv=None):
 
     try:
         build_report(args.input, args.basename, output_path, offline=not args.cdn)
-    except ImportError as e:
+    except (ImportError, FileNotFoundError) as e:
         log.error(str(e))
         return 1
     log.info(f'Report written to {output_path}')

@@ -121,9 +121,16 @@ def _parse_best_match(csv_path):
     return {'name': name, 'f_match': float(best.get('f_match', 0) or 0)}
 
 
+def _stderr_tail(text, n=20):
+    """Last n lines of a captured stderr, for error reporting."""
+    return '\n'.join((text or '').strip().splitlines()[-n:])
+
+
 def _sig_md5_to_name(sig_path):
     """Map each signature's md5 -> its name, via `sourmash sig describe`."""
     r = subprocess.run(['sourmash', 'sig', 'describe', sig_path], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError(f'sourmash sig describe failed (exit {r.returncode}):\n{_stderr_tail(r.stderr)}')
     out, name = {}, None
     for line in r.stdout.splitlines():
         line = line.strip()
@@ -168,12 +175,20 @@ def classify_regions(regions, query_index, dbs, ksize=31, scaled=200, min_len=0)
 
         if name_to_region:
             sig = os.path.join(workdir, 'regions.sig')
-            subprocess.run(['sourmash', 'sketch', 'dna', '-p', f'k={ksize},scaled={scaled}',
-                            rfa, '--singleton', '-o', sig], check=True, capture_output=True)
+            r = subprocess.run(['sourmash', 'sketch', 'dna', '-p', f'k={ksize},scaled={scaled}',
+                                rfa, '--singleton', '-o', sig], capture_output=True, text=True)
+            if r.returncode != 0:
+                raise RuntimeError(f'sourmash sketch failed (exit {r.returncode}):\n{_stderr_tail(r.stderr)}')
             md5_to_name = _sig_md5_to_name(sig)
             # one multigather: each DB loaded once; per-query CSVs as <prefix>.<md5>.csv
-            subprocess.run(['sourmash', 'multigather', '--query', sig, '--db'] + dbs +
-                           ['--threshold-bp', '0', '-U'], cwd=workdir, capture_output=True, text=True)
+            r = subprocess.run(['sourmash', 'multigather', '--query', sig, '--db'] + dbs +
+                               ['--threshold-bp', '0', '-U'], cwd=workdir, capture_output=True, text=True)
+            if r.returncode != 0:
+                # the common cause is a --ksize/--scaled mismatch against the database
+                raise RuntimeError(
+                    f'sourmash multigather failed (exit {r.returncode}); check that --ksize '
+                    f'(here {ksize}) and --scaled (here {scaled}) are compatible with the '
+                    f'database(s):\n{_stderr_tail(r.stderr)}')
             matched = {}
             for fn in os.listdir(workdir):
                 if not fn.endswith('.csv'):
@@ -268,14 +283,22 @@ def main(argv=None):
     from Bio import SeqIO
     query_index = {rec.id: str(rec.seq) for rec in SeqIO.parse(args.query, 'fasta')}
 
-    results = classify_regions(merged, query_index, args.sourmash_db,
-                               ksize=args.ksize, scaled=args.scaled, min_len=args.min_region_len)
+    try:
+        results = classify_regions(merged, query_index, args.sourmash_db,
+                                   ksize=args.ksize, scaled=args.scaled, min_len=args.min_region_len)
+    except RuntimeError as exc:
+        log.error(str(exc))
+        return 1
     host_tokens = _host_tokens(base + '.query.tsv')
     out_path = args.output or (base + '.region_taxonomy.tsv')
     write_results(results, host_tokens, out_path)
     n_class = sum(1 for r in results if r.get('reason') == 'ok')
+    n_tested = sum(1 for r in results if r.get('reason') in ('ok', 'no_match'))
     n_foreign = sum(1 for r in results if is_foreign_to_host(r.get('assigned_taxon', ''), host_tokens) == 'foreign')
     log.info(f'Classified {n_class}/{len(results)} region(s); {n_foreign} foreign to host -> {out_path}')
+    if n_tested and n_class == 0:
+        log.warning('No region matched any database; if this is unexpected, check that '
+                    f'--ksize {args.ksize} and --scaled {args.scaled} match the database sketch parameters')
     return 0
 
 

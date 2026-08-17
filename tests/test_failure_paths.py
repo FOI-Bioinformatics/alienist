@@ -1,0 +1,280 @@
+"""Failure-path hardening: crashes, silent failures, and false failures.
+
+Covers the audit fixes for: cluster silently rebuilding on a bad --db, classify
+swallowing sourmash errors, screen ignoring the sensitive-pass exit code and
+reusing stale intermediates, build/align rejecting a database DIAMOND actually
+built (implicit .dmnd suffix), align misreporting a zero-hit run, parse crash
+paths (empty lineages, zero-length alignments, malformed TSV metadata rows,
+taxdump-resolved genus names absent from every metadata lineage), and
+run-to-run determinism. No DIAMOND required.
+"""
+
+import os
+import subprocess
+import sys
+
+import pytest
+
+from alienist import cluster as cluster_mod
+from alienist import classify as classify_mod
+from alienist import screen as screen_mod
+from alienist import align as align_mod
+from alienist import global_functions as gf
+import alienist.parse as parse
+
+from _synth import write_taxdump
+
+ECO = 'Bacteria;Proteobacteria;Gammaproteobacteria;Enterobacterales;Enterobacteriaceae;Escherichia'
+BAC = 'Bacteria;Firmicutes;Bacilli;Bacillales;Bacillaceae;Bacillus'
+
+META_HEADER = 'id\ttaxonomy_id\torganism\torganism_classification\tsequence_length'
+
+
+def _host_rows():
+    """A host HSP with a 120 nt unidentified gap plus the foreign donor inside it."""
+    hq = 'M' * 40 + 'I' * 40 + 'M' * 40
+    hr = 'M' * 40 + '-' * 40 + 'M' * 40
+    return [
+        '\t'.join(map(str, ['ctg1', 'HOSTP', 70.0, 120, 0, 1, 1, 360, 1, 80, 1e-50, 200.0, '+', hq, hr])),
+        '\t'.join(map(str, ['ctg1', 'FOREIGNP', 98.0, 40, 0, 0, 121, 240, 1, 40, 1e-40, 150.0, '+', 'F' * 40, 'F' * 40])),
+    ]
+
+
+# ---- cluster: a typo'd --db must not trigger a silent full rebuild ---------
+
+def test_cluster_missing_db_errors_before_any_rebuild(tmp_path):
+    faa = tmp_path / 'p.faa'; faa.write_text('>P\nMKLV\n')
+    rc = cluster_mod.main(['-i', str(faa), '-o', str(tmp_path / 'rep.dmnd'),
+                           '--db', str(tmp_path / 'nonexistent.dmnd')])
+    assert rc == 1
+
+
+# ---- classify: sourmash failures must be loud ------------------------------
+
+class _Fake:
+    def __init__(self, returncode=0, stdout='', stderr=''):
+        self.returncode = returncode
+        self.stdout = stdout
+        self.stderr = stderr
+
+
+def test_classify_multigather_failure_raises(tmp_path, monkeypatch):
+    def fake_run(cmd, **kwargs):
+        if cmd[1] == 'sketch':
+            with open(cmd[cmd.index('-o') + 1], 'w') as fo:
+                fo.write('[]')
+            return _Fake(0)
+        if cmd[1] == 'sig':
+            return _Fake(0, stdout='signature: ctg1:1-100\nmd5: abc123\n')
+        if cmd[1] == 'multigather':
+            return _Fake(1, stderr='ERROR: ksize 31 not found in database')
+        raise AssertionError(f'unexpected command: {cmd}')
+
+    monkeypatch.setattr(classify_mod.subprocess, 'run', fake_run)
+    with pytest.raises(RuntimeError, match='multigather failed'):
+        classify_mod.classify_regions([('ctg1', 1, 100, 'x')], {'ctg1': 'ACGT' * 50},
+                                      [str(tmp_path / 'db.zip')], min_len=0)
+
+
+def test_classify_sketch_failure_raises(tmp_path, monkeypatch):
+    monkeypatch.setattr(classify_mod.subprocess, 'run',
+                        lambda cmd, **kw: _Fake(2, stderr='boom'))
+    with pytest.raises(RuntimeError, match='sketch failed'):
+        classify_mod.classify_regions([('ctg1', 1, 100, 'x')], {'ctg1': 'ACGT' * 50},
+                                      [str(tmp_path / 'db.zip')], min_len=0)
+
+
+# ---- screen: stale intermediates and sensitive-pass failures ---------------
+
+def _screen_inputs(tmp_path):
+    q = tmp_path / 'q.fasta'; q.write_text('>ctg1\n' + 'ACGT' * 30 + '\n')
+    d = tmp_path / 'db.dmnd'; d.write_text('x')
+    s = tmp_path / 'meta.tsv'; s.write_text(META_HEADER + '\n')
+    out = tmp_path / 'out'
+    return q, d, s, out
+
+
+def test_screen_removes_stale_intermediates_before_running(tmp_path, monkeypatch):
+    q, d, s, out = _screen_inputs(tmp_path)
+    workdir = out / 'out_screen_work'
+    workdir.mkdir(parents=True)
+    stale_pass2 = workdir / 'pass2.blast'; stale_pass2.write_text('stale\n')
+    stale_merged = workdir / 'merged.blast'; stale_merged.write_text('stale\n')
+
+    # fail at the first align call: the stale files must already be gone by then
+    monkeypatch.setattr(screen_mod, '_run_module', lambda m, a: _Fake(1))
+    rc = screen_mod.main(['-q', str(q), '-d', str(d), '-s', str(s), '-o', str(out)])
+    assert rc == 1
+    assert not stale_pass2.exists()
+    assert not stale_merged.exists()
+
+
+def test_screen_fails_when_sensitive_pass_fails(tmp_path, monkeypatch):
+    q, d, s, out = _screen_inputs(tmp_path)
+    calls = []
+
+    def fake_run_module(module, module_args):
+        calls.append((module, list(module_args)))
+        if module == 'align' and len([c for c in calls if c[0] == 'align']) == 1:
+            with open(module_args[module_args.index('-o') + 1], 'w') as fo:
+                fo.write('')  # fast pass: empty but present
+            return _Fake(0)
+        if module == 'parse':
+            outdir = module_args[module_args.index('-o') + 1]
+            os.makedirs(outdir, exist_ok=True)
+            with open(os.path.join(outdir, 'p1.ins_regions.tsv'), 'w') as fo:
+                fo.write('contig\tstart\tend\n')
+                fo.write('ctg1\t5\t50\n')
+            return _Fake(0)
+        # second align call: the sensitive pass fails
+        return _Fake(1)
+
+    monkeypatch.setattr(screen_mod, '_run_module', fake_run_module)
+    rc = screen_mod.main(['-q', str(q), '-d', str(d), '-s', str(s), '-o', str(out)])
+    assert rc == 1
+    assert len([c for c in calls if c[0] == 'align']) == 2
+
+
+# ---- build/align: DIAMOND's implicit .dmnd suffix --------------------------
+
+def test_resolve_dmnd_path(tmp_path):
+    db = tmp_path / 'mydb.dmnd'; db.write_text('x')
+    assert gf.resolve_dmnd_path(str(db)) == str(db)
+    assert gf.resolve_dmnd_path(str(tmp_path / 'mydb')) == str(db)
+    assert gf.resolve_dmnd_path(str(tmp_path / 'other')) is None
+
+
+def test_align_accepts_database_without_dmnd_suffix(tmp_path, monkeypatch):
+    q = tmp_path / 'q.fasta'; q.write_text('>c1\n' + 'ACGT' * 100 + '\n')
+    db = tmp_path / 'mydb.dmnd'; db.write_text('x')
+    outp = tmp_path / 'aln.blast'
+
+    def fake_run(cmd, **kwargs):
+        with open(outp, 'w') as fo:
+            fo.write('')  # DIAMOND exits 0 with an empty (zero-hit) output
+        return _Fake(0)
+
+    monkeypatch.setattr(align_mod.subprocess, 'run', fake_run)
+    monkeypatch.setattr(align_mod.shutil, 'which', lambda name: '/usr/bin/diamond')
+    # database given WITHOUT the .dmnd suffix, and a zero-hit run: both must succeed
+    rc = align_mod.main(['-q', str(q), '-d', str(tmp_path / 'mydb'), '-o', str(outp)])
+    assert rc == 0
+    assert outp.exists() and outp.stat().st_size == 0
+
+
+# ---- parse: crash paths ----------------------------------------------------
+
+def test_parse_survives_empty_lineage_in_tsv_metadata(tmp_path):
+    blast = tmp_path / 'aln.blast'
+    blast.write_text('\t'.join(map(str, ['ctg1', 'EMPTYP', 98.0, 40, 0, 0, 1, 120, 1, 40,
+                                         1e-40, 150.0, '+', 'E' * 40, 'E' * 40])) + '\n')
+    meta = tmp_path / 'meta.tsv'
+    meta.write_text('\n'.join([META_HEADER, 'EMPTYP\t300\tMystery organism\t\t40']) + '\n')
+    out = tmp_path / 'out'
+    rc = parse.main(['-i', str(blast), '-s', str(meta), '-o', str(out), '-b', 'x',
+                     '--metadata_format', 'tsv'])
+    assert rc == 0
+    query_tsv = (out / 'x.query.tsv').read_text()
+    assert 'no_genus' in query_tsv
+
+
+def test_parse_skips_zero_alen_and_malformed_metadata_rows(tmp_path):
+    rows = _host_rows() + [
+        # alen == 0 would previously die on a ZeroDivisionError
+        '\t'.join(map(str, ['ctg1', 'HOSTP', 90.0, 0, 0, 0, 300, 302, 60, 61,
+                            1e-5, 20.0, '+', 'M', 'M'])),
+        # subject whose metadata row has a non-integer sequence_length
+        '\t'.join(map(str, ['ctg1', 'BADLENP', 95.0, 30, 0, 0, 250, 339, 1, 30,
+                            1e-30, 120.0, '+', 'G' * 30, 'G' * 30])),
+    ]
+    blast = tmp_path / 'aln.blast'
+    blast.write_text('\n'.join(rows) + '\n')
+    meta = tmp_path / 'meta.tsv'
+    meta.write_text('\n'.join([
+        META_HEADER,
+        f'HOSTP\t100\tHost\t{ECO}\t80',
+        f'FOREIGNP\t200\tForeign\t{BAC}\t40',
+        'BADLENP\t400\tBroken\tBacteria;Somefam;Somegenus\t',   # empty sequence_length
+    ]) + '\n')
+    out = tmp_path / 'out'
+    rc = parse.main(['-i', str(blast), '-s', str(meta), '-o', str(out), '-b', 'x',
+                     '--metadata_format', 'tsv'])
+    assert rc == 0
+    ins = (out / 'x.ins.tsv').read_text()
+    assert 'FOREIGNP' in ins   # the valid insertion is still detected
+
+
+def test_parse_survives_taxdump_genus_absent_from_metadata_lineages(tmp_path):
+    blast = tmp_path / 'aln.blast'
+    blast.write_text('\n'.join(_host_rows()) + '\n')
+    meta = tmp_path / 'meta.tsv'
+    meta.write_text('\n'.join([META_HEADER,
+                               f'HOSTP\t100\tHost\t{ECO}\t80',
+                               f'FOREIGNP\t200\tForeign\t{BAC}\t40']) + '\n')
+    # the taxdump resolves taxid 100 to a genus name that appears in NO metadata
+    # lineage; the .query.tsv lineage lookup must not crash on it
+    taxdump = write_taxdump(str(tmp_path / 'taxdump'), [
+        (1, 1, 'no rank', 'root'),
+        (2, 1, 'genus', 'Novelgenus'),
+        (3, 1, 'genus', 'Othergenus'),
+        (100, 2, 'species', 'Host'),
+        (200, 3, 'species', 'Foreign'),
+    ])
+    out = tmp_path / 'out'
+    rc = parse.main(['-i', str(blast), '-s', str(meta), '-o', str(out), '-b', 'x',
+                     '--metadata_format', 'tsv', '--taxdump', taxdump])
+    assert rc == 0
+    assert 'Novelgenus' in (out / 'x.query.tsv').read_text()
+
+
+def test_parse_rejects_experimental_ident_query(tmp_path):
+    blast = tmp_path / 'aln.blast'
+    blast.write_text('\n'.join(_host_rows()) + '\n')
+    meta = tmp_path / 'meta.tsv'
+    meta.write_text('\n'.join([META_HEADER, f'HOSTP\t100\tHost\t{ECO}\t80',
+                               f'FOREIGNP\t200\tForeign\t{BAC}\t40']) + '\n')
+    rc = parse.main(['-i', str(blast), '-s', str(meta), '-o', str(tmp_path / 'out'),
+                     '-b', 'x', '--metadata_format', 'tsv', '--identity_key', 'ident_query'])
+    assert rc == 1
+
+
+def test_parse_caps_missing_id_warnings(tmp_path, capsys):
+    # 30 hits to unknown subjects must not print 30 warning pairs
+    rows = _host_rows()
+    for i in range(30):
+        rows.append('\t'.join(map(str, ['ctg1', f'GHOST{i}', 95.0, 30, 0, 0, 250, 339,
+                                        1, 30, 1e-30, 120.0, '+', 'G' * 30, 'G' * 30])))
+    blast = tmp_path / 'aln.blast'
+    blast.write_text('\n'.join(rows) + '\n')
+    meta = tmp_path / 'meta.tsv'
+    meta.write_text('\n'.join([META_HEADER, f'HOSTP\t100\tHost\t{ECO}\t80',
+                               f'FOREIGNP\t200\tForeign\t{BAC}\t40']) + '\n')
+    rc = parse.main(['-i', str(blast), '-s', str(meta), '-o', str(tmp_path / 'out'),
+                     '-b', 'x', '--metadata_format', 'tsv'])
+    captured = capsys.readouterr().out
+    assert rc == 0
+    assert captured.count('did not find swissprot ID') <= 10
+    assert '30 alignment line(s) had subject IDs absent' in captured
+
+
+# ---- determinism across hash seeds -----------------------------------------
+
+def test_parse_outputs_identical_across_hash_seeds(tmp_path):
+    blast = tmp_path / 'aln.blast'
+    blast.write_text('\n'.join(_host_rows()) + '\n')
+    meta = tmp_path / 'meta.tsv'
+    meta.write_text('\n'.join([META_HEADER, f'HOSTP\t100\tHost\t{ECO}\t80',
+                               f'FOREIGNP\t200\tForeign\t{BAC}\t40']) + '\n')
+
+    outputs = {}
+    for seed in ('0', '4242'):
+        outdir = tmp_path / f'out{seed}'
+        env = dict(os.environ, PYTHONHASHSEED=seed)
+        r = subprocess.run([sys.executable, '-m', 'alienist.parse', '-i', str(blast),
+                            '-s', str(meta), '-o', str(outdir), '-b', 'x',
+                            '--metadata_format', 'tsv'],
+                           capture_output=True, text=True, env=env)
+        assert r.returncode == 0, r.stdout + r.stderr
+        outputs[seed] = {name: (outdir / name).read_bytes()
+                         for name in ('x.query.tsv', 'x.ins.tsv', 'x.calls.tsv')}
+    assert outputs['0'] == outputs['4242']

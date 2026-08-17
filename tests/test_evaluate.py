@@ -32,6 +32,14 @@ def test_normalise_passthrough_sets_contig():
     assert norm['insertions'][0]['contig'] == 'c1'
 
 
+def test_normalise_bare_list_matches_calibrate_shape():
+    # calibrate.read_truth documents and accepts a bare list of loci; evaluate
+    # must not silently report zero truth for the same file
+    raw = [{'start': 10, 'end': 20, 'foreign': True}]
+    norm = ev.normalise_truth(raw, contig='c1')
+    assert norm['insertions'] == [{'contig': 'c1', 'start': 10, 'end': 20, 'foreign': True}]
+
+
 # ---- detection (FN-aware) --------------------------------------------------
 
 def _ins(contig, coords, conf='0.9'):
@@ -52,6 +60,15 @@ def test_detection_counts_false_positive():
     rows = [_ins('c1', '1000-1900'), _ins('c1', '8000-8500')]  # second overlaps nothing
     m = ev.detection_metrics(rows, truth)
     assert m['tp'] == 1 and m['fp'] == 1 and m['fn'] == 0
+
+
+def test_detection_row_without_foreign_column_is_not_a_detection():
+    # a row from an older/foreign-less schema must not be counted as a foreign
+    # positive it never claimed to be
+    truth = {'c1': [(1000, 2000, True)]}
+    rows = [{'ins_loci_name': 'c1', 'ins_loci_coordinates': '8000-8500'}]
+    m = ev.detection_metrics(rows, truth)
+    assert m['fp'] == 0 and m['fn'] == 1
 
 
 def test_detection_boundary_jaccard():
