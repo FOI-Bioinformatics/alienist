@@ -29,5 +29,10 @@ alienist = "alienist.alienist:main"
 [tool.setuptools]
 packages = ["alienist"]
 
+[tool.setuptools.package-data]
+# The calibrated scoring parameters must ship with the package: without this
+# file installed builds silently fall back to the uncalibrated defaults.
+alienist = ["_calibration.json"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

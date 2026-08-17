@@ -37,6 +37,44 @@ jobs:
         # in the integration job below).
         run: python -m pytest -q --cov=alienist --cov-report=term-missing --cov-fail-under=55
 
+  package:
+    # Builds a wheel and smoke-tests the INSTALLED package (not an editable
+    # install). This is the only job that can catch missing package data:
+    # the calibrated _calibration.json must ship in the wheel, otherwise
+    # installed builds silently score with the uncalibrated defaults.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Build wheel and sdist
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build
+
+      - name: Install wheel and smoke-test outside the repo
+        # cd out of the repo so `import alienist` resolves to the installed
+        # wheel, not the source tree.
+        run: |
+          pip install dist/*.whl
+          cd "$RUNNER_TEMP"
+          python - <<'EOF'
+          import importlib.resources
+          import alienist
+          from alienist import global_functions as gf
+
+          res = importlib.resources.files('alienist').joinpath('_calibration.json')
+          assert res.is_file(), '_calibration.json missing from the installed package'
+          # calibrated values must differ from the code defaults and win on load
+          assert gf.STAT_PARAMS['region_composition_only_cap'] == 0.3, gf.STAT_PARAMS
+          assert gf.STAT_PARAMS['region_mobility_bonus'] == 0.25, gf.STAT_PARAMS
+          print('installed-package smoke OK, version', alienist.__version__)
+          EOF
+
   integration:
     # Exercises the two-pass `screen` workflow against a real DIAMOND binary.
     runs-on: ubuntu-latest

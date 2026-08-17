@@ -7,6 +7,10 @@ example_data/
 # macOS
 .DS_Store
 
+# local Claude Code settings and pytest-benchmark output
+.claude/settings.local.json
+.benchmarks/
+
 ### Python template
 # Byte-compiled / optimized / DLL files
 __pycache__/
