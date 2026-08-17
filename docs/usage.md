@@ -117,10 +117,10 @@ mobility-associated insertion is called `suspect`; otherwise `native`.
 ### Compositional anomaly scan
 
 ```
-alienist parse ... --query query.fasta --composition_scan
+alienist parse ... --query query.fasta
 ```
 
-The scan slides a window along each contig and flags regions whose GC or
+The scan runs by default (opt out with `--no_composition_scan`). It slides a window along each contig and flags regions whose GC or
 tetranucleotide composition deviates from the contig background, independent of any
 protein hit. Windows are robustly z-scored (median/MAD, leave-one-out) and flagged
 by a genome-wide Benjamini-Hochberg q-value (`--composition_fdr`, default 0.05).
@@ -151,8 +151,16 @@ built from TrEMBL by clustering:
 alienist cluster --input uniprot_trembl.fasta.gz --output trembl_rep.dmnd --approx_id 50
 ```
 
-`screen` reuses `align` and `parse` internally, so all of their options apply to
-the final analysis.
+`screen` runs `align` and `parse` internally and forwards an explicit subset of
+their options to the final analysis: `--taxdump`, `--foreign_rank_threshold`,
+`--expected_ident`, `--min_donor_identity`, `--lca_margin`, `--min_ins_del_size`,
+`--region_merge_gap`, `--composition_window/step/fdr`, `--threads`, and (for the
+nucleotide layer) `--scaled`/`--ksize`. Other `align`/`parse` options keep their
+defaults inside `screen`; run the passes separately when finer control is needed.
+
+The fast pass tiles the assembly by default (`--fast_tile auto`): DIAMOND's hit
+cap is per query sequence, so without tiling a closed genome (a single contig)
+would be capped to `--fast_max_target_seqs` hits in total.
 
 ## 5. Nucleotide layer for foreign DNA with no protein hit
 
@@ -168,8 +176,8 @@ alienist classify --input alienist_out --basename query --query query.fasta \
 ```
 
 `classify` reads the regions of interest emitted by `parse` (unidentified large
-insertions from `--emit_ins_regions`, and anomalous windows from
-`--composition_scan`), merges adjacent ones, and reports the best-matching organism
+insertions from `--emit_ins_regions`, and anomalous windows from the
+composition scan), merges adjacent ones, and reports the best-matching organism
 per region in `<basename>.region_taxonomy.tsv`. Searching a bacterial and a viral
 database together is recommended, since genomic islands are frequently prophage.
 Keep the query `--scaled` at or below the smallest database's scaled value (use
