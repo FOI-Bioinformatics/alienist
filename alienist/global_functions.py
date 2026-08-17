@@ -522,6 +522,22 @@ def remap_blast_coordinates(rows, origin_map):
         remapped.append(new_row)
     return remapped
 
+def iter_query_positions(qseq, rseq, qstart, step=3):
+    """Walk a gapped alignment column by column, yielding (query_position,
+    reference_char, query_char).
+
+    The query position advances by `step` only on columns where the query has
+    content (not '-'), so it stays drift-free through query gaps -- unlike the
+    arithmetic `qstart + column*step`, which shifts by one step for every
+    upstream query gap. A query-gap column is reported at the position of the
+    next query base. Pure/testable."""
+    qpos = qstart
+    for rchar, qchar in zip(rseq, qseq):
+        yield qpos, rchar, qchar
+        if qchar != '-':
+            qpos += step
+
+
 def dedupe_tiled_hits(rows, overlap_frac=0.5):
     """De-duplicate alignments remapped from overlapping tiles.
 

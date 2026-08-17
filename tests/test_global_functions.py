@@ -439,3 +439,31 @@ def test_dedupe_tiled_hits_small_overlap_not_collapsed():
     rows = [_blast6('c1', 'P1', 1000, 2000, 180.0),
             _blast6('c1', 'P1', 1800, 2900, 170.0)]
     assert len(gf.dedupe_tiled_hits(rows)) == 2
+
+
+# ---- drift-free query-position walk ----------------------------------------
+
+def test_iter_query_positions_no_gaps():
+    # plain alignment: positions step by 3 per column
+    walked = list(gf.iter_query_positions('MMMM', 'MMMM', qstart=10, step=3))
+    assert [p for p, _r, _q in walked] == [10, 13, 16, 19]
+
+
+def test_iter_query_positions_query_gap_does_not_drift():
+    # a 2-column query gap: reference residues the query lacks. The positions
+    # after the gap must continue from the last query base, not jump by 6.
+    qseq = 'MM--MM'
+    rseq = 'MMDDMM'
+    walked = list(gf.iter_query_positions(qseq, rseq, qstart=1, step=3))
+    positions = [p for p, _r, q in walked if q != '-']
+    assert positions == [1, 4, 7, 10]
+    # the naive arithmetic qstart + column*3 would report 13 and 16 for the
+    # last two columns instead of 7 and 10
+
+
+def test_iter_query_positions_reference_gap_advances_query():
+    # reference gap (an insertion in the query): query positions keep advancing
+    qseq = 'MMII'
+    rseq = 'MM--'
+    positions = [p for p, _r, _q in gf.iter_query_positions(qseq, rseq, qstart=1, step=3)]
+    assert positions == [1, 4, 7, 10]
