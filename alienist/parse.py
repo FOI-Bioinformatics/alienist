@@ -408,7 +408,7 @@ def main(argv=None):
     argparser.add_argument('--composition_local_span',required=False,default=50000,type=int,help='Flank size in bp on each side for --composition_background local (default: 50000)')
     argparser.add_argument('--composition_informative',required=False,default=False,action='store_true',help='Weight tetranucleotides by their across-window variance (SigHunt TES-lite) to sharpen the composition signal (default: off)')
     argparser.add_argument('--composition_score',required=False,default='robust_z',choices=('robust_z','dias'),help='Per-window composition score: "robust_z" (max |z|) or "dias" (SigHunt graded accumulative score) (default: "robust_z")')
-    argparser.add_argument('--composition_zthreshold',required=False,default=2.5,type=float,help='Optional secondary |z| gate (GC or tetranucleotide) for --composition_scan: a window also counts as anomalous if its score reaches this, regardless of FDR. Heuristic; set high to disable (default: 2.5)')
+    argparser.add_argument('--composition_zthreshold',required=False,default=None,type=float,help='Optional ADDITIONAL |z| requirement (GC or tetranucleotide) for the composition scan: when set, an FDR-passing window must also reach this score to be flagged anomalous. It never bypasses the FDR gate (default: off)')
     argparser.add_argument('--no_foreign_regions',required=False,default=False,action='store_true',help='Do not write <basename>.foreign_regions.tsv, the unified ranked list of foreign regions fusing insertions, organism conflicts, compositional anomalies and mobility genes (default: written)')
     argparser.add_argument('--region_merge_gap',required=False,default=0,type=int,help='Merge candidate foreign features within this many bp into one region for <basename>.foreign_regions.tsv (default: 0)')
 
@@ -1651,8 +1651,8 @@ def main(argv=None):
         with open(output_path+'/'+output_basename+'.foreign_regions.tsv','w') as nf_fr:
             header = ['contig','start','end','length','evidence_types','n_evidence',
                       'top_donor_organism','top_donor_family','host_family','host_confidence',
-                      'gc_z','tetra_z','mobility','tsd','nucleotide_taxon','taxonomic_distance',
-                      'confidence','call']
+                      'gc_z','tetra_z','mobility','tsd','nucleotide_taxon','nucleotide_relation',
+                      'taxonomic_distance','confidence','call']
             nf_fr.write('\t'.join(header)+'\n')
             scored_rows = []
             for reg in merged_regions:
@@ -1677,14 +1677,17 @@ def main(argv=None):
                 tetra_z = round(max(tetra_zs),3) if tetra_zs else None
                 mobility = next((f.get('mobility') for f in feats if f.get('mobility')), '')
                 tsd_flag = any(f.get('tsd') for f in feats)
-                nucleotide_relation = ''   # populated downstream by `alienist classify`
+                # both nucleotide columns are back-populated by `alienist classify`
+                # (which also re-scores the affected rows with the relation bonus)
+                nucleotide_taxon = ''
+                nucleotide_relation = ''
                 score, call, n_sig, evidence = regions_module.score_region(
                     tax_distance, host_conf, gc_z, tetra_z, mobility, nucleotide_relation, tsd=tsd_flag)
                 length = reg['end']-reg['start']+1
                 scored_rows.append((score, [reg['contig'],reg['start'],reg['end'],length,
                     ','.join(reg['etypes']),n_sig,top_donor_org,top_donor_family,host_family,host_conf,
                     gc_z if gc_z is not None else '', tetra_z if tetra_z is not None else '',
-                    mobility, 'yes' if tsd_flag else '', nucleotide_relation,
+                    mobility, 'yes' if tsd_flag else '', nucleotide_taxon, nucleotide_relation,
                     tax_distance if tax_distance is not None else '', score, call]))
                 summary_foreign_regions.append({'contig':reg['contig'],'start':reg['start'],
                     'end':reg['end'],'call':call,'confidence':score,'etypes':reg['etypes'],
@@ -1810,6 +1813,11 @@ def main(argv=None):
                 'composition_window': composition_window,
                 'composition_step': composition_step,
                 'composition_fdr': composition_fdr,
+                'composition_zthreshold': composition_zthreshold,
+                'composition_background': composition_background,
+                'composition_local_span': composition_local_span,
+                'composition_informative': composition_informative,
+                'composition_score': composition_score,
                 'emit_ins_regions': emit_ins_regions,
             },
             # the exact scoring thresholds/weights that decided every call (defaults

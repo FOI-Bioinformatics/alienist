@@ -251,6 +251,63 @@ def write_results(results, host_tokens, out_path):
             fo.write('\t'.join(str(r.get(c, '')) if c != 'host_relation' else rel for c in cols) + '\n')
 
 
+def backfill_foreign_regions(fr_path, results, host_tokens):
+    """Back-populate nucleotide_taxon/nucleotide_relation in .foreign_regions.tsv
+    from the region-taxonomy results and re-score the affected rows, so the
+    nucleotide bonus documented in regions.score_region actually takes effect
+    (parse writes both columns empty; without this step the bonus could never
+    fire). Rows are matched to classified regions by coordinate overlap; the file
+    is rewritten atomically, re-ranked by the updated confidence. Returns the
+    number of rows updated."""
+    if not os.path.exists(fr_path):
+        return 0
+    try:
+        from alienist import regions as regions_module
+    except ImportError:
+        import regions as regions_module
+    with open(fr_path) as fo:
+        reader = csv.DictReader(fo, delimiter='\t')
+        header = reader.fieldnames
+        rows = list(reader)
+    if not rows or not header or 'nucleotide_relation' not in header:
+        return 0
+    classified = [r for r in results if r.get('assigned_taxon')]
+    updated = 0
+    for row in rows:
+        try:
+            row_start, row_end = int(row['start']), int(row['end'])
+        except (KeyError, ValueError):
+            continue
+        best = None
+        for res in classified:
+            if res.get('contig') != row.get('contig'):
+                continue
+            ovlp = min(row_end, int(res['end'])) - max(row_start, int(res['start'])) + 1
+            if ovlp > 0 and (best is None
+                             or float(res.get('f_match') or 0) > float(best.get('f_match') or 0)):
+                best = res
+        if best is None:
+            continue
+        row['nucleotide_taxon'] = best['assigned_taxon']
+        row['nucleotide_relation'] = is_foreign_to_host(best['assigned_taxon'], host_tokens)
+        sig = regions_module.signals_from_row(row)
+        score, call, _n, _ev = regions_module.score_region(
+            sig['tax_distance'], sig['host_confidence'], sig['gc_z'], sig['tetra_z'],
+            sig['mobility'], sig['nucleotide_relation'], tsd=sig['tsd'])
+        row['confidence'] = score
+        row['call'] = call
+        updated += 1
+    if updated:
+        rows.sort(key=lambda r: float(r.get('confidence') or 0), reverse=True)
+        tmp_path = fr_path + '.tmp'
+        with open(tmp_path, 'w', newline='') as fo:
+            writer = csv.DictWriter(fo, fieldnames=header, delimiter='\t')
+            writer.writeheader()
+            writer.writerows(rows)
+        os.replace(tmp_path, fr_path)
+    return updated
+
+
 def main(argv=None):
     logging.basicConfig(level=logging.INFO, format='[%(levelname)s] %(message)s')
     ap = argparse.ArgumentParser(description=software_description)
@@ -298,6 +355,10 @@ def main(argv=None):
     n_tested = sum(1 for r in results if r.get('reason') in ('ok', 'no_match'))
     n_foreign = sum(1 for r in results if is_foreign_to_host(r.get('assigned_taxon', ''), host_tokens) == 'foreign')
     log.info(f'Classified {n_class}/{len(results)} region(s); {n_foreign} foreign to host -> {out_path}')
+    n_backfilled = backfill_foreign_regions(base + '.foreign_regions.tsv', results, host_tokens)
+    if n_backfilled:
+        log.info(f'Back-populated the nucleotide taxon/relation into {n_backfilled} '
+                 f'foreign region(s) and re-scored them')
     if n_tested and n_class == 0:
         log.warning('No region matched any database; if this is unexpected, check that '
                     f'--ksize {args.ksize} and --scaled {args.scaled} match the database sketch parameters')

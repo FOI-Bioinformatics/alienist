@@ -467,3 +467,50 @@ def test_iter_query_positions_reference_gap_advances_query():
     rseq = 'MM--'
     positions = [p for p, _r, _q in gf.iter_query_positions(qseq, rseq, qstart=1, step=3)]
     assert positions == [1, 4, 7, 10]
+
+
+# ---- FDR gate: the secondary |z| must never bypass the correction ----------
+
+def _mk_windows(pairs):
+    return [{'p_value': p, 'score': z} for p, z in pairs]
+
+
+def test_fdr_gate_not_bypassed_by_raw_z():
+    # a high-|z| window whose q-value fails the FDR must NOT be anomalous when
+    # the secondary gate is off (the default)
+    wins = _mk_windows([(0.4, 3.0)] + [(0.5, 0.5)] * 50)
+    out = gf.fdr_label_windows(wins, fdr=0.05, z_secondary=None)
+    assert not any(w['anomalous'] for w in out)
+
+
+def test_z_secondary_is_an_additional_requirement():
+    # when set, an FDR-passing window must ALSO reach the |z| to be flagged
+    wins = _mk_windows([(1e-9, 1.0), (1e-9, 5.0)] + [(0.9, 0.2)] * 20)
+    out = gf.fdr_label_windows(wins, fdr=0.05, z_secondary=2.5)
+    flagged = [w for w in out if w['anomalous']]
+    assert len(flagged) == 1 and flagged[0]['score'] == 5.0
+
+
+# ---- insertion confidence: missing coverage is dropped, not imputed --------
+
+def test_insertion_confidence_missing_coverage_not_imputed_as_zero():
+    with_cov, _, _, _ = gf.insertion_confidence(100.0, 1.0, None, None, None)
+    no_cov, _, _, _ = gf.insertion_confidence(100.0, None, None, None, None)
+    half_cov, _, _, _ = gf.insertion_confidence(100.0, 0.0, None, None, None)
+    # unknown coverage equals full-identity quality, not zero-coverage quality
+    assert no_cov == with_cov
+    assert no_cov > half_cov
+
+
+# ---- calibration overlay ----------------------------------------------------
+
+def test_calibration_overlay_and_bool_rejection(tmp_path, monkeypatch):
+    import json
+    overlay = tmp_path / 'calibration.json'
+    overlay.write_text(json.dumps({'region_high': 0.77, 'confidence_high': True}))
+    monkeypatch.setenv('ALIENIST_CALIBRATION', str(overlay))
+    values = gf._load_calibration()
+    assert values['region_high'] == 0.77                      # overlay wins
+    assert values['confidence_high'] != 1                     # bool rejected
+    assert values['confidence_high'] == gf._STAT_DEFAULTS['confidence_high'] or \
+        values['confidence_high'] == gf.STAT_PARAMS['confidence_high']

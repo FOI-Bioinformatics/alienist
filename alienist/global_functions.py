@@ -159,7 +159,9 @@ _STAT_DEFAULTS = {
     'composition_step': 2500,
     'composition_min_windows': 6,            # too few windows to estimate a background
     'composition_fdr': 0.05,                 # Benjamini-Hochberg q-value cutoff
-    'composition_zthreshold': 2.5,           # optional secondary |z| gate (heuristic)
+    'composition_zthreshold': None,          # optional additional |z| requirement (off by default:
+                                             # as an OR-gate it bypassed the FDR control, passing
+                                             # ~1% of windows by chance regardless of q-value)
     'composition_local_span': 50000,         # +/- flank (bp) for background='local' (SigHunt-style)
     'composition_max_n': 0.5,                # windows with > this N-fraction are excluded (assembly gaps)
     # minimum insert length (bp) below which tetranucleotide signals are too noisy
@@ -182,26 +184,40 @@ _STAT_DEFAULTS = {
 }
 
 
+def _calibration_overlay_path():
+    """The user-level calibration overlay: $ALIENIST_CALIBRATION if set, else
+    ~/.config/alienist/calibration.json. Lets `calibrate --write_calibration` work
+    on read-only (site-packages/container) installs without touching the package."""
+    env = _os.environ.get('ALIENIST_CALIBRATION')
+    if env:
+        return env
+    return _os.path.join(_os.path.expanduser('~'), '.config', 'alienist', 'calibration.json')
+
+
 def _load_calibration():
-    """Overlay calibrated values from alienist/_calibration.json onto the defaults.
-    A missing file falls back silently to the documented defaults; a present-but-corrupt
-    file warns (rather than silently using defaults), since it would otherwise mask a
-    calibration the operator expected to be in effect. The non-numeric `_provenance`
-    block is ignored when overlaying."""
+    """Overlay calibrated values onto the defaults: first the packaged
+    alienist/_calibration.json, then the user-level overlay (see
+    _calibration_overlay_path), which wins when both define a key.
+    A missing file falls back silently to the documented defaults; a
+    present-but-corrupt file warns (rather than silently using defaults), since it
+    would otherwise mask a calibration the operator expected to be in effect. The
+    non-numeric `_provenance` block is ignored when overlaying. Booleans are
+    rejected (a hand-edited "true" would silently become 1)."""
     values = dict(_STAT_DEFAULTS)
-    path = _os.path.join(_os.path.dirname(__file__), '_calibration.json')
-    if not _os.path.exists(path):
-        return values
-    try:
-        with open(path) as fh:
-            loaded = _json.load(fh)
-        for key, val in loaded.items():
-            if key in values and isinstance(val, (int, float)):
-                values[key] = val
-    except (OSError, ValueError) as exc:
-        import sys as _sys
-        print(f'[WARNING] could not read calibration {path} ({exc}); using default '
-              f'scoring parameters', file=_sys.stderr)
+    package_path = _os.path.join(_os.path.dirname(__file__), '_calibration.json')
+    for path in (package_path, _calibration_overlay_path()):
+        if not _os.path.exists(path):
+            continue
+        try:
+            with open(path) as fh:
+                loaded = _json.load(fh)
+            for key, val in loaded.items():
+                if key in values and isinstance(val, (int, float)) and not isinstance(val, bool):
+                    values[key] = val
+        except (OSError, ValueError) as exc:
+            import sys as _sys
+            print(f'[WARNING] could not read calibration {path} ({exc}); ignoring it',
+                  file=_sys.stderr)
     return values
 
 
@@ -742,10 +758,14 @@ def insertion_confidence(identity, coverage, gc_deviation, tetra_zscore, tax_dis
                            sum(comp_sub) / len(comp_sub), 'composition'))
 
     if identity is not None:
-        ident_norm = max(0.0, min(identity / 100.0, 1.0))
-        cov_norm = max(0.0, min(coverage, 1.0)) if coverage is not None else 0.0
+        # a missing coverage is dropped from the sub-average, not imputed as 0
+        # (imputation would contradict the no-imputation contract above and pull
+        # a high-identity identification toward 0.5)
+        qual_sub = [max(0.0, min(identity / 100.0, 1.0))]
+        if coverage is not None:
+            qual_sub.append(max(0.0, min(coverage, 1.0)))
         components.append((P['confidence_weight_quality'],
-                           (ident_norm + cov_norm) / 2.0, 'quality'))
+                           sum(qual_sub) / len(qual_sub), 'quality'))
 
     if not components:
         return 0.0, 'low', 0, ''
@@ -923,12 +943,14 @@ def composition_anomalies(sequence, window=None, step=None, min_windows=None,
 def fdr_label_windows(windows, fdr=None, z_secondary=None):
     """Add q_value and anomalous to pooled composition windows (in place) and return
     them. q_value is Benjamini-Hochberg over every window's p_value; a window is
-    anomalous when q_value <= fdr (primary) or, if z_secondary is given, when its
-    score reaches that |z| gate (heuristic fallback). Defaults from STAT_PARAMS."""
+    anomalous when q_value <= fdr. When z_secondary is given it is an ADDITIONAL
+    requirement (the window's score must also reach that |z|), never a bypass of
+    the FDR control: as an OR-gate a fixed |z| passed a constant fraction of
+    windows by chance regardless of multiplicity. Defaults from STAT_PARAMS."""
     fdr = STAT_PARAMS['composition_fdr'] if fdr is None else fdr
     qvals = benjamini_hochberg([w['p_value'] for w in windows])
     for w, q in zip(windows, qvals):
         w['q_value'] = round(q, 4)
-        w['anomalous'] = (q <= fdr) or (z_secondary is not None and w['score'] >= z_secondary)
+        w['anomalous'] = (q <= fdr) and (z_secondary is None or w['score'] >= z_secondary)
     return windows
 
