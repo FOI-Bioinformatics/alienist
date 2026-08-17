@@ -103,6 +103,7 @@ def main(argv=None):
     metadata_keys_count = {}
     metadata_keys_type = {}
     uniproddb_num_lines = 0
+    ln = -1  # stays -1 when the file yields no entries at all
     for ln,entry in enumerate(uniprotdb_fo):
         # INFO-printer
         if ln%100000 == 0: print(f'Processed {ln} lines')
@@ -120,9 +121,15 @@ def main(argv=None):
             if not key in metadata_keys_type:             metadata_keys_type[key] = set()
             metadata_keys_type[key].add(type(value))
     # INFO-printer
-    print(f'Processed {ln} lines, now done!')
+    print(f'Processed {ln + 1} entries, now done!')
     # close file handle
     uniprotdb_fo_raw.close()
+
+    ## Refuse an input that yielded no entries (wrong format or truncated download)
+    if uniproddb_num_lines == 0:
+        print(f'ERROR: no UniProt entries could be parsed from {uniprot_db_file}. '
+              'Check that the input is a UniProt .dat/.dat.gz metadata file and that the download is complete.')
+        return 1
 
     ## Make mapping dicts for SQLite
     # Define value type in sqlite database
@@ -151,15 +158,21 @@ def main(argv=None):
     # compile table column keys and types
     sqlite_table_key_types_arr = []
     for key,value_types in metadata_keys_type.items():
+        # one column per key: a key observed with several value types (e.g. str in
+        # one entry, list in another) must not emit a duplicate column, which would
+        # make CREATE TABLE fail. With mixed types, store as TEXT (json-ified).
+        mapped_types = {value_type_map[t] for t in value_types if t in value_type_map}
         for value_type in value_types:
-            if value_type in value_type_map:
-                # check if this key is forbidden in SQL and if so then remap it
-                if key in forbidden_sql_keys:
-                    key = forbidden_sql_keys[key]
-                sqlite_table_key_types_arr.append([key,value_type_map[value_type]])
-            else:
+            if value_type not in value_type_map:
                 print(f'Value type {value_type} for key {key} did not have a counterpart in value_type_map. Please add this entry if you think it should be in the database')
                 print('Skipping and moving on...')
+        if not mapped_types:
+            continue
+        # check if this key is forbidden in SQL and if so then remap it
+        if key in forbidden_sql_keys:
+            key = forbidden_sql_keys[key]
+        column_type = mapped_types.pop() if len(mapped_types) == 1 else 'TEXT'
+        sqlite_table_key_types_arr.append([key,column_type])
     sqlite_table_key_types_str = ', '.join([' '.join(x) for x in sqlite_table_key_types_arr]) # formatted as "key1 value_type1, key2 value_type2, ..."
     sqlite_table_keys = [x[0] for x in sqlite_table_key_types_arr] # arr of column keys
     # write table columns and value types
@@ -249,7 +262,6 @@ def main(argv=None):
         for key in sqlite_table_keys:
             sql_values_arr.append(tmp_data[key])
 
-        sql_values_str = ', '.join(map(str,sql_values_arr))
         sql_values_str2 = ','.join(['?']*len(sql_values_arr))
 
         ## Write row

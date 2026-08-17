@@ -80,6 +80,11 @@ def main(argv=None):
     if not os.path.exists(args.input):
         log.error(f'Could not locate input FASTA at path: {args.input}')
         return 1
+    if args.db is not None and not os.path.exists(args.db):
+        # a typo'd --db must not silently fall through to a full (and potentially
+        # very expensive) database rebuild from the input FASTA
+        log.error(f'Could not locate DIAMOND database at path: {args.db}')
+        return 1
     if shutil.which('diamond') is None:
         log.error('DIAMOND not found on PATH. Install it (e.g. `mamba install -c bioconda diamond`) '
                   'and ensure `diamond` is callable.')
@@ -94,7 +99,7 @@ def main(argv=None):
 
     try:
         ### Determine the full database to cluster
-        if args.db is not None and os.path.exists(args.db):
+        if args.db is not None:
             full_db = args.db
         else:
             log.info('Building a temporary full DIAMOND database from the input FASTA')

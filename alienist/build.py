@@ -7,6 +7,11 @@ import shutil
 import subprocess
 import logging
 
+try:
+    from alienist import global_functions
+except ImportError:
+    import global_functions
+
 
 software_description = '''
                         Compiles a Diamond sequence database (*.dmnd) from UniProt sequence file (*.fasta.gz, see https://www.uniprot.org/help/downloads)
@@ -47,11 +52,14 @@ def main(argv=None):
         log.error(f'diamond makedb failed (exit code {completed.returncode}). Attempted command: {cmd_makedb}')
         return completed.returncode
 
-    ### Validate
-    if not (os.path.exists(diamond_output_path) and os.path.getsize(diamond_output_path) > 0):
+    ### Validate. DIAMOND appends '.dmnd' when the given output path lacks the
+    ### suffix, so accept either form rather than reporting a false failure.
+    built_path = global_functions.resolve_dmnd_path(diamond_output_path)
+    if built_path is None or os.path.getsize(built_path) == 0:
         log.error('Could not locate output diamond database, it seems that the database build was not successful')
         log.error(f'Attempted command: {cmd_makedb}')
         return 1
+    log.info(f'Built DIAMOND database: {built_path}')
 
     return 0
 

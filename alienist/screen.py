@@ -149,6 +149,13 @@ def main(argv=None):
     pass2_blast = os.path.join(workdir, 'pass2.blast')
     merged_blast = os.path.join(workdir, 'merged.blast')
 
+    # remove intermediates left by a previous --keep_intermediate run: a stale
+    # pass2.blast would otherwise be remapped through THIS run's origin map,
+    # silently placing its alignments at wrong genome coordinates
+    for stale in (pass1_blast, regions_fasta, pass2_blast, merged_blast):
+        if os.path.exists(stale):
+            os.remove(stale)
+
     ### Pass 1: fast alignment over the whole assembly (against the reduced db if given)
     log.info(f'Pass 1: fast DIAMOND alignment over the whole assembly (db={fast_database})')
     rc = _run_module('align', ['-q', args.query, '-d', fast_database, '-o', pass1_blast,
@@ -180,11 +187,16 @@ def main(argv=None):
             rc = _run_module('align', ['-q', regions_fasta, '-d', args.database, '-o', pass2_blast,
                                        '--sensitivity', args.sensitive_sensitivity,
                                        '--max_target_seqs', str(args.sensitive_max_target_seqs)] + threads_args).returncode
+            if rc != 0:
+                # do not continue silently with fast-pass-only results labelled as
+                # a completed two-pass screen
+                log.error('Sensitive alignment pass failed')
+                return rc
             if os.path.exists(pass2_blast) and os.path.getsize(pass2_blast) > 0:
                 remapped_rows = global_functions.remap_blast_coordinates(_read_blast_rows(pass2_blast), origin_map)
                 log.info(f'Sensitive pass produced {len(remapped_rows)} additional alignment(s)')
             else:
-                log.warning('Sensitive pass produced no additional alignments (continuing with the fast pass only)')
+                log.info('Sensitive pass produced no additional alignments (continuing with the fast-pass alignments)')
     else:
         log.info('No unidentified insertion regions; skipping the sensitive second pass')
 

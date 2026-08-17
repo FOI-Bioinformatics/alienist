@@ -165,9 +165,13 @@ def main(argv=None):
     if not os.path.exists(query_file_path):
         log.error(f'Could not locate query file at path: {query_file_path}')
         return 1
-    if not os.path.exists(diamond_database_file_path):
+    # DIAMOND appends '.dmnd' when the database argument lacks the suffix, so a
+    # database built as `-o mydb` is on disk as mydb.dmnd; accept either form
+    resolved_db = global_functions.resolve_dmnd_path(diamond_database_file_path)
+    if resolved_db is None:
         log.error(f'Could not locate Diamond database file at path: {diamond_database_file_path}')
         return 1
+    diamond_database_file_path = resolved_db
     # validate inputs before checking for the external tool, so an obviously bad query
     # is reported as such regardless of whether DIAMOND happens to be installed
     query_error = _validate_query_fasta(query_file_path)
@@ -294,11 +298,15 @@ def main(argv=None):
         os.unlink(diamond_out)
         os.unlink(tmp_tiles.name)
 
-    ### Validate
-    if not (os.path.exists(alignment_output_path) and os.path.getsize(alignment_output_path) > 0):
+    ### Validate. DIAMOND exited 0 above, so an empty output file is a legitimate
+    ### zero-hit result (small query, unrelated database, strict thresholds) and
+    ### must not be misreported as an alignment failure.
+    if not os.path.exists(alignment_output_path):
         log.error('Could not locate output alignment, it seems that diamond did not run successfully')
         log.error(f'Attempted command: {cmd_diamond_blastx}')
         return 1
+    if os.path.getsize(alignment_output_path) == 0:
+        log.warning('The alignment produced no hits; the output file is empty')
 
     ### Write a provenance sidecar so `alienist parse` can record how this alignment
     ### was produced (DIAMOND version + command + input checksums).

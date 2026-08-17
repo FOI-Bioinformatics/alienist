@@ -121,8 +121,10 @@ def _collect_candidate_hits(input_diamond_idxs, ident_ignore_thresh, exclude_ran
             if set(taxid_diamond_idxs).intersection(exclude_ranges_with_taxids):
                 continue
             for taxid, diamond_idxs in taxid_diamond_idxs.items():
-                # best alignment for this taxid within this range
-                best = max((diamond_idx_hits[i] for i in diamond_idxs),
+                # best alignment for this taxid within this range. Iterate in sorted
+                # index order so exact identity ties resolve identically between runs
+                # (set iteration order varies with hash randomisation).
+                best = max((diamond_idx_hits[i] for i in sorted(diamond_idxs)),
                            key=lambda x: x[identity_key_to_use])
                 if best['idx'] not in diamond_idxs_data_saved:
                     global_functions.init(taxids_hits_ranges, taxid, [])
@@ -277,7 +279,9 @@ def get_family_genus_from_taxids_input(input_taxids,return_dict_keys=False,input
     genuses_found = {}
     for taxid in input_taxids:
         organism = taxid2organism[taxid]
-        lineage = taxids_sID_entry[taxid]['organism_classification']
+        # copy: the stored lineage is shared via taxids_sID_entry, and appending
+        # the placeholder in place would corrupt it for every later reader
+        lineage = list(taxids_sID_entry[taxid]['organism_classification'])
         if len(lineage) < 1: lineage = ['no_fam','no_genus']
         if len(lineage) < 2: lineage.append('no_genus')
         # positional default (last two lineage entries)
@@ -420,6 +424,11 @@ def main(argv=None):
     metadata_format = args.metadata_format
 
     identity_key_to_use = args.identity_key
+    if identity_key_to_use == 'ident_query':
+        # the query-length map this strategy needs (qlens) is not populated in the
+        # assembly workflow, so the computed identities would be negative garbage
+        print('ERROR: --identity_key ident_query is reserved for a read-input strategy that is not implemented; use ident_protein')
+        return 1
     expected_ident = args.expected_ident
     min_donor_ident = args.min_donor_identity if args.min_donor_identity is not None else expected_ident
     lca_margin = args.lca_margin
@@ -651,6 +660,7 @@ def main(argv=None):
         col_idx = {col: idx for idx, col in enumerate(header_line)}
         # read data
         num_ids_not_imported = 0
+        num_malformed_rows = 0
         for line in tsv_fo:
             fields = line.strip('\n').split('\t')
             sID = fields[col_idx['id']]
@@ -671,18 +681,31 @@ def main(argv=None):
                 if desc_col in col_idx and col_idx[desc_col] < len(fields):
                     desc = fields[col_idx[desc_col]]
                     break
+            # a row with a short field list or a non-integer taxonomy_id/sequence_length
+            # is skipped (counted) rather than aborting the whole load, mirroring the
+            # SQL loader's handling of malformed rows
+            try:
+                taxonomy_id = int(fields[col_idx['taxonomy_id']])
+                sequence_length = int(fields[col_idx['sequence_length']])
+                organism = fields[col_idx['organism']]
+            except (ValueError, IndexError):
+                num_malformed_rows += 1
+                continue
             # save
             swissprot_data[sID] = {
                 'entry_name': sID,
-                'taxonomy_id': int(fields[col_idx['taxonomy_id']]),
-                'organism': fields[col_idx['organism']],
+                'taxonomy_id': taxonomy_id,
+                'organism': organism,
                 'organism_classification': org_class,
-                'sequence_length': int(fields[col_idx['sequence_length']]),
+                'sequence_length': sequence_length,
                 'description': desc
             }
         # close
         tsv_fo.close()
         print(f'Imported {len(swissprot_data)} entries from TSV metadata, skipped {num_ids_not_imported} without alignments')
+        if num_malformed_rows:
+            print(f'WARNING: skipped {num_malformed_rows} malformed TSV metadata row(s) '
+                  '(short field list or non-integer taxonomy_id/sequence_length)')
 
     # Check that number of ids to import equals to the number returned (i.e. does the SQL query truncate on very long "swissprot_ids_to_import" lists?).
     # This is not fatal: alignment hits to IDs absent from the metadata are skipped during
@@ -719,6 +742,9 @@ def main(argv=None):
     diamond_idx_hits = {} # idx -> diamond entry
     num_in_DB = 0
     num_not_in_DB = 0
+    num_strand_mismatch = 0
+    num_bad_metadata_rows = 0
+    warn_cap = 10  # print at most this many per-line warnings per class, then a summary count
     return_counts = {}
     diamond_fo = global_functions.open_maybe_gzip(diamond_file_path)
     for ln,raw_line in enumerate(diamond_fo):
@@ -749,16 +775,22 @@ def main(argv=None):
             qseq = qseq[::-1]
 
         if not strand == reported_strand: # ensure that this logic match diamond output
-            print('Strands do not match!')
+            num_strand_mismatch += 1
+            if num_strand_mismatch <= warn_cap:
+                print(f'WARNING: reported strand does not match coordinate-derived strand at line {ln+1}')
+                if num_strand_mismatch == warn_cap:
+                    print('WARNING: further strand-mismatch warnings suppressed; a total count is reported at the end of parsing')
         # get the sID from rname
         sID = rname.split('|')[-1] # the sID is the last entry in e.g. "sp|Q9HI70|NDRZ_THEAC"
         if do_not_split_id: # check if the user has custom dataset with "|" signs in the .faa sequence header
             sID = rname
         # verify that sID exists in database
         if not sID in swissprot_data:
-            print('WARNING: did not find swissprot ID in the database: '+sID)
-            print('Will pretend that this did not happen and moving on...')
             num_not_in_DB += 1
+            if num_not_in_DB <= warn_cap:
+                print('WARNING: did not find swissprot ID in the database: '+sID)
+                if num_not_in_DB == warn_cap:
+                    print('WARNING: further missing-ID warnings suppressed; a total count is reported at the end of parsing (a large count indicates an alignment/metadata database mismatch)')
             continue
         else:
             num_in_DB += 1
@@ -768,6 +800,16 @@ def main(argv=None):
         organism = sID_data['organism']
 
         taxid = sID_data['taxonomy_id']
+        # guard against a zero-length alignment or a missing/invalid protein length in
+        # the metadata (e.g. a NULL sequence_length row): skip the row instead of
+        # aborting the whole run on a division error
+        if alen == 0 or not isinstance(rlen, (int, float)) or isinstance(rlen, bool) or rlen <= 0:
+            num_bad_metadata_rows += 1
+            if num_bad_metadata_rows <= warn_cap:
+                print(f'WARNING: skipping alignment line {ln+1} (alignment length {alen}, metadata protein length {rlen!r})')
+                if num_bad_metadata_rows == warn_cap:
+                    print('WARNING: further bad-row warnings suppressed; a total count is reported at the end of parsing')
+            continue
         # compute aln_fraction
         aln_frac = alen/rlen
         # compute identity based on mismatches and without gaps (gaps can be inserted sequences and an insertion of e.g. 1kbp will drastically reduce the reported "perc_ident")
@@ -801,6 +843,12 @@ def main(argv=None):
         diamond_idx_hits[tmp_save['idx']] = tmp_save
     diamond_fo.close()
     print('... done! Parsed '+str(num_in_DB)+' entries')
+    if num_not_in_DB:
+        print(f'WARNING: {num_not_in_DB} alignment line(s) had subject IDs absent from the metadata database')
+    if num_bad_metadata_rows:
+        print(f'WARNING: {num_bad_metadata_rows} alignment line(s) skipped for zero alignment length or invalid metadata protein length')
+    if num_strand_mismatch:
+        print(f'WARNING: {num_strand_mismatch} alignment line(s) had a reported strand inconsistent with their coordinates')
 
     ### Generate auxillary data: (*) taxid<->organism, (*) organism<->taxid maps, (*) taxonomy, saved as taxid -> sID_entry. Can parse taxlevel/lineage from sID_entry['organism_classification']
     taxid2organism = {}
@@ -942,7 +990,9 @@ def main(argv=None):
             INS_short = [] # array of dicts: {'qcoords':[qstart,qend],'called_within':diamond_idx}
             INS_large = [] # for insertions where the inserted sequence was not mapped to a protein, array of dicts: {'qcoords':[qstart,qend],'called_within':diamond_idx}
             INS_large_identified = [] # array of dicts: {'qcoords':[qstart,qend],'called_within':diamond_idx,'called_from':diamond_idx2,'insertion_data':<data>}
-            for diamond_idx in organism_winner_data['diamond_idxs']:
+            # sorted so insertion/deletion detection order (and thus output order) is
+            # deterministic; diamond_idxs is a set whose iteration order varies
+            for diamond_idx in sorted(organism_winner_data['diamond_idxs']):
                 # get diamond entry
                 diamond_entry = diamond_idx_hits[diamond_idx]
                 # get rseq/qseq
@@ -1230,8 +1280,9 @@ def main(argv=None):
                 # get winner genus/family
                 taxid_name = taxid2organism[taxid]
                 family,genus = get_family_genus_from_taxids_input( taxid, input_is_single=True )
-                # get lineage
-                lineage = lineages_data[genus]
+                # get lineage ('' when the genus is a placeholder or, with a taxdump,
+                # a rank-resolved name absent from every metadata lineage)
+                lineage = lineages_data.get(genus, '')
                 # count number of BPs [all mapped and uniqranges], uniqranges, number of swissprots hits, identities of hits
                 num_targets = len(winner_data['diamond_idxs'])
                 numBP = 0
@@ -1345,10 +1396,10 @@ def main(argv=None):
                     target_taxid_name = taxid2organism[target_taxid]
                     # get INS genus/family/lineage
                     ins_family,ins_genus = get_family_genus_from_taxids_input( called_from_entry['taxid'], input_is_single=True )
-                    ins_lineage = lineages_data[ins_genus]
+                    ins_lineage = lineages_data.get(ins_genus, '')
                     # get target genus/family/lineage
                     target_family,target_genus = get_family_genus_from_taxids_input( called_within_entry['taxid'], input_is_single=True )
-                    target_lineage = lineages_data[target_genus]
+                    target_lineage = lineages_data.get(target_genus, '')
                     # add a check if insertion and target have same family ("foreign insertion")
                     # Default: positional family mismatch. With a taxdump, grade by how far the
                     # donor and host diverge and call foreign at/above --foreign_rank_threshold.

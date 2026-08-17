@@ -44,6 +44,10 @@ def normalise_truth(data, contig=None):
     `contig` overrides/sets the contig name every locus is keyed to (the test-data
     JSONs name a source accession that differs from Alienist's query contig name).
     """
+    # a bare list of loci is the shape calibrate.read_truth documents and accepts;
+    # treat it the same here instead of silently reporting zero truth
+    if isinstance(data, list):
+        data = {'insertions': data}
     if isinstance(data, dict) and any(k in data for k in ('insertions', 'foreign', 'loci')):
         if contig:
             for locus in (data.get('insertions') or data.get('foreign') or data.get('loci')):
@@ -83,7 +87,9 @@ def detection_metrics(ins_rows, truth, min_overlap=1):
     # reports but labels native are not foreign-positives (so they are not FPs).
     reported = []
     for row in ins_rows:
-        if str(row.get('foreign_insertion', 'True')).strip() != 'True':
+        # default False: a row from a schema without the column must not be
+        # counted as a foreign detection it never claimed to be
+        if str(row.get('foreign_insertion', 'False')).strip() != 'True':
             continue
         contig = row.get('ins_loci_name', '')
         coords = _parse_coords(row.get('ins_loci_coordinates', ''))

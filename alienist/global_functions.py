@@ -107,6 +107,19 @@ def read_tsv(path):
     with open(path) as fo:
         return list(csv.DictReader(fo, delimiter='\t', restval=''))
 
+### Resolve a DIAMOND database path, accepting the implicit .dmnd suffix
+def resolve_dmnd_path(path):
+    """Resolve a DIAMOND database argument to an existing file. DIAMOND appends
+    '.dmnd' when the given path lacks the suffix (makedb and blastx both accept
+    either form), so accept both here. Returns the existing path, or None."""
+    import os
+    if os.path.exists(path):
+        return path
+    candidate = path + '.dmnd'
+    if os.path.exists(candidate):
+        return candidate
+    return None
+
 ### Parse a "start-end" coordinate string into an ordered (start, end) tuple
 def parse_coords(text):
     """Parse a 'start-end' (or bare 'start') coordinate string into (start, end),
