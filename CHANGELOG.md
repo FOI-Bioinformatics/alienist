@@ -6,6 +6,79 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-08-17
+
+Release-hardening from a full functionality audit (three parallel reviews of the
+core engine, the pipeline/CLI surface, and release readiness). Roughly 80
+findings were fixed across seven staged changes.
+
+### Output changes (re-running is recommended)
+- **Insertion coordinates are drift-free.** `.ins.tsv`, `.foreign_regions.tsv`,
+  `.calls.tsv` and `.ins_regions.tsv` now all report the inserted element's true
+  query span. Previously the donor search, the within-insertion identity, the
+  screen ROIs and the TSD/codon-bias windows used the MSA-column frame (off by
+  3 nt per upstream query gap) or the donor HSP's span (the donor gene, not the
+  element), so coordinates on gapped alignments disagreed between files and a
+  real target-site duplication was undetectable.
+- **Large-vs-small insertion/deletion classification** uses the drift-free
+  content length in nt (deletions converted from amino acids), matching the
+  documented bp unit of `--min_ins_del_size`; deletions previously needed three
+  times the documented size to be called large.
+- **`screen` recall.** The fast pass tiles by default (`--fast_tile auto`) and
+  `--fast_max_target_seqs` rose from 10 to 25: DIAMOND's cap is per query
+  sequence, so an untiled closed genome was previously truncated to 10 subject
+  proteins in total.
+- **Composition scan FDR integrity.** The secondary |z| gate no longer bypasses
+  the Benjamini-Hochberg control (it passed ~1% of windows by chance regardless
+  of q-value); it is off by default and, when set, is an additional requirement.
+  N-rich (assembly-gap) windows are excluded from the correction pool.
+- **The nucleotide bonus is live.** `alienist classify` back-populates
+  `nucleotide_taxon`/`nucleotide_relation` into `.foreign_regions.tsv` and
+  re-scores the affected rows; the bonus was previously documented and
+  grid-searched but could never fire. The file gains a `nucleotide_relation`
+  column.
+- Assigned-bp counts are inclusive spans (+1 per range); a hit exactly at
+  `--expected_ident` now passes assignment; overlap-zone duplicate hits from
+  adjacent tiles are collapsed (previously double-counted).
+
+### Added
+- `alienist --version`; `build -t/--threads`; `screen` pass-through options
+  (`--taxdump`, `--foreign_rank_threshold`, `--expected_ident`,
+  `--min_donor_identity`, `--lca_margin`, `--min_ins_del_size`,
+  `--region_merge_gap`, `--composition_window/step/fdr`, `--scaled`, `--ksize`,
+  `--fast_tile`), making rank-aware foreign calls reachable via `screen`
+- `calibrate --calibration_out`; a user calibration overlay
+  (`~/.config/alienist/calibration.json` or `$ALIENIST_CALIBRATION`) for
+  read-only installs; `region_tsd_bonus` is calibratable
+- HTML report shows TSD, codon bias and the nucleotide taxon/relation
+- MIT `LICENSE` file; wheels ship `alienist/_calibration.json` (installed
+  builds previously fell back silently to uncalibrated defaults); a CI job
+  builds and smoke-tests the installed wheel
+- CI: Python 3.13, a macOS job (exercises the sequential fallback), sourmash in
+  the integration job, and subprocess-aware coverage with honest floors
+
+### Fixed
+- Crash paths: KeyError on lineages absent from metadata (empty
+  `organism_classification`, taxdump-resolved genera), ZeroDivisionError on
+  zero-length alignments and NULL metadata protein lengths, NameError on empty
+  UniProt `.dat` input, duplicate SQL columns from mixed-type keys
+- Silent failures: sourmash errors now surface stderr and exit non-zero;
+  `screen` aborts when the sensitive pass fails and removes stale
+  intermediates; `cluster` errors on a missing `--db` instead of silently
+  rebuilding the full database; `report` errors on a typo'd basename instead of
+  rendering an empty report; `calibrate` exits 1 on an empty benchmark dir
+- False failures: a zero-hit DIAMOND run and a database at DIAMOND's implicit
+  `.dmnd` path are no longer reported as failures
+- Calibration scored a different model than production (missing `tsd` flag,
+  wrong nucleotide column name, float-unsafe threshold grids)
+- `parse` no longer SHA-256s multi-GB inputs on every run (5 GB cap with a
+  recorded skip reason); stalled downloads time out; interrupted
+  `uniref_metadata`/`report` writes cannot leave truncated files; per-line
+  warning floods are capped; outputs are byte-identical across hash seeds
+- `taxonomy.divergence_rank` reports unknown (fail-open) instead of 'same' for
+  unclassified taxa; `insertion_confidence` no longer imputes a missing donor
+  coverage as 0
+
 ## [1.5.0] - 2026-07-16
 
 ### Added
@@ -263,3 +336,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Renamed the project from ProPol to Alienist; the `alienist` command and the
   `alienist` Python package replace the former names, with no backward-compatible
   aliases retained.
+
+[Unreleased]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.5.0...v1.6.0
+[1.5.0]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.4.0...v1.5.0
+[1.4.0]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.3.1...v1.4.0
+[1.3.1]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.3.0...v1.3.1
+[1.3.0]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.2.0...v1.3.0
+[1.2.0]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.1.0...v1.2.0
+[1.1.0]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.0.0...v1.1.0
+[1.0.0]: https://github.com/FOI-Bioinformatics/alienist/releases/tag/v1.0.0

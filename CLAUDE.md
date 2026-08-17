@@ -205,5 +205,19 @@ which is why insertion-detection cases hand-build the alignment.
   foreign-vs-host token logic, and an end-to-end sourmash run that names a planted
   foreign donor and flags it foreign (skipped when the sourmash CLI is absent).
 - `tests/test_global_functions.py` - the pure stats: robust leave-one-out z,
-  Benjamini-Hochberg q-values, tetranucleotide length gate, and the
-  evidence/weight-renormalisation behaviour of `insertion_confidence`.
+  Benjamini-Hochberg q-values, tetranucleotide length gate, the
+  evidence/weight-renormalisation behaviour of `insertion_confidence`, the
+  drift-free `iter_query_positions` walk, and the tiled-hit de-duplication.
+- Further suites: `tests/test_parse_engine.py` / `tests/test_parse_insertion.py`
+  (in-process parse engine and insertion fixtures), `tests/test_rank_aware_parse.py`
+  (taxdump-graded calls), `tests/test_coordinate_frames.py` (content-vs-MSA frame
+  correctness incl. planted TSDs), `tests/test_regions.py` and
+  `tests/test_whole_contig.py` (region caller), `tests/test_failure_paths.py`
+  (crash/silent-failure hardening), `tests/test_robustness.py` (input validation,
+  binary guards, tiling guard), `tests/test_screen.py` + `tests/test_screen_args.py`
+  (two-pass orchestration and option forwarding), `tests/test_cli.py`,
+  `tests/test_pipeline.py`, `tests/test_cluster.py` (DIAMOND-gated),
+  `tests/test_download.py`, `tests/test_uniprot_to_sqlite.py`,
+  `tests/test_uniref_metadata.py`, `tests/test_taxonomy.py`,
+  `tests/test_report.py` (plotly-gated), `tests/test_packaging.py`
+  (calibration ships as package data), `tests/test_synth.py`.
