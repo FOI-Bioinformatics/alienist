@@ -53,12 +53,13 @@ testpaths = ["tests"]
 
 [tool.coverage.run]
 # many tests drive submodules via `python -m alienist.X` subprocesses; parallel
-# data files + the multiprocessing hooks let that execution be attributed.
-# pytest-cov activates subprocess measurement when this section exists and
-# combines the parallel data files at the end of the run.
+# data files plus the subprocess patch below let that execution be attributed,
+# and pytest-cov combines the parallel data files at the end of the run.
+# NOTE: deliberately no concurrency = ["multiprocessing"]. Instrumenting forked
+# children deadlocked the suite in CI against parse's fork pool, and it buys
+# almost nothing here (one test exercises that path).
 source = ["alienist"]
 parallel = true
-concurrency = ["multiprocessing"]
 sigterm = true
 # coverage >= 7.10: automatically measure python subprocesses (the `python -m
 # alienist.X` calls) without a manual .pth/process_startup arrangement
