@@ -131,6 +131,7 @@ def main(argv=None):
     num_written = 0
     num_skipped = 0
     num_missing_lineage = 0
+    os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
     with open(args.output, 'w') as out:
         out.write('\t'.join(['id', 'taxonomy_id', 'organism', 'organism_classification', 'sequence_length', 'protein_name']) + '\n')
         with global_functions.open_maybe_gzip(args.input) as fin:

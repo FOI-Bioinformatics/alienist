@@ -915,6 +915,7 @@ def main(argv=None):
         log.error(f'Input directory not found: {args.input}')
         return 1
     output_path = args.output or os.path.join(args.input, args.basename + '.report.html')
+    os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
 
     try:
         build_report(args.input, args.basename, output_path, offline=not args.cdn)

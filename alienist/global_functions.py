@@ -522,6 +522,41 @@ def remap_blast_coordinates(rows, origin_map):
         remapped.append(new_row)
     return remapped
 
+def dedupe_tiled_hits(rows, overlap_frac=0.5):
+    """De-duplicate alignments remapped from overlapping tiles.
+
+    The same gene found in two adjacent tiles yields two HSPs whose boundaries can
+    differ by a few residues, so an exact-tuple comparison keeps both and the hit is
+    double-counted downstream (assigned-bp totals and per-taxid hit counts). Two
+    rows with the same (qseqid, sseqid) whose query spans overlap by at least
+    overlap_frac of the shorter span are treated as the same hit; the higher
+    bitscore (then the longer span) is kept. Rows are DIAMOND outfmt-6 field lists
+    (qseqid 0, sseqid 1, qstart 6, qend 7, bitscore 11). Pure/deterministic."""
+    by_group = {}   # (qseqid, sseqid) -> [entry, ...] in first-seen order
+    for row in rows:
+        qs, qe = int(row[6]), int(row[7])
+        span = (min(qs, qe), max(qs, qe))
+        bits = float(row[11])
+        key = (row[0], row[1])
+        duplicate_of = None
+        for entry in by_group.get(key, []):
+            ks, ke = entry['span']
+            ovlp = min(ke, span[1]) - max(ks, span[0]) + 1
+            shorter = min(ke - ks + 1, span[1] - span[0] + 1)
+            if ovlp > 0 and ovlp >= overlap_frac * shorter:
+                duplicate_of = entry
+                break
+        if duplicate_of is None:
+            by_group.setdefault(key, []).append({'row': row, 'span': span, 'bits': bits})
+        elif (bits, span[1] - span[0]) > (duplicate_of['bits'],
+                                          duplicate_of['span'][1] - duplicate_of['span'][0]):
+            duplicate_of.update({'row': row, 'span': span, 'bits': bits})
+    out = []
+    for entries in by_group.values():
+        out.extend(entry['row'] for entry in entries)
+    return out
+
+
 ### Compositional and taxonomic signals for insertion confidence scoring
 def _kmer_frequencies(sequence, k=4):
     """Normalised k-mer frequency profile of a nucleotide sequence.

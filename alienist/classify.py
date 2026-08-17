@@ -242,6 +242,8 @@ def is_foreign_to_host(taxon, host_tokens):
 def write_results(results, host_tokens, out_path):
     cols = ['contig', 'start', 'end', 'length', 'sources', 'assigned_taxon', 'f_match',
             'host_relation', 'reason']
+    out_dir = os.path.dirname(os.path.abspath(out_path))
+    os.makedirs(out_dir, exist_ok=True)
     with open(out_path, 'w') as fo:
         fo.write('\t'.join(cols) + '\n')
         for r in results:

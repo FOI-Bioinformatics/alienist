@@ -153,6 +153,7 @@ def main(argv=None):
     ## init database
     # init db
     print('Init db')
+    os.makedirs(os.path.dirname(os.path.abspath(output_sqlite_file)), exist_ok=True)
     conn = sqlite3.connect(output_sqlite_file)
     cursor = conn.cursor()
     # compile table column keys and types

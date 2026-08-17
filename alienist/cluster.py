@@ -136,12 +136,14 @@ def main(argv=None):
             return 1
 
         log.info('Building the representative DIAMOND database')
+        os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
         rc = subprocess.run(['diamond', 'makedb', '--in', rep_fasta, '--db', args.output]).returncode
         if rc != 0:
             log.error('diamond makedb (representative database) failed')
             return rc
 
-        if not (os.path.exists(args.output) and os.path.getsize(args.output) > 0):
+        built = global_functions.resolve_dmnd_path(args.output)
+        if built is None or os.path.getsize(built) == 0:
             log.error('Representative database was not produced')
             return 1
 
