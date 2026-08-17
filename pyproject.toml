@@ -4,15 +4,29 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "alienist"
-version = "1.5.0"
+version = "1.6.0"
 description = "Alienist: locate foreign insertions in a genome assembly and identify their origin"
 readme = "README.md"
 requires-python = ">=3.10"
 authors = [{ name = "jaclew" }]
 license = { text = "MIT" }
+keywords = ["bioinformatics", "contamination", "horizontal-gene-transfer", "genomic-islands", "diamond", "uniprot"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+]
 dependencies = [
     "biopython",
 ]
+
+[project.urls]
+Homepage = "https://github.com/FOI-Bioinformatics/alienist"
+Issues = "https://github.com/FOI-Bioinformatics/alienist/issues"
+Changelog = "https://github.com/FOI-Bioinformatics/alienist/blob/main/CHANGELOG.md" 
 
 # DIAMOND is an external system dependency (not pip-installable). Install via conda/mamba:
 #   mamba create -n alienist diamond biopython
@@ -36,3 +50,17 @@ alienist = ["_calibration.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.coverage.run]
+# many tests drive submodules via `python -m alienist.X` subprocesses; parallel
+# data files plus the subprocess patch below let that execution be attributed,
+# and pytest-cov combines the parallel data files at the end of the run.
+# NOTE: deliberately no concurrency = ["multiprocessing"]. Instrumenting forked
+# children deadlocked the suite in CI against parse's fork pool, and it buys
+# almost nothing here (one test exercises that path).
+source = ["alienist"]
+parallel = true
+sigterm = true
+# coverage >= 7.10: automatically measure python subprocesses (the `python -m
+# alienist.X` calls) without a manual .pth/process_startup arrangement
+patch = ["subprocess"]
