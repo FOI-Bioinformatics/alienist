@@ -167,6 +167,12 @@ def test_committed_calibration_values():
     assert d['region_composition_only_cap'] == 0.3
     assert d['region_high'] == 0.6 and d['region_medium'] == 0.35
     assert '_provenance' in d and 'revalidated' in d['_provenance']
+    # the 2026-08-17 (v1.6.0) re-validation against the regenerated exhaustive
+    # benchmark kept every value; region_weight_composition 0.4 -> 0.2 was
+    # measured and rejected (see docs/2026-08-17-recalibration.md)
+    assert 'revalidated_2026_08_17' in d['_provenance']
+    assert d['region_mobility_bonus'] == 0.25
+    assert d['region_nucleotide_bonus'] == 0.2
     # the non-numeric provenance block must not leak into the loaded params
     assert gf.STAT_PARAMS['region_weight_taxonomy'] == 0.6
 
