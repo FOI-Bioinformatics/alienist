@@ -167,5 +167,58 @@ def test_committed_calibration_values():
     assert d['region_composition_only_cap'] == 0.3
     assert d['region_high'] == 0.6 and d['region_medium'] == 0.35
     assert '_provenance' in d and 'revalidated' in d['_provenance']
+    # the 2026-08-17 (v1.6.0) re-validation against the regenerated exhaustive
+    # benchmark kept every value; region_weight_composition 0.4 -> 0.2 was
+    # measured and rejected (see docs/2026-08-17-recalibration.md)
+    assert 'revalidated_2026_08_17' in d['_provenance']
+    assert d['region_mobility_bonus'] == 0.25
+    assert d['region_nucleotide_bonus'] == 0.2
     # the non-numeric provenance block must not leak into the loaded params
     assert gf.STAT_PARAMS['region_weight_taxonomy'] == 0.6
+
+
+# ---- calibration must score the same model production uses -----------------
+
+from alienist import calibrate
+from alienist import global_functions as gf
+
+
+def test_score_labelled_matches_parse_scoring_for_tsd_row():
+    # calibrate previously re-scored regions WITHOUT the tsd flag, fitting a
+    # different model than the one production applies
+    from alienist import regions
+    row = {'evidence_types': 'insertion', 'taxonomic_distance': '0.8',
+           'host_confidence': 'high', 'gc_z': '3.0', 'tetra_z': '',
+           'mobility': '', 'nucleotide_relation': '', 'tsd': 'yes',
+           'contig': 'c1', 'start': '100', 'end': '200'}
+    sig = regions.signals_from_row(row)
+    expected, _c, _n, _e = regions.score_region(
+        sig['tax_distance'], sig['host_confidence'], sig['gc_z'], sig['tetra_z'],
+        sig['mobility'], sig['nucleotide_relation'], tsd=sig['tsd'])
+    labelled = [{'signals': sig, 'composition_only': sig.pop('composition_only'),
+                 'label': True}]
+    scored = calibrate._score_labelled(labelled, gf.STAT_PARAMS)
+    assert scored[0][0] == expected
+
+
+def test_region_tsd_bonus_is_calibratable():
+    assert 'region_tsd_bonus' in calibrate._REGION_KEYS
+    assert 'region_tsd_bonus' in calibrate._REGION_WEIGHT_GRIDS
+
+
+def test_threshold_grid_is_float_safe():
+    # 35 * 0.01 is 0.35000000000000003 un-rounded; a score of exactly 0.35 must
+    # be reachable by a grid threshold
+    scored = [(0.35, True), (0.34, False), (0.1, False), (0.36, True),
+              (0.05, False), (0.4, True)]
+    chosen = calibrate.choose_thresholds(scored)
+    assert chosen['confidence_high'] <= 0.35
+
+
+def test_calibration_out_writes_to_custom_path(tmp_path):
+    out = tmp_path / 'custom_calibration.json'
+    path = calibrate.write_calibration({'confidence_high': 0.7}, path=str(out))
+    assert path == str(out)
+    import json as _json
+    data = _json.loads(out.read_text())
+    assert data['confidence_high'] == 0.7 and '_provenance' in data

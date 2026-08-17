@@ -155,7 +155,9 @@ def choose_thresholds(scored, medium_recall_target=0.95, grid_step=0.01):
     if not any(y for _, y in scored):
         return {'confidence_high': gf._STAT_DEFAULTS['confidence_high'],
                 'confidence_medium': gf._STAT_DEFAULTS['confidence_medium']}
-    grid = [i * grid_step for i in range(int(1 / grid_step) + 1)]
+    # round: 35*0.01 is 0.35000000000000003, which would fail a >= against an
+    # exact 0.35 score
+    grid = [round(i * grid_step, 10) for i in range(int(1 / grid_step) + 1)]
     best_high = max(grid, key=lambda t: precision_recall_at(t, scored)['f1'])
     medium_candidates = [t for t in grid if precision_recall_at(t, scored)['recall'] >= medium_recall_target]
     best_medium = max(medium_candidates) if medium_candidates else min(grid)
@@ -173,32 +175,17 @@ _REGION_WEIGHT_GRIDS = {
     'region_weight_composition':[0.2, 0.3, 0.4, 0.5, 0.6],
     'region_mobility_bonus':    [0.05, 0.10, 0.15, 0.20, 0.25],
     'region_nucleotide_bonus':  [0.10, 0.15, 0.20, 0.25, 0.30],
+    'region_tsd_bonus':         [0.05, 0.10, 0.15],
 }
-
-
-def _f(value):
-    """Parse a possibly-blank TSV cell to float, or None."""
-    try:
-        s = str(value).strip()
-        return float(s) if s not in ('', 'None') else None
-    except (TypeError, ValueError):
-        return None
 
 
 def region_signals_from_row(row):
     """Extract regions.score_region's signal arguments from a .foreign_regions.tsv row,
-    plus whether the region is composition-only (no taxonomic / protein corroboration)."""
-    etypes = {e.strip() for e in (row.get('evidence_types', '') or '').split(',') if e.strip()}
-    composition_only = bool(etypes) and etypes <= {'composition', 'unassigned'}
-    return {
-        'tax_distance': _f(row.get('taxonomic_distance')),
-        'host_confidence': row.get('host_confidence', '') or '',
-        'gc_z': _f(row.get('gc_z')),
-        'tetra_z': _f(row.get('tetra_z')),
-        'mobility': row.get('mobility', '') or '',
-        'nucleotide_relation': row.get('nucleotide_relation', '') or '',
-        'composition_only': composition_only,
-    }
+    plus whether the region is composition-only (no taxonomic / protein corroboration).
+    Delegates to regions.signals_from_row so calibration reads exactly the columns
+    parse writes (including tsd and nucleotide_relation)."""
+    from . import regions
+    return regions.signals_from_row(row)
 
 
 def labelled_region_signals(region_rows, truth, min_overlap=1):
@@ -228,7 +215,8 @@ def _score_labelled(labelled, params):
         s = item['signals']
         score, _call, _n, _ev = regions.score_region(
             s['tax_distance'], s['host_confidence'], s['gc_z'], s['tetra_z'],
-            s['mobility'], s['nucleotide_relation'], params=params)
+            s['mobility'], s['nucleotide_relation'], tsd=s.get('tsd', False),
+            params=params)
         scored.append((score, item['label']))
     return scored
 
@@ -237,7 +225,9 @@ def _best_f1(scored, grid_step=0.01):
     """Best achievable F1 over the score grid (for the weight search objective)."""
     if not scored:
         return 0.0
-    grid = [i * grid_step for i in range(int(1 / grid_step) + 1)]
+    # round: 35*0.01 is 0.35000000000000003, which would fail a >= against an
+    # exact 0.35 score
+    grid = [round(i * grid_step, 10) for i in range(int(1 / grid_step) + 1)]
     return max(precision_recall_at(t, scored)['f1'] for t in grid)
 
 
@@ -246,7 +236,7 @@ def _best_f1(scored, grid_step=0.01):
 _MIN_LABELLED = 12
 
 _REGION_KEYS = ('region_weight_taxonomy', 'region_weight_composition',
-                'region_mobility_bonus', 'region_nucleotide_bonus',
+                'region_mobility_bonus', 'region_nucleotide_bonus', 'region_tsd_bonus',
                 'region_high', 'region_medium', 'region_composition_only_cap')
 
 
@@ -479,7 +469,8 @@ def main(argv=None):
     ap.add_argument('--truth_name', default='truth.json', help='Ground-truth filename within each case directory (default: truth.json)')
     ap.add_argument('--output', default=None, help='Write the markdown report here (default: <benchmark_dir>/calibration_report.md)')
     ap.add_argument('--json_output', default=None, help='Also write the full metrics as JSON here')
-    ap.add_argument('--write_calibration', action='store_true', help='Write the chosen thresholds to alienist/_calibration.json so parse uses them')
+    ap.add_argument('--write_calibration', action='store_true', help='Write the chosen thresholds to a calibration file so parse uses them (default target: the packaged alienist/_calibration.json; see --calibration_out)')
+    ap.add_argument('--calibration_out', default=None, help='Path for --write_calibration. Default: the packaged alienist/_calibration.json; on a read-only install the user overlay (~/.config/alienist/calibration.json or $ALIENIST_CALIBRATION) is used instead, which parse also loads')
     args = ap.parse_args(argv)
 
     cases = discover_cases(args.benchmark_dir, args.truth_name)
@@ -518,7 +509,23 @@ def main(argv=None):
                 and region_result['region_metrics'] and not region_result['region_metrics'].get('insufficient')):
             to_write.update(region_result['chosen_region_params'])
         if to_write:
-            path = write_calibration(to_write, benchmark_dir=args.benchmark_dir)
+            from . import global_functions as gf
+            try:
+                path = write_calibration(to_write, path=args.calibration_out,
+                                         benchmark_dir=args.benchmark_dir)
+            except PermissionError:
+                if args.calibration_out is not None:
+                    print(f'ERROR: cannot write calibration to {args.calibration_out} '
+                          '(permission denied)', file=sys.stderr)
+                    return 1
+                # read-only install (site-packages/container): fall back to the
+                # user overlay, which _load_calibration reads on top of the package file
+                overlay = gf._calibration_overlay_path()
+                os.makedirs(os.path.dirname(overlay), exist_ok=True)
+                path = write_calibration(to_write, path=overlay,
+                                         benchmark_dir=args.benchmark_dir)
+                print(f'(package calibration file is not writable; wrote the user '
+                      f'overlay instead)', file=sys.stderr)
             print(f'-> wrote calibrated parameters ({", ".join(sorted(to_write))}) to {path}')
     return 0
 

@@ -107,3 +107,44 @@ def test_classify_searches_multiple_databases(tmp_path):
     results = classify.classify_regions([('ctg1', 60001, 66000, 'ins')], {'ctg1': asm},
                                         [str(db_host), str(db_donor)], scaled=200, min_len=2000)
     assert results[0]['reason'] == 'ok' and 'Donor' in results[0]['assigned_taxon']
+
+
+def test_backfill_foreign_regions_rescores_rows(tmp_path):
+    # parse writes empty nucleotide columns; classify back-populates them and
+    # re-scores, so the nucleotide bonus can actually fire
+    from alienist.classify import backfill_foreign_regions
+    from alienist import regions as regions_module
+    header = ['contig', 'start', 'end', 'length', 'evidence_types', 'n_evidence',
+              'top_donor_organism', 'top_donor_family', 'host_family', 'host_confidence',
+              'gc_z', 'tetra_z', 'mobility', 'tsd', 'nucleotide_taxon',
+              'nucleotide_relation', 'taxonomic_distance', 'confidence', 'call']
+    base_score, base_call, _n, _e = regions_module.score_region(
+        None, 'high', 3.0, None, '', '', tsd=False)
+    row = ['ctg1', '100', '5000', '4901', 'composition', '1', '', '', 'Enterobacteriaceae',
+           'high', '3.0', '', '', '', '', '', '', str(base_score), base_call]
+    fr = tmp_path / 'x.foreign_regions.tsv'
+    fr.write_text('\t'.join(header) + '\n' + '\t'.join(row) + '\n')
+
+    results = [{'contig': 'ctg1', 'start': 200, 'end': 4000, 'assigned_taxon':
+                'Bacillus phage SPP1', 'f_match': 0.9, 'reason': 'ok'}]
+    host_tokens = {'escherichia', 'coli'}
+    n = backfill_foreign_regions(str(fr), results, host_tokens)
+    assert n == 1
+    lines = fr.read_text().strip().splitlines()
+    got = dict(zip(header, lines[1].split('\t')))
+    assert got['nucleotide_taxon'] == 'Bacillus phage SPP1'
+    assert got['nucleotide_relation'] == 'foreign'
+    assert float(got['confidence']) > base_score   # nucleotide bonus applied
+
+
+def test_backfill_leaves_unmatched_rows_untouched(tmp_path):
+    from alienist.classify import backfill_foreign_regions
+    header = ['contig', 'start', 'end', 'nucleotide_taxon', 'nucleotide_relation',
+              'confidence', 'call']
+    fr = tmp_path / 'x.foreign_regions.tsv'
+    fr.write_text('\t'.join(header) + '\n' +
+                  '\t'.join(['ctg1', '100', '500', '', '', '0.2', 'low']) + '\n')
+    n = backfill_foreign_regions(str(fr), [{'contig': 'other', 'start': 1, 'end': 99,
+                                            'assigned_taxon': 'X', 'f_match': 1.0}], set())
+    assert n == 0
+    assert 'X' not in fr.read_text()

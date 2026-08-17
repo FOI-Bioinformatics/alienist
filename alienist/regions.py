@@ -36,8 +36,11 @@ def merge_feature_regions(features, gap=0):
     """Merge overlapping/adjacent candidate features into regions, per contig.
 
     `features` is a list of dicts, each at least {'contig', 'start', 'end', 'etype'}
-    and carrying any additional detail keys. Two features merge when they overlap or
-    sit within `gap` bp (regardless of etype). Coordinates are 1-based inclusive.
+    and carrying any additional detail keys. Two features merge (regardless of
+    etype) when they overlap, or when the second starts no more than `gap` bp past
+    the first's end -- so with the default gap=0 only overlapping features merge
+    (directly adjacent features, e.g. 1-10 and 11-20, stay separate).
+    Coordinates are 1-based inclusive.
     Returns a sorted list of region dicts:
         {'contig', 'start', 'end', 'etypes': [sorted unique etypes],
          'features': [the contributing feature dicts]}
@@ -123,8 +126,11 @@ def score_region(tax_distance, host_confidence, gc_z, tetra_z, mobility,
         wsum = sum(w for w, _, _ in primary)
         score = sum(w * v for w, v, _ in primary) / wsum
         # composition with no taxonomic corroboration is a weak standalone signal:
-        # cap it below the 'high' threshold so a noisy anomaly cannot over-call. A
-        # mobility / nucleotide bonus below can still lift a corroborated region.
+        # cap the PRIMARY blend at the calibrated composition-only ceiling so a
+        # noisy anomaly cannot over-call on its own. The cap deliberately applies
+        # before the additive bonuses: a mobility / nucleotide / TSD corroboration
+        # is exactly the extra evidence that justifies lifting such a region,
+        # potentially past the 'medium' or 'high' thresholds.
         if tax_distance is None:
             score = min(score, P['region_composition_only_cap'])
     else:
@@ -148,3 +154,35 @@ def score_region(tax_distance, host_confidence, gc_z, tetra_z, mobility,
     else:
         call = 'low'
     return score, call, len(contributing), ','.join(contributing)
+
+
+def _parse_float(value):
+    """Parse a possibly-blank TSV cell to float, or None."""
+    try:
+        s = str(value).strip()
+        return float(s) if s not in ('', 'None') else None
+    except (TypeError, ValueError):
+        return None
+
+
+def signals_from_row(row):
+    """Extract score_region's signal arguments from a .foreign_regions.tsv row.
+
+    The single shared reader of the region-TSV scoring columns, so `calibrate`
+    (re-fitting weights) and `classify` (re-scoring after nucleotide
+    back-population) reconstruct exactly the signals `parse` scored with.
+    Returns a dict with keys tax_distance, host_confidence, gc_z, tetra_z,
+    mobility, nucleotide_relation, tsd, plus composition_only (True when the
+    region has no taxonomic/protein corroboration)."""
+    etypes = {e.strip() for e in (row.get('evidence_types', '') or '').split(',') if e.strip()}
+    composition_only = bool(etypes) and etypes <= {'composition', 'unassigned'}
+    return {
+        'tax_distance': _parse_float(row.get('taxonomic_distance')),
+        'host_confidence': row.get('host_confidence', '') or '',
+        'gc_z': _parse_float(row.get('gc_z')),
+        'tetra_z': _parse_float(row.get('tetra_z')),
+        'mobility': row.get('mobility', '') or '',
+        'nucleotide_relation': row.get('nucleotide_relation', '') or '',
+        'tsd': (row.get('tsd', '') or '').strip().lower() == 'yes',
+        'composition_only': composition_only,
+    }
