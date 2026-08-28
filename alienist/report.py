@@ -650,7 +650,14 @@ def _prov_line(label, info):
     if not isinstance(info, dict) or not info.get('path'):
         return ''
     sha = info.get('sha256')
-    tail = f' &middot; sha256:{_esc(sha[:12])}' if sha else ''
+    if sha:
+        tail = f' &middot; sha256:{_esc(sha[:12])}'
+    else:
+        # distinguish "checksum deliberately skipped" (large input) from "no
+        # provenance recorded"; without this a multi-GB database renders as if
+        # checksumming had never been enabled
+        skipped = info.get('sha256_skipped_reason')
+        tail = f' &middot; <span class="muted">sha256 skipped: {_esc(skipped)}</span>' if skipped else ''
     return f'<div>{_esc(label)}: <span class="mono">{_esc(info["path"])}</span>{tail}</div>'
 
 
