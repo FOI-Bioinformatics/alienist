@@ -28,7 +28,8 @@ import os
 import sys
 
 from . import calibrate
-from .calibrate import read_tsv, _parse_coords, roc_points, pr_points
+from alienist.global_functions import read_tsv, parse_coords as _parse_coords
+from .calibrate import roc_points, pr_points
 
 
 # ---- truth normalisation ---------------------------------------------------

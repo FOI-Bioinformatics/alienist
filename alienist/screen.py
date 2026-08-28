@@ -29,14 +29,9 @@ import shutil
 
 from Bio import SeqIO
 
-try:
-    from alienist import global_functions
-    from alienist import taxonomy as taxonomy_module
-    from alienist.classify import sourmash_available
-except ImportError:
-    import global_functions
-    import taxonomy as taxonomy_module
-    from classify import sourmash_available
+from alienist import global_functions
+from alienist import taxonomy as taxonomy_module
+from alienist.classify import sourmash_available
 
 
 software_description = '''
@@ -51,19 +46,6 @@ log = logging.getLogger('alienist.screen')
 def _run_module(module, module_args):
     """Run a alienist submodule as a subprocess; return the CompletedProcess."""
     return subprocess.run([sys.executable, '-m', 'alienist.' + module] + module_args)
-
-
-def _read_regions(regions_file):
-    """Read a parse .ins_regions.tsv into a list of (contig, start, end)."""
-    regions = []
-    with open(regions_file) as fo:
-        fo.readline()   # header  # skip header
-        for line in fo:
-            fields = line.rstrip('\n').split('\t')
-            if len(fields) < 3:
-                continue
-            regions.append((fields[0], int(fields[1]), int(fields[2])))
-    return regions
 
 
 def _write_fasta(records, path):
@@ -280,7 +262,7 @@ def main(argv=None):
         return rc
 
     ### Pass 2: sensitive re-alignment of insertion regions (best-effort enhancement)
-    regions = _read_regions(regions_file) if os.path.exists(regions_file) else []
+    regions = global_functions.read_ins_regions(regions_file)
     remapped_rows = []
     if regions:
         log.info(f'Found {len(regions)} unidentified insertion region(s); running sensitive second pass')

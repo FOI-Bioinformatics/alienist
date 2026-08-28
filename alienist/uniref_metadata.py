@@ -32,15 +32,9 @@ import re
 
 from Bio import SeqIO
 
-try:
-    from alienist import taxonomy as taxonomy_module
-except ImportError:
-    import taxonomy as taxonomy_module
+from alienist import taxonomy as taxonomy_module
 
-try:
-    from alienist import global_functions
-except ImportError:
-    import global_functions
+from alienist import global_functions
 
 software_description = '''
                         Convert a UniRef FASTA into Alienist TSV metadata, resolving

@@ -36,7 +36,7 @@ from . import provenance as provenance_module
 # ---- TSV / truth loading ---------------------------------------------------
 
 # Shared TSV reader (re-exported so `evaluate` and callers keep importing it here).
-read_tsv = _gf.read_tsv
+read_tsv = _gf.read_tsv          # re-exported for the report module
 
 
 def read_truth(path):
@@ -59,7 +59,7 @@ def read_truth(path):
 
 # Shared coordinate parser (re-exported under the historical private name so
 # `evaluate` and other callers keep importing it here).
-_parse_coords = _gf.parse_coords
+_parse_coords = _gf.parse_coords  # module-local alias
 
 
 # ---- matching + scoring ----------------------------------------------------

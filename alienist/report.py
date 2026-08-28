@@ -20,10 +20,7 @@ import json
 import html
 import logging
 
-try:
-    from alienist import global_functions
-except ImportError:
-    import global_functions
+from alienist import global_functions
 
 software_description = '''
                         Render an interactive HTML report from a Alienist parse output directory.
@@ -592,11 +589,7 @@ def _foreign_regions_table(region_rows):
 
 def _methods_panel():
     """Methods, glossary and caveats, so the report's numbers are read in context."""
-    try:
-        from alienist import global_functions as gf
-    except ImportError:
-        import global_functions as gf
-    P = gf.STAT_PARAMS
+    P = global_functions.STAT_PARAMS
     glossary = [
         ('Confidence',
          f'A heuristic evidence index in 0&ndash;1 (NOT a probability) blending taxonomic '
