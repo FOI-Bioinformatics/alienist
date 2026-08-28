@@ -650,3 +650,45 @@ def test_build_assignment_outputs_feeds_the_summary_accumulators():
     assert out.summary_organism_contigs['E. coli'] == {'ctg1'}
     assert out.summary_num_conflict_contigs == 0
     assert out.conflict_rows == []                # one family only
+
+
+def test_donor_tie_is_broken_deterministically(tmp_path):
+    """Two donors tying exactly must resolve the same way regardless of scan order.
+
+    Two strains of one protein routinely align identically over a short insert.
+    The winner used to be whichever the candidate scan reached first, so it
+    flipped when the scan was bounded on the left for performance -- changing the
+    reported donor on real data (HSLU_FRATN -> HSLU_FRATW on the benchmark) with
+    no test noticing, because no fixture had a tie.
+    """
+    import csv
+    eco = 'Bacteria;Proteobacteria;Gammaproteobacteria;Enterobacterales;Enterobacteriaceae;Escherichia'
+    bac = 'Bacteria;Firmicutes;Bacilli;Bacillales;Bacillaceae;Bacillus'
+    hq = 'M' * 40 + 'I' * 40 + 'M' * 40
+    hr = 'M' * 40 + '-' * 40 + 'M' * 40
+    host = '\t'.join(map(str, ['ctg1', 'HOSTP', 99.0, 120, 0, 1, 1, 360, 1, 80,
+                               1e-50, 200.0, '+', hq, hr]))
+    donors = [
+        '\t'.join(map(str, ['ctg1', d, 100.0, 40, 0, 0, 121, 240, 1, 40,
+                            1e-40, 150.0, '+', 'F' * 40, 'F' * 40]))
+        for d in ('DONOR_B', 'DONOR_A')          # deliberately not alphabetical
+    ]
+    meta_rows = ['id\ttaxonomy_id\torganism\torganism_classification\tsequence_length',
+                 f'HOSTP\t100\tHost\t{eco}\t80',
+                 f'DONOR_A\t200\tForeign A\t{bac}\t40',
+                 f'DONOR_B\t201\tForeign B\t{bac}\t40']
+
+    picked = []
+    for order in (donors, list(reversed(donors))):
+        d = tmp_path / ('o' + str(len(picked)))
+        d.mkdir()
+        (d / 'aln.blast').write_text('\n'.join([host] + order) + '\n')
+        (d / 'meta.tsv').write_text('\n'.join(meta_rows) + '\n')
+        out = d / 'out'
+        assert parse.main(['-i', str(d / 'aln.blast'), '-s', str(d / 'meta.tsv'),
+                           '-o', str(out), '-b', 'x', '--metadata_format', 'tsv']) == 0
+        rows = list(csv.DictReader(open(out / 'x.ins.tsv'), delimiter='\t'))
+        picked.append(rows[0]['ins_name'])
+
+    assert picked[0] == picked[1], f'tie broken by input order: {picked}'
+    assert picked[0] == 'DONOR_A', 'ties resolve to the lexicographically smaller subject ID'
