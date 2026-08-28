@@ -442,7 +442,7 @@ def codon_usage_distance(insert_counts, reference_counts, min_codons=60):
         return None
     dist_sum = 0.0
     weight_sum = 0.0
-    for aa, codons in _SYNONYMOUS.items():
+    for _aa, codons in _SYNONYMOUS.items():
         if len(codons) < 2:
             continue
         ins_total = sum(insert_counts.get(c, 0) for c in codons)

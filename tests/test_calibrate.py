@@ -44,7 +44,6 @@ def test_choose_thresholds_orders_medium_below_high():
 
 
 def test_choose_thresholds_falls_back_without_positives():
-    from alienist import global_functions as gf
     chosen = cal.choose_thresholds([(0.3, False), (0.5, False)])
     assert chosen['confidence_high'] == gf._STAT_DEFAULTS['confidence_high']
 
@@ -99,7 +98,6 @@ def test_optimise_region_params_demotes_composition_only_noise():
 
 
 def test_optimise_region_params_insufficient_data_keeps_defaults():
-    from alienist import global_functions as gf
     rows = [_region_row('c1', 1000, 2000, tax=0.9, evidence='conflict')]
     truth = {'c1': [(1000, 2000, True)]}
     labelled = cal.labelled_region_signals(rows, truth)
@@ -109,7 +107,6 @@ def test_optimise_region_params_insufficient_data_keeps_defaults():
 
 
 def test_optimise_region_params_falls_back_without_positives():
-    from alienist import global_functions as gf
     rows = [_region_row('c1', 100, 200, tetra_z=3, evidence='composition')]
     truth = {'c1': [(9000, 9500, False)]}
     labelled = cal.labelled_region_signals(rows, truth)
@@ -155,7 +152,6 @@ def test_write_calibration_stamps_provenance(tmp_path):
 
 def test_calibration_provenance_is_ignored_by_loader(tmp_path, monkeypatch):
     # a _provenance block must not break the numeric overlay in _load_calibration
-    import alienist.global_functions as gf
     p = tmp_path / '_calibration.json'
     p.write_text(json.dumps({'_provenance': {'tool': 'x'}, 'region_high': 0.61}))
     # point the loader at this file via the documented override rather than
@@ -170,7 +166,6 @@ def test_calibration_provenance_is_ignored_by_loader(tmp_path, monkeypatch):
 
 def test_committed_calibration_values():
     import os
-    from alienist import global_functions as gf
     path = os.path.join(os.path.dirname(gf.__file__), '_calibration.json')
     d = json.load(open(path))
     # the re-validated (2026-07-15) operating point; region_weight_taxonomy stays 0.6
@@ -211,7 +206,6 @@ def test_score_region_matches_a_hand_derived_value():
         tsd bonus   + 0.10                             = 0.98
     """
     from alienist import regions
-    from alienist import global_functions as gf
     assert gf.STAT_PARAMS['region_weight_taxonomy'] == 0.6
     assert gf.STAT_PARAMS['region_weight_composition'] == 0.4
     assert gf.STAT_PARAMS['tetra_z_saturate'] == 3.0
@@ -234,7 +228,6 @@ def test_calibrate_scores_the_same_model_parse_wrote(tmp_path):
     """
     import csv
     from _synth import InsertionCase, Organism
-    from alienist import global_functions as gf
 
     eco = Organism('Escherichia coli', 100,
                    ['Bacteria', 'Proteobacteria', 'Gammaproteobacteria',
@@ -297,7 +290,6 @@ def test_write_calibration_falls_back_on_a_read_only_filesystem(tmp_path, monkey
     # PermissionError does not cover -- catching only PermissionError produced an
     # unhandled traceback instead of the overlay fallback
     import errno
-    from alienist import global_functions as gf
 
     overlay = tmp_path / 'overlay.json'
     monkeypatch.setenv('ALIENIST_CALIBRATION', str(overlay))
@@ -327,7 +319,6 @@ def test_write_calibration_falls_back_on_a_read_only_filesystem(tmp_path, monkey
 def test_calibration_overlay_path_handles_a_bare_filename(monkeypatch):
     # os.path.dirname('cal.json') is '', and makedirs('') raises FileNotFoundError
     import os
-    from alienist import global_functions as gf
     monkeypatch.setenv('ALIENIST_CALIBRATION', 'cal.json')
     overlay = gf._calibration_overlay_path()
     os.makedirs(os.path.dirname(overlay) or '.', exist_ok=True)   # must not raise

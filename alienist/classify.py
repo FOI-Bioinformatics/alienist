@@ -53,7 +53,7 @@ def read_ins_regions(path):
     if not os.path.exists(path):
         return out
     with open(path) as fo:
-        header = fo.readline()
+        fo.readline()   # header
         for line in fo:
             f = line.rstrip('\n').split('\t')
             if len(f) >= 3:

@@ -28,7 +28,7 @@ import os
 import sys
 
 from . import calibrate
-from .calibrate import read_tsv, read_truth, _parse_coords, precision_recall_at, roc_points, pr_points
+from .calibrate import read_tsv, _parse_coords, roc_points, pr_points
 
 
 # ---- truth normalisation ---------------------------------------------------
@@ -153,9 +153,15 @@ def assignment_metrics(query_rows, expected_genus=None, expected_family=None):
 
 # ---- 3. composition-scan recall vs GI truth --------------------------------
 
-def composition_metrics(comp_rows, truth, min_overlap=1):
+def composition_metrics(comp_rows, truth, min_overlap=1):  # noqa: ARG001 -- accepted but ignored; see below
     """Window-level precision/recall of FDR-flagged anomalous windows against the
-    foreign truth loci. Measures the protein-independent scan on its own terms."""
+    foreign truth loci. Measures the protein-independent scan on its own terms.
+    NOTE: min_overlap is accepted for signature symmetry with detection_metrics
+    but is NOT honoured here -- this metric counts any overlap. Honouring it would
+    change reported numbers, so it is deliberately left for a separate change
+    where the effect can be measured on the benchmark rather than bundled into a
+    lint sweep.
+    """
     foreign_loci = [(c, s, e) for c, loci in truth.items() for (s, e, f) in loci if f]
     anomalous = []
     for r in comp_rows:
@@ -326,11 +332,17 @@ def render_markdown(results):
     return '\n'.join(lines) + '\n'
 
 
-def region_taxonomy_metrics(region_rows, truth, min_overlap=1):
+def region_taxonomy_metrics(region_rows, truth, min_overlap=1):  # noqa: ARG001 -- accepted but ignored; see below
     """Score the nucleotide layer (.region_taxonomy.tsv) against foreign truth loci:
     of the regions that overlap a foreign truth locus, how many did the classifier
     assign a foreign-to-host taxon (recall of 'identified the foreign region'). Also
-    reports overall classification rate. region_rows are dicts from read_tsv."""
+    reports overall classification rate. region_rows are dicts from read_tsv.
+    NOTE: min_overlap is accepted for signature symmetry with detection_metrics
+    but is NOT honoured here -- this metric counts any overlap. Honouring it would
+    change reported numbers, so it is deliberately left for a separate change
+    where the effect can be measured on the benchmark rather than bundled into a
+    lint sweep.
+    """
     foreign_loci = [(c, s, e) for c, loci in truth.items() for (s, e, f) in loci if f]
     on_truth = identified = classified = 0
     for r in region_rows:

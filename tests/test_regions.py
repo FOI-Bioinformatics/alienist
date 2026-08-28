@@ -130,7 +130,6 @@ def test_score_is_clamped_to_one():
 
 # ---- in-process parse.main() end-to-end (the detection wins) ----------------
 
-import os
 
 import alienist.parse as parse
 from _synth import random_dna
