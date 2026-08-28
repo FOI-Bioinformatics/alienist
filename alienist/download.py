@@ -36,10 +36,7 @@ import tarfile
 import time
 import urllib.request
 
-try:
-    from alienist import provenance as provenance_module
-except ImportError:
-    import provenance as provenance_module
+from alienist import provenance as provenance_module
 
 log = logging.getLogger('alienist.download')
 

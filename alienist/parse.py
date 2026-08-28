@@ -14,25 +14,13 @@ import multiprocessing
 from statistics import mean,median
 
 # Robust import: works when run as a module (python -m alienist.parse) or as a script (python alienist/parse.py)
-try:
-    from alienist import global_functions
-except ImportError:
-    import global_functions
+from alienist import global_functions
 
-try:
-    from alienist import taxonomy as taxonomy_module
-except ImportError:
-    import taxonomy as taxonomy_module
+from alienist import taxonomy as taxonomy_module
 
-try:
-    from alienist import regions as regions_module
-except ImportError:
-    import regions as regions_module
+from alienist import regions as regions_module
 
-try:
-    from alienist import provenance as provenance_module
-except ImportError:
-    import provenance as provenance_module
+from alienist import provenance as provenance_module
 
 try:
     from alienist import __version__ as ALIENIST_VERSION

@@ -40,6 +40,9 @@ import subprocess
 import sys
 import tempfile
 
+from alienist import global_functions
+from alienist import regions as regions_module
+
 log = logging.getLogger('alienist.classify')
 
 software_description = 'Alienist classify: name flagged foreign regions with sourmash (nucleotide k-mer layer).'
@@ -48,27 +51,15 @@ software_description = 'Alienist classify: name flagged foreign regions with sou
 # ---- ROI collection (pure) -------------------------------------------------
 
 def read_ins_regions(path):
-    """Read a parse .ins_regions.tsv into [(contig, start, end, 'ins'), ...]."""
-    out = []
-    if not os.path.exists(path):
-        return out
-    with open(path) as fo:
-        fo.readline()   # header
-        for line in fo:
-            f = line.rstrip('\n').split('\t')
-            if len(f) >= 3:
-                out.append((f[0], int(f[1]), int(f[2]), 'ins'))
-    return out
+    """Parse's ROIs, tagged with their source for the merged region list."""
+    return [(contig, start, end, 'ins')
+            for contig, start, end in global_functions.read_ins_regions(path)]
 
 
 def read_anomalous_windows(path):
     """Read anomalous windows from a .composition.tsv into [(contig, start, end, 'comp'), ...]."""
     out = []
-    if not os.path.exists(path):
-        return out
-    with open(path) as fo:
-        rows = list(csv.DictReader(fo, delimiter='\t'))
-    for r in rows:
+    for r in global_functions.read_tsv(path):     # [] when the file is absent
         if str(r.get('anomalous', '')).strip() == 'True':
             try:
                 out.append((r['contig'], int(r['start']), int(r['end']), 'comp'))
@@ -224,15 +215,12 @@ def classify_regions(regions, query_index, dbs, ksize=31, scaled=200, min_len=0)
 def _host_tokens(query_tsv):
     """Lower-case name tokens of the dominant host organism (from .query.tsv), for the
     foreign cross-reference. Empty when the file is absent."""
-    if not os.path.exists(query_tsv):
-        return set()
     bp_by_name = {}
-    with open(query_tsv) as fo:
-        for r in csv.DictReader(fo, delimiter='\t'):
-            try:
-                bp_by_name[r.get('name', '')] = bp_by_name.get(r.get('name', ''), 0) + int(r.get('numBP_uniq', 0) or 0)
-            except ValueError:
-                continue
+    for r in global_functions.read_tsv(query_tsv):    # [] when the file is absent
+        try:
+            bp_by_name[r.get('name', '')] = bp_by_name.get(r.get('name', ''), 0) + int(r.get('numBP_uniq', 0) or 0)
+        except ValueError:
+            continue
     if not bp_by_name:
         return set()
     host = max(bp_by_name, key=bp_by_name.get)
@@ -269,10 +257,6 @@ def backfill_foreign_regions(fr_path, results, host_tokens):
     number of rows updated."""
     if not os.path.exists(fr_path):
         return 0
-    try:
-        from alienist import regions as regions_module
-    except ImportError:
-        import regions as regions_module
     with open(fr_path) as fo:
         # restkey/restval: a stray tab in a free-text column (donor_org carries a
         # raw UniProt description) would otherwise put a None key in the row, and

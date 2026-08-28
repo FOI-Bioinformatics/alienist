@@ -7,10 +7,7 @@ import shutil
 import subprocess
 import logging
 
-try:
-    from alienist import global_functions
-except ImportError:
-    import global_functions
+from alienist import global_functions
 
 
 software_description = '''

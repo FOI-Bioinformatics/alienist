@@ -10,15 +10,9 @@ import logging
 import time
 import tempfile
 
-try:
-    from alienist import global_functions
-except ImportError:
-    import global_functions
+from alienist import global_functions
 
-try:
-    from alienist import provenance as provenance_module
-except ImportError:
-    import provenance as provenance_module
+from alienist import provenance as provenance_module
 
 
 software_description = '''

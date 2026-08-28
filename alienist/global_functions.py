@@ -118,6 +118,31 @@ def open_maybe_gzip(path):
     import gzip
     return gzip.open(path, 'rt') if path.endswith('.gz') else open(path, 'r')
 
+### Read a parse .ins_regions.tsv into (contig, start, end) tuples
+def read_ins_regions(path):
+    """Regions of interest emitted by `parse --emit_ins_regions`.
+
+    Returns [(contig, start, end), ...]; an absent file is an empty list, so a
+    caller need not check first. One reader for a format parse writes and both
+    screen and classify consume -- they previously had separate copies that
+    disagreed on missing-file handling."""
+    import os
+    regions = []
+    if not os.path.exists(path):
+        return regions
+    with open(path) as fo:
+        fo.readline()   # header
+        for line in fo:
+            fields = line.rstrip('\n').split('\t')
+            if len(fields) < 3:
+                continue
+            try:
+                regions.append((fields[0], int(fields[1]), int(fields[2])))
+            except ValueError:
+                continue
+    return regions
+
+
 ### Read a TSV with a header row into a list of dict rows
 def read_tsv(path):
     """Read a tab-separated file with a header row into a list of dicts.

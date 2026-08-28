@@ -7,10 +7,7 @@ import sqlite3
 import json
 from Bio import SwissProt
 
-try:
-    from alienist import global_functions
-except ImportError:
-    import global_functions
+from alienist import global_functions
 
 
 software_description = '''

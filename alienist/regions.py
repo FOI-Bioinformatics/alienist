@@ -24,10 +24,7 @@ host-vs-donor family mismatch is unreliable when the host itself is only a
 nearest-relative (reference-bias) guess.
 """
 
-try:
-    from alienist import global_functions
-except ImportError:
-    import global_functions
+from alienist import global_functions
 
 
 # ---- feature merging -------------------------------------------------------

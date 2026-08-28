@@ -28,10 +28,7 @@ import shutil
 
 from Bio import SeqIO
 
-try:
-    from alienist import global_functions
-except ImportError:
-    import global_functions
+from alienist import global_functions
 
 software_description = '''
                         Cluster a protein database into representative sequences and
