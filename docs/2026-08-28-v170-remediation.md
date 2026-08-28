@@ -79,15 +79,20 @@ The controlled re-parse shows both readings are right about their own site:
 | ecoli_mg1655 | 41 bp removed |
 | ecoli_sakai | 187 bp removed |
 | francisella_engineered | unchanged |
-| **total** | **230 bp across 6 family/genus entries** |
+| salmonella_lt2 | 574 bp removed |
+| **total** | **804 bp across all five cases** |
 
-Sakai's chromosome-level *Enterobacteriaceae* total goes 1,973,359 -> 1,973,239 bp.
-Every other output file is byte-identical across all four compared cases:
-`.query.tsv`, `.ins.tsv`, `.calls.tsv`, `.composition.tsv`, `.summary.txt` and
+Examples: Sakai's chromosome-level *Enterobacteriaceae* total goes
+1,973,359 -> 1,973,239 bp; Salmonella LT2's goes 1,782,495 -> 1,781,958 bp, with
+its *Salmonella* and *Escherichia* genus totals dropping 9 and 28 bp.
+
+Every other output file is byte-identical across all five cases: `.query.tsv`,
+`.ins.tsv`, `.calls.tsv`, `.composition.tsv`, `.summary.txt` and
 `.foreign_regions.tsv`.
 
-So the audit's mechanism was correct and the magnitude was overstated: 230 bp,
-not "thousands", confined to reported family/genus totals. No call, coordinate or
+So the audit's mechanism was correct and the magnitude was overstated: 804 bp
+across five genomes, not "thousands" per run, confined to reported family/genus
+totals. No call, coordinate or
 confidence moves.
 
 ## Real-data ground truth
