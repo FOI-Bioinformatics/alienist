@@ -3,17 +3,15 @@
 import os
 import sys
 import argparse
-import re
 import sqlite3
 import json
 import ast
-import datetime
 from Bio import SwissProt
 from Bio import SeqIO
-from bisect import bisect_left, bisect_right
+from bisect import bisect_right
 from collections import defaultdict
 import multiprocessing
-from statistics import mean,median,stdev
+from statistics import mean,median
 
 # Robust import: works when run as a module (python -m alienist.parse) or as a script (python alienist/parse.py)
 try:
@@ -181,7 +179,7 @@ def _winner_ranges(input_diamond_idxs, candidate_winner, exclude_ranges_with_tax
     return qRanges_winner, diamond_idxs_winner
 
 
-def get_winner(input_diamond_idxs,expected_ident=90,ident_ignore_thresh=0,exclude_ranges_with_taxids=set(),sort_method='number'):
+def get_winner(input_diamond_idxs,expected_ident=90,ident_ignore_thresh=0,exclude_ranges_with_taxids=None,sort_method='number'):
     """
     Arguments:
         input_diamond_idxs: The input alignment indexes to assign "winner organism"
@@ -190,6 +188,10 @@ def get_winner(input_diamond_idxs,expected_ident=90,ident_ignore_thresh=0,exclud
         exclude_ranges_with_taxids: taxids of which the alignment query coordinate ranges should be excluded. I.e., the winner of a previous run can be input to discover best hits to other organisms.
         sort_method: sorting method to use, by number of proteins assigned or by identity to _whole_ protein
     """
+    # None rather than a shared set() default: a mutable default is created once
+    # at definition time and would be shared by every call
+    if exclude_ranges_with_taxids is None:
+        exclude_ranges_with_taxids = set()
     # pre-compute means to avoid redundant computation during sort
     def _precompute_sort_key(items, sort_method):
         precomputed = {taxid: mean(idents) for taxid, idents in items.items()}
@@ -770,7 +772,6 @@ def main(argv=None):
     num_strand_mismatch = 0
     num_bad_metadata_rows = 0
     warn_cap = 10  # print at most this many per-line warnings per class, then a summary count
-    return_counts = {}
     diamond_fo = global_functions.open_maybe_gzip(diamond_file_path)
     for ln,raw_line in enumerate(diamond_fo):
         if not raw_line.strip():
@@ -880,7 +881,7 @@ def main(argv=None):
     organism2taxid = {}
     taxids_sID_entry = {}
     num_organism_taxid_collisions = 0
-    for entry_idx,entry in diamond_idx_hits.items():
+    for entry in diamond_idx_hits.values():
         # get taxid/organism
         taxid = entry['taxid']
         organism = entry['organism']
@@ -935,7 +936,7 @@ def main(argv=None):
     taxids_numBP_mapped_tot = defaultdict(int)
     taxids_numBP_mapped_per_ctg = defaultdict(lambda: defaultdict(int))
     taxids_ident_tot_per_ctg = defaultdict(lambda: defaultdict(list))
-    for diamond_idx,diamond_entry in diamond_idx_hits.items():
+    for diamond_entry in diamond_idx_hits.values():
         taxid = diamond_entry['taxid']
         ident = diamond_entry[identity_key_to_use]
         numBP_mapped = diamond_entry['numBP_aligned_noGaps']
@@ -1018,7 +1019,7 @@ def main(argv=None):
         assignment_data['INS_large_identified'] = []
 
         ## Run (1)
-        for iteration,organism in assignment_data['iterations_organisms'].items():
+        for _iteration,organism in assignment_data['iterations_organisms'].items():
             # get data for organism at this iteration
             organism_winner_data = assignment_data['winners_data'][organism]
             ## Traverse diamond idxs of the winner and check if there are insertions/deletions. For large insertions, check if there is inserted proteins.
@@ -1188,15 +1189,15 @@ def main(argv=None):
             assignment_data['INS_large'] += INS_large
             assignment_data['INS_large_identified'] += INS_large_identified
             ## Save some INFO
-            for enum,INS in enumerate(DEL_short):
+            for enum,_INS in enumerate(DEL_short):
                 INFO_small_dels_called.append(ctg+'||'+str(enum))
-            for enum,INS in enumerate(DEL_large):
+            for enum,_INS in enumerate(DEL_large):
                 INFO_large_dels_called.append(ctg+'||'+str(enum))
-            for enum,INS in enumerate(INS_short):
+            for enum,_INS in enumerate(INS_short):
                 INFO_small_ins_called.append(ctg+'||'+str(enum))
-            for enum,INS in enumerate(INS_large):
+            for enum,_INS in enumerate(INS_large):
                 INFO_large_ins_called.append(ctg+'||'+str(enum))
-            for enum,INS in enumerate(INS_large_identified):
+            for enum,_INS in enumerate(INS_large_identified):
                 INFO_large_ins_called_identified.append(ctg+'||'+str(enum))
 
     ## Free gapped sequences from memory (no longer needed after insertion detection)
@@ -1571,7 +1572,7 @@ def main(argv=None):
             # window that contains an integrase/transposase/recombinase/phage gene is the
             # IslandPath-DIMOB "compositional anomaly + mobility gene" rule. This fires far
             # more broadly than insertion-only corroboration.
-            for didx, dentry in diamond_idx_hits.items():
+            for dentry in diamond_idx_hits.values():
                 desc = swissprot_data.get(dentry['sID'], {}).get('description', '')
                 mob_cat = global_functions.mobility_evidence(desc)
                 if mob_cat:

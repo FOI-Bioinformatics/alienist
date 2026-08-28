@@ -7,7 +7,6 @@ These exercise the wiring added in the real-data improvement work:
   - --composition_scan writes a per-window .composition.tsv from the query FASTA
 """
 
-import os
 
 from _synth import Organism, InsertionCase, write_taxdump
 

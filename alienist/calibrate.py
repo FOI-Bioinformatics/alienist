@@ -534,8 +534,8 @@ def main(argv=None):
                 os.makedirs(os.path.dirname(overlay) or '.', exist_ok=True)
                 path = write_calibration(to_write, path=overlay,
                                          benchmark_dir=args.benchmark_dir)
-                print(f'(package calibration file is not writable; wrote the user '
-                      f'overlay instead)', file=sys.stderr)
+                print('(package calibration file is not writable; wrote the user '
+                      'overlay instead)', file=sys.stderr)
             print(f'-> wrote calibrated parameters ({", ".join(sorted(to_write))}) to {path}')
     return 0
 

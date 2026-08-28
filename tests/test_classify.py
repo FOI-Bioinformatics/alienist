@@ -4,9 +4,7 @@ Pure ROI-handling functions are tested directly. The end-to-end sourmash
 classification is gated on the `sourmash` CLI being installed (skipped otherwise).
 """
 
-import os
 import random
-import shutil
 import subprocess
 
 import pytest

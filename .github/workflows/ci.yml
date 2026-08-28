@@ -60,6 +60,26 @@ jobs:
       - name: Run test suite
         run: python -m pytest -q
 
+  lint:
+    # ruff was absent entirely: the v1.6.0 audit found unused imports, dead
+    # parameters and a mutable default BY HAND that this job catches in seconds.
+    # Bug-finding rules only (F/B/ARG) -- see the rationale in pyproject.toml.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install ruff
+        run: pip install ruff
+
+      - name: Lint
+        run: ruff check alienist/ tests/
+
   package:
     # Builds a wheel and smoke-tests the INSTALLED package (not an editable
     # install). This is the only job that can catch missing package data:

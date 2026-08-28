@@ -14,7 +14,6 @@ import os
 import platform
 import shutil
 import subprocess
-import sys
 
 
 def sha256_file(path, _chunk=1024 * 1024):

@@ -3,7 +3,6 @@
 import os
 import sys
 import argparse
-import re
 import sqlite3
 import json
 from Bio import SwissProt

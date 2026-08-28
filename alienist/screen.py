@@ -57,7 +57,7 @@ def _read_regions(regions_file):
     """Read a parse .ins_regions.tsv into a list of (contig, start, end)."""
     regions = []
     with open(regions_file) as fo:
-        header = fo.readline()  # skip header
+        fo.readline()   # header  # skip header
         for line in fo:
             fields = line.rstrip('\n').split('\t')
             if len(fields) < 3:

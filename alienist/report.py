@@ -519,7 +519,7 @@ def _region_taxonomy_table(region_rows):
     body = ''
     for r in classified:
         rel = r.get('host_relation', '')
-        rel_cell = (f'<span class="badge badge-high">FOREIGN</span>' if rel == 'foreign'
+        rel_cell = ('<span class="badge badge-high">FOREIGN</span>' if rel == 'foreign'
                     else f'<span class="muted">{_esc(rel)}</span>')
         cells = [
             f'<span class="mono">{_esc(r.get("contig",""))}</span>',

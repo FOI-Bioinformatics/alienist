@@ -62,6 +62,32 @@ markers = [
     "linux_only: depends on fork-based multiprocessing (skipped on macOS)",
 ]
 
+[tool.ruff]
+# Long argparse help strings are the dominant "violation" and reflowing them
+# would be pure churn, so the line limit is generous rather than enforced.
+line-length = 200
+target-version = "py310"
+
+[tool.ruff.lint]
+# Deliberately the bug-finding rules only: F (real errors: unused imports,
+# undefined names, redefinitions), B (likely bugs) and ARG (unused arguments).
+#
+# The style rules (E, W) are NOT enabled. Measured on this codebase they produce
+# ~145 findings that are all pre-existing house style -- semicolons, long
+# argparse help strings, trailing whitespace -- and fixing them would be a large
+# diff that rewrites blame for no behavioural gain. The point of this job is to
+# catch the class of defect the audit found by hand (unused imports, dead
+# parameters, unused loop variables), not to restyle the project.
+select = ["F", "B", "ARG"]
+ignore = [
+    "B008",    # function call in a default argument
+    "B905",    # zip(strict=) -- the sequences here are known-equal by construction
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests intentionally build unused fixtures and take unused fixture arguments.
+"tests/*" = ["ARG001", "ARG002", "ARG005", "F841"]
+
 [tool.coverage.run]
 # many tests drive submodules via `python -m alienist.X` subprocesses; parallel
 # data files plus the subprocess patch below let that execution be attributed,
