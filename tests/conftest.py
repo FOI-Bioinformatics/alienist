@@ -12,10 +12,12 @@ than on the code, and both are neutralised here.
    later test run asserts against. Worse, benchmark and golden-file comparisons
    would then be measured at an unknown operating point.
 
-2. parse module globals. `parse.main()` assigns ten module-level globals and does
-   not restore them, so a unit test that reads one without setting it would pick
-   up whatever the previously-run end-to-end test left behind, making results
-   depend on test ordering.
+2. parse module globals. `parse.main()` used to assign ten module-level globals
+   and never restore them, so a unit test reading one without setting it picked up
+   whatever the previously-run end-to-end test left behind. Those globals are gone
+   (replaced by an explicit ParseContext), but the fixture stays as a tripwire: if
+   one is ever reintroduced, this restores it rather than letting test order decide
+   the result.
 """
 
 import os
