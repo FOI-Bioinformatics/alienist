@@ -179,26 +179,26 @@ def _winner_ranges(input_diamond_idxs, candidate_winner, exclude_ranges_with_tax
     return qRanges_winner, diamond_idxs_winner
 
 
-def get_winner(input_diamond_idxs,expected_ident=90,ident_ignore_thresh=0,exclude_ranges_with_taxids=None,sort_method='number'):
+def get_winner(input_diamond_idxs,expected_ident=90,ident_ignore_thresh=0,exclude_ranges_with_taxids=None):
     """
     Arguments:
         input_diamond_idxs: The input alignment indexes to assign "winner organism"
         expected_ident: When performing final candidate assignment, give the expected similarity. This prevents "blurring out" in regions where poor alignments exist.
         ident_ignore_thresh: Ignore alignments below this identity. Used to filter out very poor alignments. In the default case, this variable can be left untouched. Particularly relevant when using sort_method='identity'
         exclude_ranges_with_taxids: taxids of which the alignment query coordinate ranges should be excluded. I.e., the winner of a previous run can be input to discover best hits to other organisms.
-        sort_method: sorting method to use, by number of proteins assigned or by identity to _whole_ protein
     """
     # None rather than a shared set() default: a mutable default is created once
     # at definition time and would be shared by every call
     if exclude_ranges_with_taxids is None:
         exclude_ranges_with_taxids = set()
     # pre-compute means to avoid redundant computation during sort
-    def _precompute_sort_key(items, sort_method):
+    def _precompute_sort_key(items):
+        # rank by (number of proteins assigned, mean identity, total mapped bp).
+        # An identity-first variant existed but no caller could select it -- the
+        # parameter was never passed -- so the branch was unreachable while the
+        # docstring advertised it as an option.
         precomputed = {taxid: mean(idents) for taxid, idents in items.items()}
-        if sort_method == 'number':
-            return lambda entry: (len(entry[1]), precomputed[entry[0]], taxids_numBP_mapped_tot[entry[0]])
-        else: # 'identity'
-            return lambda entry: (precomputed[entry[0]], len(entry[1]), taxids_numBP_mapped_tot[entry[0]])
+        return lambda entry: (len(entry[1]), precomputed[entry[0]], taxids_numBP_mapped_tot[entry[0]])
 
     # First pass: candidate hit ranges/identities per taxid (secondary candidates too),
     # excluding ranges owned by a previous winner.
@@ -216,7 +216,7 @@ def get_winner(input_diamond_idxs,expected_ident=90,ident_ignore_thresh=0,exclud
 
     # sort candidates: 1/ most proteins assigned, 2/ highest mean identity, 3/ most mapped bp
     candidates_sorted = sorted(taxids_hits_idents_filt.items(),
-                               key=_precompute_sort_key(taxids_hits_idents_filt, sort_method),
+                               key=_precompute_sort_key(taxids_hits_idents_filt),
                                reverse=True)
     if not candidates_sorted:
         return False
