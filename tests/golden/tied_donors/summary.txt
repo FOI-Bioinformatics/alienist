@@ -1,0 +1,14 @@
+Alienist summary for "g"
+==================================================
+Contigs analysed:        1
+Total assigned bp:       360
+Organism conflicts:      0 contig(s) with >1 family/genus
+
+Dominant organism(s) (by assigned bp):
+  Escherichia coli	360 bp	1 contig(s)	[high confidence, reliable to above_family]
+
+Foreign insertions detected: 1
+  [high] DONOR_A in HOSTP on ctg1 (confidence 0.925)
+
+Foreign regions (fused, medium+): 1 of 1 candidate(s)
+  [high] ctg1:121-240 (insertion donor Bacillaceae, confidence 0.9333)

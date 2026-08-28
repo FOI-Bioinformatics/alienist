@@ -192,7 +192,25 @@ def scenario_rank_aware(d):
     return ['--taxdump', taxdump]
 
 
+def scenario_tied_donors(d):
+    """Two subjects tie exactly within the inserted window.
+
+    Two strains of one protein routinely align identically over a short insert.
+    With a first-encountered-wins rule the reported donor flipped whenever the
+    candidate scan order changed -- which is what happened when the scan was
+    bounded on the left, and no fixture noticed because none had a tie.
+    """
+    rows, (a, b), rlen = _host_with_insertion('ctg1', 'HOSTP', 'DONOR_B')
+    # a second donor with identical coordinates, identity and bitscore
+    rows.append(blast_row(['ctg1', 'DONOR_A', 100.0, 40, 0, 0, a, b, 1, 40,
+                           1e-40, 150.0, '+', 'F' * 40, 'F' * 40]))
+    _write_case(d, rows, {'HOSTP': (rlen, ECO), 'DONOR_A': (40, BAC), 'DONOR_B': (40, BAC)},
+                {'ctg1': (700, 0.40, [(a, b, 0.62)])})
+    return []
+
+
 SCENARIOS = {
+    'tied_donors': scenario_tied_donors,
     'identified_insertion': scenario_identified_insertion,
     'drifted_coordinates': scenario_drifted_coordinates,
     'minus_strand_donor': scenario_minus_strand_donor,
