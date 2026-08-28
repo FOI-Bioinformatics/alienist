@@ -184,7 +184,7 @@ def get_winner(input_diamond_idxs,expected_ident=90,ident_ignore_thresh=0,exclud
     Arguments:
         input_diamond_idxs: The input alignment indexes to assign "winner organism"
         expected_ident: When performing final candidate assignment, give the expected similarity. This prevents "blurring out" in regions where poor alignments exist.
-        ident_ignore_thresh: Ignore alignments below this identity. Used to filter out very poor alignments. In the default case, this variable can be left untouched. Particularly relevant when using sort_method='identity'
+        ident_ignore_thresh: Ignore alignments below this identity. Used to filter out very poor alignments. In the default case, this variable can be left untouched
         exclude_ranges_with_taxids: taxids of which the alignment query coordinate ranges should be excluded. I.e., the winner of a previous run can be input to discover best hits to other organisms.
     """
     # None rather than a shared set() default: a mutable default is created once
