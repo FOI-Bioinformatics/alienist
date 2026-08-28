@@ -74,7 +74,8 @@ INS_HEADER = ['ins_name', 'ins_site', 'ins_loci_name', 'ins_loci_coordinates', '
               'target_lineage', 'target_name', 'target_taxid', 'foreign_insertion',
               'divergence_rank', 'foreign_call', 'identity_global',
               'alen_AA', 'alen_nucl', 'insertion_gc', 'host_gc', 'gc_deviation', 'tetra_zscore',
-              'taxonomic_distance', 'confidence', 'call', 'n_signals', 'evidence', 'mobility_evidence']
+              'taxonomic_distance', 'confidence', 'call', 'n_signals', 'evidence', 'mobility_evidence',
+              'flank_direct_repeat', 'codon_bias']
 
 COMP_HEADER = ['contig', 'start', 'end', 'gc', 'gc_z', 'tetra_dev', 'tetra_z', 'score',
                'p_value', 'q_value', 'anomalous', 'overlaps_foreign_ins', 'overlaps_mobility', 'tier', 'reason']
@@ -93,7 +94,7 @@ def _write_outputs(d):
                            'Foreign organism', '200', 'Enterobacteriaceae', 'Escherichia', 'Bacteria',
                            'Host organism', '100', 'True', 'order', 'foreign', '98.0', '40', '120',
                            '1.0', '0.34', '0.66', '3.2', '0.83', '0.88', 'high', '3',
-                           'taxonomy,composition,quality', '']) + '\n')
+                           'taxonomy,composition,quality', '', '6', '0.42']) + '\n')
     with open(os.path.join(d, 'syn.run_info.json'), 'w') as f:
         json.dump({'alienist_version': '1.0.0', 'timestamp_utc': '2026-06-22T00:00:00Z',
                    'command': ['parse', '-i', 'x.blast', '-s', 'm.tsv', '-o', 'out', '-b', 'syn'],
@@ -199,8 +200,8 @@ def test_report_includes_foreign_regions(tmp_path):
     with open(os.path.join(d, 'syn.foreign_regions.tsv'), 'w') as f:
         f.write('contig\tstart\tend\tlength\tevidence_types\tn_evidence\ttop_donor_organism\t'
                 'top_donor_family\thost_family\thost_confidence\tgc_z\ttetra_z\tmobility\t'
-                'nucleotide_taxon\ttaxonomic_distance\tconfidence\tcall\n')
-        f.write('ctg1\t700\t1300\t601\tconflict\t1\tBacillus\tBacillaceae\tFrancisellaceae\thigh\t\t\t\t\t0.83\t0.83\thigh\n')
+                'tsd\tnucleotide_taxon\tnucleotide_relation\ttaxonomic_distance\tconfidence\tcall\n')
+        f.write('ctg1\t700\t1300\t601\tconflict\t1\tBacillus\tBacillaceae\tFrancisellaceae\thigh\t\t\t\t\t\t\t0.83\t0.83\thigh\n')
     out = os.path.join(d, 'syn.report.html')
     report.build_report(d, 'syn', out)
     page = open(out).read()
@@ -225,10 +226,10 @@ def test_report_hero_leads_with_regions_not_insertions(tmp_path):
     with open(os.path.join(d, 'syn.foreign_regions.tsv'), 'w') as f:
         f.write('contig\tstart\tend\tlength\tevidence_types\tn_evidence\ttop_donor_organism\t'
                 'top_donor_family\thost_family\thost_confidence\tgc_z\ttetra_z\tmobility\t'
-                'nucleotide_taxon\ttaxonomic_distance\tconfidence\tcall\n')
+                'tsd\tnucleotide_taxon\tnucleotide_relation\ttaxonomic_distance\tconfidence\tcall\n')
         f.write('ctg1\t100\t9000\t8900\tcomposition,conflict\t2\tStreptococcus\tStreptococcaceae\t'
-                'Enterobacteriaceae\thigh\t\t\t\t\t0.91\t0.91\thigh\n')      # a real region
-        f.write('ctg1\t20000\t25000\t5000\tunassigned\t1\t\t\tEnterobacteriaceae\thigh\t3\t3\t\t\t\t0.3\tlow\n')  # low candidate
+                'Enterobacteriaceae\thigh\t\t\t\t\t\t\t0.91\t0.91\thigh\n')      # a real region
+        f.write('ctg1\t20000\t25000\t5000\tunassigned\t1\t\t\tEnterobacteriaceae\thigh\t3\t3\t\t\t\t\t\t0.3\tlow\n')  # low candidate
     out = os.path.join(d, 'syn.report.html')
     report.build_report(d, 'syn', out)
     page = open(out).read()
@@ -280,8 +281,8 @@ def test_report_evidence_key_maps_types_to_sections(tmp_path):
     with open(os.path.join(d, 'syn.foreign_regions.tsv'), 'w') as f:
         f.write('contig\tstart\tend\tlength\tevidence_types\tn_evidence\ttop_donor_organism\t'
                 'top_donor_family\thost_family\thost_confidence\tgc_z\ttetra_z\tmobility\t'
-                'nucleotide_taxon\ttaxonomic_distance\tconfidence\tcall\n')
-        f.write('ctg1\t700\t1300\t601\tconflict\t1\tBacillus\tBacillaceae\tFrancisellaceae\thigh\t\t\t\t\t0.83\t0.83\thigh\n')
+                'tsd\tnucleotide_taxon\tnucleotide_relation\ttaxonomic_distance\tconfidence\tcall\n')
+        f.write('ctg1\t700\t1300\t601\tconflict\t1\tBacillus\tBacillaceae\tFrancisellaceae\thigh\t\t\t\t\t\t\t0.83\t0.83\thigh\n')
     out = os.path.join(d, 'syn.report.html')
     report.build_report(d, 'syn', out)
     page = open(out).read()
@@ -351,3 +352,21 @@ def test_provenance_row_shows_the_checksum_when_present():
         'path': '/q.fasta', 'size_bytes': 100, 'sha256': 'abcdef0123456789' * 4,
         'sha256_skipped_reason': None})
     assert 'sha256:abcdef012345' in line
+
+
+def test_report_fixtures_match_the_real_output_schema():
+    # These fixtures drifted: INS_HEADER was missing flank_direct_repeat and
+    # codon_bias, and the region fixtures used a header no version ever wrote, so
+    # the report was validated against a schema parse does not produce. Compare
+    # against the committed golden headers, which come from a real parse run.
+    import os
+    golden = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'golden')
+    ins_golden = open(os.path.join(golden, 'identified_insertion', 'ins.tsv')).readline()
+    assert INS_HEADER == ins_golden.rstrip('\n').split('\t'), \
+        'test_report INS_HEADER has drifted from what parse writes'
+
+    fr_golden = open(os.path.join(golden, 'identified_insertion',
+                                  'foreign_regions.tsv')).readline().rstrip('\n').split('\t')
+    # the fixtures write this header inline; check the columns the report reads
+    for column in ('tsd', 'nucleotide_taxon', 'nucleotide_relation'):
+        assert column in fr_golden, f'{column} missing from the real region header'

@@ -1,0 +1,2 @@
+contig	start	end	length	evidence_types	n_evidence	top_donor_organism	top_donor_family	host_family	host_confidence	gc_z	tetra_z	mobility	tsd	nucleotide_taxon	nucleotide_relation	taxonomic_distance	confidence	call
+ctg1	121	240	120	insertion	2	Bacillus subtilis	Bacillaceae	Enterobacteriaceae	high				yes			0.8333	0.9333	high

@@ -1,0 +1,2 @@
+contig	type	coord_system	start	end	length	within_protein
+ctg1	DEL_short	reference	41	45	5	HOSTP

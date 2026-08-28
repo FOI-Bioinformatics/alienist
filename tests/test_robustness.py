@@ -98,8 +98,11 @@ def test_parse_continues_when_some_subject_ids_missing_from_metadata(tmp_path):
 
 
 def test_parse_threads_gt_one_runs(tmp_path):
-    # --threads>1 must complete cleanly (fork on Linux, sequential fallback on macOS)
+    # --threads>1 must complete cleanly AND take the branch the platform expects.
+    # Accepting either branch (as this test used to) means a fork-pool bug on
+    # Linux is invisible, since macOS legitimately falls back to sequential.
     import json
+    import sys as _sys
     import alienist.parse as parse
     eco = 'Bacteria;Proteobacteria;Gammaproteobacteria;Enterobacterales;Enterobacteriaceae;Escherichia'
     bac = 'Bacteria;Firmicutes;Bacilli;Bacillales;Bacillaceae;Bacillus'
@@ -119,7 +122,47 @@ def test_parse_threads_gt_one_runs(tmp_path):
                      '--metadata_format', 'tsv', '--threads', '2'])
     assert rc == 0
     ri = json.loads((out / 'x.run_info.json').read_text())
-    assert ri['execution_mode'] in ('sequential',) or ri['execution_mode'].startswith('fork')
+    if _sys.platform == 'darwin':
+        # fork after BioPython/sqlite is unreliable here, so parse deliberately
+        # falls back; pin that rather than accepting whatever happened
+        assert ri['execution_mode'] == 'sequential'
+    else:
+        assert ri['execution_mode'].startswith('fork'), ri['execution_mode']
+
+
+@pytest.mark.linux_only
+@pytest.mark.skipif(sys.platform == 'darwin',
+                    reason='parse falls back to sequential on macOS, so there is no '
+                           'fork path to compare against')
+def test_parse_output_is_identical_with_and_without_workers(tmp_path):
+    # the fork path had no output-equivalence test at all: a worker that dropped a
+    # contig, lost an insertion or reordered a file would ship undetected
+    import alienist.parse as parse
+    eco = 'Bacteria;Proteobacteria;Gammaproteobacteria;Enterobacterales;Enterobacteriaceae;Escherichia'
+    bac = 'Bacteria;Firmicutes;Bacilli;Bacillales;Bacillaceae;Bacillus'
+    hq = 'M' * 40 + 'I' * 40 + 'M' * 40
+    hr = 'M' * 40 + '-' * 40 + 'M' * 40
+    rows = []
+    for n in range(1, 5):          # several contigs so the work actually splits
+        rows.append('\t'.join(map(str, [f'ctg{n}', 'HOSTP', 70.0, 120, 0, 1, 1, 360,
+                                        1, 80, 1e-50, 200.0, '+', hq, hr])))
+        rows.append('\t'.join(map(str, [f'ctg{n}', 'FOREIGNP', 98.0, 40, 0, 0, 121, 240,
+                                        1, 40, 1e-40, 150.0, '+', 'F' * 40, 'F' * 40])))
+    blast = tmp_path / 'aln.blast'; blast.write_text('\n'.join(rows) + '\n')
+    meta = tmp_path / 'metadata.tsv'
+    meta.write_text('\n'.join([
+        'id\ttaxonomy_id\torganism\torganism_classification\tsequence_length',
+        f'HOSTP\t100\tHost\t{eco}\t80', f'FOREIGNP\t200\tForeign\t{bac}\t40']) + '\n')
+
+    produced = {}
+    for threads in ('1', '2'):
+        out = tmp_path / f'out{threads}'
+        assert parse.main(['-i', str(blast), '-s', str(meta), '-o', str(out), '-b', 'x',
+                           '--metadata_format', 'tsv', '--threads', threads]) == 0
+        produced[threads] = {p.name: p.read_bytes() for p in sorted(out.iterdir())
+                             if p.is_file() and p.name != 'x.run_info.json'}
+    assert produced['1'] == produced['2'], \
+        'parse output must not depend on the number of worker processes'
 
 
 # ---- tiling feature guard --------------------------------------------------

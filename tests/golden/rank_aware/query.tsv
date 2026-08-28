@@ -1,0 +1,2 @@
+query	family	genus	lineage	name	taxid	assignment_iteration	numBP	numBP_uniq	num_uniq_ranges	num_targets	identity_global_median	identity_global_min	identity_global_max	lca	num_tied_candidates	resolved_rank	assignment_confidence
+ctg1	Enterobacteriaceae	Escherichia	Bacteria, Proteobacteria, Gammaproteobacteria, Enterobacterales, Enterobacteriaceae	Escherichia coli	100	0	360	360	1	1	100.0	100.0	100.0	Bacteria, Proteobacteria, Gammaproteobacteria, Enterobacterales, Enterobacteriaceae	2	family	high
