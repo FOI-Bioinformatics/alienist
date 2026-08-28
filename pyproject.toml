@@ -50,6 +50,17 @@ alienist = ["_calibration.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# -ra so skipped tests print their reason: several suites are gated on external
+# tools and a bare "s" gives no clue what was not run.
+addopts = "-ra"
+markers = [
+    "diamond: needs the DIAMOND binary on PATH",
+    "sourmash: needs the sourmash CLI on PATH",
+    "plotly: needs plotly installed (the report extra)",
+    "realdata: opt-in end-to-end run against a real Swiss-Prot database",
+    "slow: noticeably slower than the rest of the suite",
+    "linux_only: depends on fork-based multiprocessing (skipped on macOS)",
+]
 
 [tool.coverage.run]
 # many tests drive submodules via `python -m alienist.X` subprocesses; parallel

@@ -12,8 +12,8 @@ import subprocess
 
 import pytest
 
-pytestmark = pytest.mark.skipif(shutil.which('diamond') is None,
-                                reason='diamond binary not available on PATH')
+pytestmark = [pytest.mark.diamond, pytest.mark.skipif(shutil.which('diamond') is None,
+                                reason='diamond binary not available on PATH')]
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 

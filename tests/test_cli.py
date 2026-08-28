@@ -35,36 +35,39 @@ def test_dispatcher_rejects_duplicate_arguments():
 
 # ---- submodule exit codes -------------------------------------------------
 
-def test_parse_missing_input_returns_nonzero():
+def test_parse_missing_input_returns_nonzero(tmp_path):
     r = _run(['alienist.parse', '-i', '/no/such/file', '-s', '/no/such/db',
-              '-o', '/tmp/alienist_test_out'])
+              '-o', str(tmp_path / 'out')])
     assert r.returncode != 0
 
 
-def test_align_missing_query_returns_nonzero():
+def test_align_missing_query_returns_nonzero(tmp_path):
     r = _run(['alienist.align', '-q', '/no/such/query', '-d', '/no/such/db',
-              '-o', '/tmp/alienist_test_aln'])
+              '-o', str(tmp_path / 'aln')])
     assert r.returncode != 0
 
 
 def test_align_default_max_target_seqs_is_exhaustive():
     # whole-genome align must not cap hits per contig by default (regression guard:
-    # the previous default of 25 dropped real hits on multi-gene contigs)
-    r = _run(['alienist.align', '--help'])
-    out = (r.stdout + r.stderr).lower()
-    assert 'exhaustive' in out
-    assert 'per query' in out
+    # the previous default of 25 starved the calibration benchmark of true donors,
+    # see docs/2026-08-17-recalibration.md). Assert the REAL default, not the help
+    # text -- the default could revert with the wording left untouched.
+    from alienist import align as align_mod
+    args = align_mod.build_parser().parse_args(['-q', 'q.fa', '-d', 'db.dmnd', '-o', 'out'])
+    assert args.max_target_seqs == 0, 'align must default to an exhaustive search'
+    out = (_run(['alienist.align', '--help']).stdout).lower()
+    assert 'exhaustive' in out and 'per query' in out
 
 
-def test_build_missing_input_returns_nonzero():
-    r = _run(['alienist.build', '-i', '/no/such/fasta', '-o', '/tmp/alienist_test.dmnd'])
+def test_build_missing_input_returns_nonzero(tmp_path):
+    r = _run(['alienist.build', '-i', '/no/such/fasta', '-o', str(tmp_path / 'db.dmnd')])
     assert r.returncode != 0
 
 
-def test_dispatcher_propagates_submodule_failure():
+def test_dispatcher_propagates_submodule_failure(tmp_path):
     # dispatching to a submodule that fails must surface a non-zero code
     r = _run(['alienist.alienist', 'parse', '-i', '/no/such/file',
-              '-s', '/no/such/db', '-o', '/tmp/alienist_test_out'])
+              '-s', '/no/such/db', '-o', str(tmp_path / 'out')])
     assert r.returncode != 0
 
 

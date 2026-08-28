@@ -100,6 +100,7 @@ def server():
     thread.start()
     yield f'http://localhost:{httpd.server_address[1]}/data.bin'
     httpd.shutdown()
+    httpd.server_close()   # release the listening socket; shutdown() alone leaks it
 
 
 def test_urllib_download_clean(server, tmp_path):

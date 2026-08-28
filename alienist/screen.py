@@ -147,9 +147,9 @@ def final_parse_extra_flags(sourmash_db, composition_scan):
     return flags
 
 
-def main(argv=None):
-    logging.basicConfig(level=logging.INFO, format='[%(levelname)s] %(message)s')
-
+def build_parser():
+    """Construct the argument parser. Split out from main() so tests can
+    inspect the real options rather than hand-building a Namespace."""
     argparser = argparse.ArgumentParser(description=software_description)
     argparser.add_argument('-q', '--query', required=True, help='Path to query FASTA file (the assembly)')
     argparser.add_argument('-d', '-db', '--database', '--db', required=True, help='Path to the full DIAMOND database (used for the sensitive second pass)')
@@ -190,6 +190,13 @@ def main(argv=None):
     argparser.add_argument('--composition_step', required=False, default=None, type=int, help='Passed to parse: composition-scan step size in bp')
     argparser.add_argument('--composition_fdr', required=False, default=None, type=float, help='Passed to parse: composition-scan Benjamini-Hochberg q-value cutoff')
 
+    return argparser
+
+
+def main(argv=None):
+    logging.basicConfig(level=logging.INFO, format='[%(levelname)s] %(message)s')
+
+    argparser = build_parser()
     args = argparser.parse_args(argv)
 
     ## validate inputs

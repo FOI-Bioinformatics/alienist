@@ -148,7 +148,9 @@ def test_calibration_provenance_is_ignored_by_loader(tmp_path, monkeypatch):
     import alienist.global_functions as gf
     p = tmp_path / '_calibration.json'
     p.write_text(json.dumps({'_provenance': {'tool': 'x'}, 'region_high': 0.61}))
-    monkeypatch.setattr(gf._os.path, 'dirname', lambda _f: str(tmp_path))
+    # point the loader at this file via the documented override rather than
+    # patching os.path.dirname globally (which affects every call in the process)
+    monkeypatch.setenv('ALIENIST_CALIBRATION', str(p))
     values = gf._load_calibration()
     assert values['region_high'] == 0.61
     assert '_provenance' not in values

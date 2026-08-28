@@ -111,3 +111,55 @@ def test_screen_checks_sourmash_before_running_anything(tmp_path, monkeypatch):
     rc = screen_mod.main(['-q', str(q), '-d', str(d), '-s', str(s),
                           '-o', str(tmp_path / 'out'), '--sourmash_db', str(db)])
     assert rc == 1
+
+
+# ---- real-parser contract (not a hand-built Namespace) ---------------------
+#
+# The tests above build an argparse.Namespace by hand, so they cannot notice a
+# flag being renamed or deleted on EITHER side: screen would raise AttributeError
+# at runtime, or forward an option parse rejects with exit code 2, and every one
+# of them would still pass. These tests use the real parsers.
+
+def _parse_option_strings(parser):
+    out = set()
+    for action in parser._actions:
+        out.update(action.option_strings)
+    return out
+
+
+def _dests(parser):
+    return {a.dest for a in parser._actions}
+
+
+def test_every_forwarded_option_exists_on_both_parsers():
+    from alienist import parse as parse_mod
+    screen_dests = _dests(screen_mod.build_parser())
+    parse_options = _parse_option_strings(parse_mod.build_parser())
+    for name in screen_mod.PASSTHROUGH_PARSE_OPTIONS:
+        assert name in screen_dests, f'{name} is forwarded but screen does not define it'
+        assert f'--{name}' in parse_options, f'screen forwards --{name} but parse does not accept it'
+
+
+def test_final_parse_args_runs_on_a_really_parsed_namespace(tmp_path):
+    # exercises getattr(args, name) for every forwarded option against a
+    # Namespace argparse actually produced
+    args = screen_mod.build_parser().parse_args(
+        ['-q', 'q.fasta', '-d', 'db.dmnd', '-s', 'meta.tsv', '-o', str(tmp_path),
+         '--taxdump', '/tax', '--lca_margin', '3.5'])
+    cmd = screen_mod.final_parse_args(args, 'merged.blast')
+    assert cmd[cmd.index('--taxdump') + 1] == '/tax'
+    assert cmd[cmd.index('--lca_margin') + 1] == '3.5'
+
+
+def test_forwarded_values_are_accepted_by_parse(tmp_path):
+    # the forwarded command must actually parse: catches a type/choices mismatch
+    from alienist import parse as parse_mod
+    args = screen_mod.build_parser().parse_args(
+        ['-q', 'q.fasta', '-d', 'db.dmnd', '-s', 'meta.tsv', '-o', str(tmp_path),
+         '--expected_ident', '85', '--composition_fdr', '0.01',
+         '--min_ins_del_size', '250', '--foreign_rank_threshold', 'order'])
+    cmd = screen_mod.final_parse_args(args, 'merged.blast')
+    parsed = parse_mod.build_parser().parse_args(cmd)   # raises SystemExit on drift
+    assert parsed.expected_ident == 85.0
+    assert parsed.composition_fdr == 0.01
+    assert parsed.foreign_rank_threshold == 'order'
