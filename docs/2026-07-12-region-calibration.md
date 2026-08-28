@@ -1,4 +1,8 @@
 # Foreign-region caller: calibration against a real benchmark
+> Note: the shipped calibration caps composition-only regions at **0.3**; the
+> 0.55 appearing below is the pre-calibration code default. See
+> `docs/2026-08-17-recalibration.md` for the current operating point.
+
 
 **Date:** 2026-07-12
 **Status:** Calibrated (`alienist/_calibration.json` committed)

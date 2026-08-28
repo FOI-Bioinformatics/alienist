@@ -39,7 +39,9 @@ alienist report    # Render a self-contained HTML/Plotly report from a parse out
 alienist screen    # Two-pass workflow: fast align over the whole assembly (optionally
                  # against a reduced --fast_database), then a sensitive re-alignment
                  # restricted to unidentified insertion regions (much faster against
-                 # large databases like TrEMBL)
+                 # large databases like TrEMBL). Forwards an explicit subset of parse's
+                 # options (declared once in alienist/cli_args.py); --threads is DIAMOND's,
+                 # --parse_threads sets the parse worker count
 alienist calibrate # Tune the insertion-confidence high/medium thresholds against a
                  # labelled benchmark (parse outputs + per-case truth.json). Reports
                  # precision/recall + ROC/PR and can write alienist/_calibration.json
@@ -61,7 +63,7 @@ alienist classify  # Nucleotide/k-mer taxonomic layer (optional "classify" extra
 + `parse` internally for speed against large databases).
 
 **Key modules**:
-- `parse.py` (~1300 lines) - Core analysis engine. Performs iterative organism assignment, overlap computation, insertion/deletion detection, and conflict analysis. This is where most logic lives.
+- `parse.py` - Core analysis engine. Performs iterative organism assignment, overlap computation, insertion/deletion detection, and conflict analysis. This is where most logic lives.
 - `uniprot_to_sqlite.py` - Converts UniProt .dat metadata to SQLite for faster lookups.
 - `global_functions.py` - Shared utilities (file reading, organism name parsing).
 
@@ -111,8 +113,10 @@ Per run, written to `<output>/<basename>.*`:
   anomalous composition windows, protein-free `unassigned` regions, mobility genes, and
   whole-contig `foreign_contig` calls where a contig's dominant family differs from the
   genome's) into
-  one ranked list of regions with an `evidence_types`, `confidence`/`call`, top donor and
-  `host_family`/`host_confidence`. Detects foreign DNA that does not interrupt a single
+  one ranked list of regions with an `evidence_types`, `confidence`/`call`, top donor,
+  `host_family`/`host_confidence`, a flanking target-site duplication (`tsd`) and,
+  after `alienist classify`, the nucleotide-layer taxon and its host relation
+  (`nucleotide_taxon`/`nucleotide_relation`). Detects foreign DNA that does not interrupt a single
   gene (intergenic, multi-gene islands, prophage, contig-edge). The taxonomy signal is
   damped by host assignment confidence; `region_*` weights in `STAT_PARAMS` are
   calibratable. Off with `--no_foreign_regions`; `--region_merge_gap` coalesces features.
@@ -137,7 +141,8 @@ Per run, written to `<output>/<basename>.*`:
   parameters, the effective `STAT_PARAMS`, execution environment (Python/platform/git)
   and mode (sequential/fork), and counts
 - `.ins_regions.tsv` - only with `--emit_ins_regions` (ROIs for the two-pass `screen`)
-- `.composition.tsv` - only with `--composition_scan` (sliding-window GC/tetranucleotide
+- `.composition.tsv` - written by default when `--query` is given, disable with
+  `--no_composition_scan` (sliding-window GC/tetranucleotide
   anomaly scan, independent of protein hits). Robust z (median/MAD, leave-one-out) per
   window with a `p_value` and a genome-wide Benjamini-Hochberg `q_value`; a window is
   `anomalous` at `q_value <= --composition_fdr` (default 0.05). Contigs too short to
@@ -157,7 +162,8 @@ Per run, written to `<output>/<basename>.*`:
 **Optional rank-aware / composition inputs**: `parse --taxdump <dir>` (NCBI
 `nodes.dmp`/`names.dmp`) resolves family/genus by true rank and grades the foreign
 call by divergence rank (backward-compatible positional fallback when absent).
-`parse --composition_scan` adds the standalone compositional anomaly detector.
+`parse` runs the standalone compositional anomaly detector by default when `--query`
+is given (`--no_composition_scan` disables it).
 `align --tile <bp|auto>` is the fast whole-genome alignment mode (per-region hit cap via
 tiling + coordinate remap), an alternative to the exhaustive default.
 
