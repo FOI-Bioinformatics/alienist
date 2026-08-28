@@ -76,6 +76,19 @@ def normalise_truth(data, contig=None):
 
 # ---- 1. insertion detection (FN-aware) -------------------------------------
 
+def _overlap_bp(a_start, a_end, b_start, b_end):
+    """Overlap of two inclusive coordinate ranges, in bp. <= 0 means disjoint.
+
+    One rule for all three metrics below. They previously used two: an explicit
+    bp count here and an implicit `not (e < s or s > e)` elsewhere. Those agree
+    exactly at min_overlap=1, but only one of them could express a stricter
+    requirement, which is why min_overlap was accepted and ignored by two of the
+    three.
+    """
+    return min(a_end, b_end) - max(a_start, b_start) + 1
+
+
+
 def detection_metrics(ins_rows, truth, min_overlap=1):
     """Coordinate-level precision/recall/F1 that counts missed truth loci as FN.
 
@@ -106,7 +119,7 @@ def detection_metrics(ins_rows, truth, min_overlap=1):
         for i, (tc, ts, te) in enumerate(foreign_loci):
             if tc != contig:
                 continue
-            overlap = min(coords[1], te) - max(coords[0], ts) + 1
+            overlap = _overlap_bp(coords[0], coords[1], ts, te)
             if overlap >= min_overlap:
                 hit = i
                 union = max(coords[1], te) - min(coords[0], ts) + 1
@@ -154,14 +167,14 @@ def assignment_metrics(query_rows, expected_genus=None, expected_family=None):
 
 # ---- 3. composition-scan recall vs GI truth --------------------------------
 
-def composition_metrics(comp_rows, truth, min_overlap=1):  # noqa: ARG001 -- accepted but ignored; see below
+def composition_metrics(comp_rows, truth, min_overlap=1):
     """Window-level precision/recall of FDR-flagged anomalous windows against the
     foreign truth loci. Measures the protein-independent scan on its own terms.
-    NOTE: min_overlap is accepted for signature symmetry with detection_metrics
-    but is NOT honoured here -- this metric counts any overlap. Honouring it would
-    change reported numbers, so it is deliberately left for a separate change
-    where the effect can be measured on the benchmark rather than bundled into a
-    lint sweep.
+
+    min_overlap is the minimum overlap in bp for a window to count as on-truth.
+    At the default of 1 this is the any-overlap rule the function used before,
+    so default output is unchanged; a larger value stops a window that clips an
+    island by a few bp from counting as a recovery.
     """
     foreign_loci = [(c, s, e) for c, loci in truth.items() for (s, e, f) in loci if f]
     anomalous = []
@@ -180,7 +193,7 @@ def composition_metrics(comp_rows, truth, min_overlap=1):  # noqa: ARG001 -- acc
     for contig, (ws, we) in anomalous:
         hit = None
         for i, (tc, ts, te) in enumerate(foreign_loci):
-            if tc == contig and not (we < ts or ws > te):
+            if tc == contig and _overlap_bp(ws, we, ts, te) >= min_overlap:
                 hit = i
                 break
         if hit is not None:
@@ -333,16 +346,15 @@ def render_markdown(results):
     return '\n'.join(lines) + '\n'
 
 
-def region_taxonomy_metrics(region_rows, truth, min_overlap=1):  # noqa: ARG001 -- accepted but ignored; see below
+def region_taxonomy_metrics(region_rows, truth, min_overlap=1):
     """Score the nucleotide layer (.region_taxonomy.tsv) against foreign truth loci:
     of the regions that overlap a foreign truth locus, how many did the classifier
     assign a foreign-to-host taxon (recall of 'identified the foreign region'). Also
     reports overall classification rate. region_rows are dicts from read_tsv.
-    NOTE: min_overlap is accepted for signature symmetry with detection_metrics
-    but is NOT honoured here -- this metric counts any overlap. Honouring it would
-    change reported numbers, so it is deliberately left for a separate change
-    where the effect can be measured on the benchmark rather than bundled into a
-    lint sweep.
+
+    min_overlap is the minimum overlap in bp for a region to count as on-truth;
+    the default of 1 is the any-overlap rule used before, so default output is
+    unchanged.
     """
     foreign_loci = [(c, s, e) for c, loci in truth.items() for (s, e, f) in loci if f]
     on_truth = identified = classified = 0
@@ -353,7 +365,7 @@ def region_taxonomy_metrics(region_rows, truth, min_overlap=1):  # noqa: ARG001 
         if coords is None:
             continue
         contig = r.get('contig', '')
-        hit = any(tc == contig and not (coords[1] < ts or coords[0] > te)
+        hit = any(tc == contig and _overlap_bp(coords[0], coords[1], ts, te) >= min_overlap
                   for (tc, ts, te) in foreign_loci)
         if hit:
             on_truth += 1

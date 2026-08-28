@@ -6,6 +6,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+- `evaluate`'s `min_overlap` is honoured by all three metrics. `composition_metrics`
+  and `region_taxonomy_metrics` accepted the parameter and ignored it, so a caller
+  asking for a stricter match silently got the loosest one. All three now share one
+  overlap rule. **Output is unchanged**: every call site uses the default of 1, and
+  at 1 the bp rule is exactly equivalent to the any-overlap test those functions
+  used, verified by an exhaustive coordinate sweep and by an identical `evaluate`
+  run over all five benchmark cases. (An earlier note in the source predicted this
+  change would move the numbers; that was wrong.)
+
 ### Tests
 - `classify.main()` is covered. Every previous `classify` test called
   `classify_regions`/`backfill_foreign_regions` directly, leaving the ROI
