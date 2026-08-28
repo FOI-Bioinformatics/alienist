@@ -182,3 +182,51 @@ def test_forwarded_values_are_accepted_by_parse(tmp_path):
     assert parsed.expected_ident == 85.0
     assert parsed.composition_fdr == 0.01
     assert parsed.foreign_rank_threshold == 'order'
+
+
+# ---- the forwarding list is derived, not hand-maintained -------------------
+
+def test_every_shared_option_is_reachable_from_both_entry_points():
+    # the six composition/region options were declared on parse and never copied
+    # into screen, so the workflow the docs call thorough could not reach them
+    from alienist import cli_args, parse as parse_mod
+    screen_dests = {a.dest for a in screen_mod.build_parser()._actions}
+    parse_dests = {a.dest for a in parse_mod.build_parser()._actions}
+    for name in cli_args.PASSTHROUGH_PARSE_OPTIONS:
+        assert name in parse_dests, f'{name} missing from parse'
+        assert name in screen_dests, f'{name} missing from screen'
+
+
+def test_screen_forwards_the_previously_unreachable_options(tmp_path):
+    from alienist import cli_args
+    args = screen_mod.build_parser().parse_args(
+        ['-q', 'q.fasta', '-d', 'db.dmnd', '-s', 'meta.tsv', '-o', str(tmp_path),
+         '--composition_background', 'local', '--composition_local_span', '80000',
+         '--composition_score', 'dias', '--composition_zthreshold', '2.5',
+         '--composition_informative', '--no_foreign_regions'])
+    cmd = cli_args.forwarded_parse_args(args)
+    assert cmd[cmd.index('--composition_background') + 1] == 'local'
+    assert cmd[cmd.index('--composition_local_span') + 1] == '80000'
+    assert cmd[cmd.index('--composition_score') + 1] == 'dias'
+    assert cmd[cmd.index('--composition_zthreshold') + 1] == '2.5'
+    assert '--composition_informative' in cmd     # store_true: forwarded by presence
+    assert '--no_foreign_regions' in cmd
+
+
+def test_unset_options_are_not_forwarded(tmp_path):
+    # parse's own defaults must continue to apply to anything screen was not told
+    from alienist import cli_args
+    args = screen_mod.build_parser().parse_args(
+        ['-q', 'q.fasta', '-d', 'db.dmnd', '-s', 'meta.tsv', '-o', str(tmp_path)])
+    assert cli_args.forwarded_parse_args(args) == []
+
+
+def test_documented_forwarding_list_matches_the_code():
+    # docs/usage.md names the forwarded options; keep the prose honest
+    import os
+    from alienist import cli_args
+    usage = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                              'docs', 'usage.md')).read()
+    section = usage[usage.index('forwards an explicit subset'):][:1500]
+    for name in cli_args.PASSTHROUGH_PARSE_OPTIONS:
+        assert f'`--{name}`' in section, f'--{name} is forwarded but undocumented in usage.md'

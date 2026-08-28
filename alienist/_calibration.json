@@ -6,6 +6,7 @@
       "region_medium",
       "region_mobility_bonus",
       "region_nucleotide_bonus",
+      "region_tsd_bonus",
       "region_weight_composition",
       "region_weight_taxonomy"
     ],

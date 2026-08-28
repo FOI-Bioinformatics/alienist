@@ -21,6 +21,7 @@ from alienist import taxonomy as taxonomy_module
 
 from alienist import regions as regions_module
 
+from alienist import cli_args
 from alienist import provenance as provenance_module
 
 try:
@@ -376,29 +377,15 @@ def build_parser():
 
     argparser.add_argument('--identity_key',required=False,default='ident_protein',choices=('ident_protein',),help='Identity strategy to use (default: "ident_protein")')
 
-    argparser.add_argument('--expected_ident',required=False,default=90,type=float,help='Minimum identity threshold for organism assignment (default: 90)')
-    argparser.add_argument('--min_donor_identity',required=False,default=None,type=float,help='Minimum identity for SECONDARY (non-host) organism candidates during the iterative per-contig assignment. Lower than --expected_ident, this lets a divergent foreign organism (from a species not in the reference database, matched only to a distant relative) still win its own range and be reported as a foreign region. Default: same as --expected_ident')
-    argparser.add_argument('--lca_margin',required=False,default=2.0,type=float,help='Identity margin (percent) within which competing organisms are treated as tied for the per-contig LCA reported in the query output (default: 2.0)')
-    argparser.add_argument('--min_ins_del_size',required=False,default=100,type=int,help='Minimum size in base pairs to classify an insertion/deletion as "large" (default: 100)')
     argparser.add_argument('--query',required=False,default=None,help='Path to query FASTA file. When provided, enables GC content analysis of detected insertions')
     argparser.add_argument('--threads',required=False,default=1,type=int,help='Number of parallel processes for per-contig analysis (default: 1)')
     argparser.add_argument('--emit_ins_regions',required=False,default=False,action='store_true',help='Write <basename>.ins_regions.tsv listing large insertions whose inserted sequence was not identified. Used by the two-pass "screen" workflow to target a sensitive re-alignment (default: off)')
-    argparser.add_argument('--taxdump',required=False,default=None,help='Path to an NCBI taxdump directory (containing nodes.dmp and names.dmp). When provided, family/genus are resolved by their true taxonomic rank and a foreign insertion is graded by how far the donor and host diverge. Without it, family/genus fall back to the positional last-two lineage entries (default: off)')
-    argparser.add_argument('--foreign_rank_threshold',required=False,default='family',choices=tuple(taxonomy_module.STANDARD_RANKS),help='With --taxdump, the divergence rank at or above which an insertion is called foreign. e.g. "family" calls anything that does not share a family with its host foreign (default: "family")')
     argparser.add_argument('--composition_scan',required=False,default=False,action='store_true',help='Deprecated / no-op: the compositional anomaly scan now runs by default when --query is given. Kept for backward compatibility')
     argparser.add_argument('--no_composition_scan',required=False,default=False,action='store_true',help='Disable the sliding-window GC/tetranucleotide anomaly scan (<basename>.composition.tsv). The scan runs by default (with --query) to detect non-coding foreign DNA the protein search misses -- genomic islands, prophage, intergenic inserts -- which on the benchmark are the ONLY foreign regions found in several cases. Compositional-only anomalies stay low-confidence candidates unless corroborated (default: scan on)')
-    argparser.add_argument('--composition_window',required=False,default=5000,type=int,help='Window size in bp for --composition_scan (default: 5000)')
-    argparser.add_argument('--composition_step',required=False,default=2500,type=int,help='Step size in bp between windows for --composition_scan (default: 2500)')
-    argparser.add_argument('--composition_fdr',required=False,default=0.05,type=float,help='Benjamini-Hochberg false-discovery-rate q-value cutoff for flagging a window anomalous in --composition_scan. This is the primary significance gate (default: 0.05)')
-    argparser.add_argument('--composition_background',required=False,default='contig',choices=('contig','local'),help='Background for the composition scan: "contig" (whole-contig profile) or "local" (a local flank around each window, SigHunt-style, excluding the window itself; better on large/variable genomes) (default: "contig")')
-    argparser.add_argument('--composition_local_span',required=False,default=50000,type=int,help='Flank size in bp on each side for --composition_background local (default: 50000)')
-    argparser.add_argument('--composition_informative',required=False,default=False,action='store_true',help='Weight tetranucleotides by their across-window variance (SigHunt TES-lite) to sharpen the composition signal (default: off)')
-    argparser.add_argument('--composition_score',required=False,default='robust_z',choices=('robust_z','dias'),help='Per-window composition score: "robust_z" (max |z|) or "dias" (SigHunt graded accumulative score) (default: "robust_z")')
-    argparser.add_argument('--composition_zthreshold',required=False,default=None,type=float,help='Optional ADDITIONAL |z| requirement (GC or tetranucleotide) for the composition scan: when set, an FDR-passing window must also reach this score to be flagged anomalous. It never bypasses the FDR gate (default: off)')
-    argparser.add_argument('--no_foreign_regions',required=False,default=False,action='store_true',help='Do not write <basename>.foreign_regions.tsv, the unified ranked list of foreign regions fusing insertions, organism conflicts, compositional anomalies and mobility genes (default: written)')
-    argparser.add_argument('--region_merge_gap',required=False,default=0,type=int,help='Merge candidate foreign features within this many bp into one region for <basename>.foreign_regions.tsv (default: 0)')
 
-    ## parse input
+    # options shared with `screen`, declared once so a new one is reachable from
+    # both entry points by construction (see alienist/cli_args.py)
+    cli_args.add_parse_passthrough_arguments(argparser)
     return argparser
 
 

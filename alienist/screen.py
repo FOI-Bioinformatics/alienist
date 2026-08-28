@@ -29,8 +29,8 @@ import shutil
 
 from Bio import SeqIO
 
+from alienist import cli_args
 from alienist import global_functions
-from alienist import taxonomy as taxonomy_module
 from alienist.classify import sourmash_available
 
 
@@ -41,6 +41,9 @@ software_description = '''
                         '''
 
 log = logging.getLogger('alienist.screen')
+
+#: parse options screen forwards (derived from the shared definitions)
+PASSTHROUGH_PARSE_OPTIONS = cli_args.PASSTHROUGH_PARSE_OPTIONS
 
 
 def _run_module(module, module_args):
@@ -67,10 +70,6 @@ def _read_blast_rows(path):
 # parse options screen forwards verbatim to the FINAL parse when given (None = use
 # parse's own default). Kept explicit so `screen --help` stays honest about what is
 # and is not forwarded.
-PASSTHROUGH_PARSE_OPTIONS = ('taxdump', 'foreign_rank_threshold', 'expected_ident',
-                             'min_donor_identity', 'lca_margin', 'min_ins_del_size',
-                             'region_merge_gap', 'composition_window',
-                             'composition_step', 'composition_fdr')
 
 
 def pass1_align_args(args, fast_database, pass1_blast):
@@ -101,10 +100,7 @@ def final_parse_args(args, merged_blast):
     # The parse worker count is a separate, explicit decision.
     if args.parse_threads is not None:
         cmd += ['--threads', str(args.parse_threads)]
-    for name in PASSTHROUGH_PARSE_OPTIONS:
-        value = getattr(args, name)
-        if value is not None:
-            cmd += ['--' + name, str(value)]
+    cmd += cli_args.forwarded_parse_args(args)
     cmd += final_parse_extra_flags(args.sourmash_db, not args.no_composition_scan)
     return cmd
 
@@ -166,18 +162,13 @@ def build_parser():
     argparser.add_argument('--scaled', required=False, default=None, type=int, help='Passed to classify when --sourmash_db is given: query sketch scaled factor. Use 50 when the NCBI-viruses database is included (default: classify\'s default)')
     argparser.add_argument('--ksize', required=False, default=None, type=int, help='Passed to classify when --sourmash_db is given: sourmash k-mer size; must match the database (default: classify\'s default)')
 
+    # every parse option screen forwards, declared from the shared definition and
+    # defaulted to "unset" so only explicit choices are passed through
+    cli_args.add_parse_passthrough_arguments(argparser, defaults=False)
+    return argparser
+
     # options forwarded verbatim to the final parse when given (see parse --help for
     # semantics; defaults are parse's own)
-    argparser.add_argument('--taxdump', required=False, default=None, help='Passed to parse: NCBI taxdump directory for rank-aware family/genus resolution and graded foreign calls')
-    argparser.add_argument('--foreign_rank_threshold', required=False, default=None, choices=tuple(taxonomy_module.STANDARD_RANKS), help='Passed to parse (needs --taxdump): divergence rank at or above which an insertion is called foreign')
-    argparser.add_argument('--expected_ident', required=False, default=None, type=float, help='Passed to parse: minimum identity threshold for organism assignment')
-    argparser.add_argument('--min_donor_identity', required=False, default=None, type=float, help='Passed to parse: minimum identity for secondary (non-host) organism candidates')
-    argparser.add_argument('--lca_margin', required=False, default=None, type=float, help='Passed to parse: identity margin for the per-contig LCA tie set')
-    argparser.add_argument('--min_ins_del_size', required=False, default=None, type=int, help='Passed to parse: minimum size in bp to classify an insertion/deletion as "large"')
-    argparser.add_argument('--region_merge_gap', required=False, default=None, type=int, help='Passed to parse: merge candidate foreign features within this many bp')
-    argparser.add_argument('--composition_window', required=False, default=None, type=int, help='Passed to parse: composition-scan window size in bp')
-    argparser.add_argument('--composition_step', required=False, default=None, type=int, help='Passed to parse: composition-scan step size in bp')
-    argparser.add_argument('--composition_fdr', required=False, default=None, type=float, help='Passed to parse: composition-scan Benjamini-Hochberg q-value cutoff')
 
     return argparser
 

@@ -172,6 +172,24 @@ After a run against Swiss-Prot:
 python -m pytest
 ```
 
-The suite runs without DIAMOND for the unit, CLI, and parse-fixture tests; the
-DIAMOND-gated integration tests run when the `diamond` binary is on PATH. See
+The suite runs without DIAMOND for the unit, CLI, and parse-fixture tests. Gated
+suites announce themselves when skipped (`pytest -ra`, on by default) and carry
+markers, so they can be selected or excluded:
+
+| Marker | Needs |
+| --- | --- |
+| `diamond` | the `diamond` binary on PATH |
+| `sourmash` | the `sourmash` CLI (the `classify` extra) |
+| `plotly` | plotly (the `report` extra) |
+| `realdata` | `ALIENIST_REALDATA=1` and a Swiss-Prot database |
+| `linux_only` | fork-based multiprocessing (skipped on macOS) |
+
+The opt-in real-data run validates the documented ground truth end to end:
+
+```
+ALIENIST_REALDATA=1 python -m pytest tests/test_realdata.py
+```
+
+It looks for `swissprot.dmnd` and `swissprot.sql` in `$ALIENIST_SWISSPROT_DIR`,
+then in `~/alienist_bench/db` and `~/Desktop/UniProt`. See
 `tests/` for the details.
