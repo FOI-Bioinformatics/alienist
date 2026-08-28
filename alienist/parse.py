@@ -419,6 +419,11 @@ def main(argv=None):
     # the compositional anomaly scan runs by default (opt out with --no_composition_scan);
     # the old --composition_scan flag is accepted but redundant
     composition_scan = not args.no_composition_scan
+    if args.composition_scan:
+        # accepted for backward compatibility, but say so: silently ignoring a
+        # flag a user deliberately passed is worse than a one-line notice
+        print('NOTE: --composition_scan is deprecated and has no effect; the scan '
+              'runs by default when --query is given (disable with --no_composition_scan)')
     composition_window = args.composition_window
     composition_step = args.composition_step
     composition_fdr = args.composition_fdr
