@@ -149,3 +149,47 @@ def test_evaluate_case_end_to_end(tmp_path):
     assert res['detection']['recall'] == 1.0 and res['detection']['tp'] == 1
     md = ev.render_markdown([res])
     assert 'Detection: precision' in md
+
+
+# ---- min_overlap is honoured by all three metrics --------------------------
+#
+# composition_metrics and region_taxonomy_metrics used to accept min_overlap and
+# ignore it, so a caller asking for a stricter match silently got the loosest
+# one. The parameter now means the same thing in all three.
+
+def test_overlap_bp_matches_the_any_overlap_rule_at_one():
+    # the equivalence the neutrality of this change rests on, over a small sweep
+    for a in range(8):
+        for b in range(a, 8):
+            for c in range(8):
+                for d in range(c, 8):
+                    any_ovl = not (b < c or a > d)
+                    assert (ev._overlap_bp(a, b, c, d) >= 1) == any_ovl
+
+
+def test_composition_min_overlap_rejects_a_marginal_window():
+    # window 900-1000 clips the island 1000-2000 by exactly 1 bp
+    comp = [{'contig': 'c1', 'start': '900', 'end': '1000', 'anomalous': 'True'}]
+    truth = {'c1': [(1000, 2000, True)]}
+    assert ev.composition_metrics(comp, truth)['islands_recovered'] == 1
+    assert ev.composition_metrics(comp, truth, min_overlap=1)['islands_recovered'] == 1
+    # asking for 50 bp of real overlap rejects it, and it becomes a false positive
+    strict = ev.composition_metrics(comp, truth, min_overlap=50)
+    assert strict['islands_recovered'] == 0
+    assert strict['windows_off_truth'] == 1
+
+
+def test_region_taxonomy_min_overlap_rejects_a_marginal_region():
+    rows = [{'contig': 'c1', 'start': '900', 'end': '1000', 'reason': 'ok',
+             'assigned_taxon': 'Bacillus phage SPP1', 'host_relation': 'foreign'}]
+    truth = {'c1': [(1000, 2000, True)]}
+    assert ev.region_taxonomy_metrics(rows, truth)['regions_on_truth'] == 1
+    assert ev.region_taxonomy_metrics(rows, truth, min_overlap=50)['regions_on_truth'] == 0
+
+
+def test_detection_min_overlap_rejects_a_marginal_insertion():
+    rows = [{'foreign_insertion': 'True', 'ins_loci_name': 'c1',
+             'ins_loci_coordinates': '900-1000'}]
+    truth = {'c1': [(1000, 2000, True)]}
+    assert ev.detection_metrics(rows, truth)['tp'] == 1
+    assert ev.detection_metrics(rows, truth, min_overlap=50)['tp'] == 0
