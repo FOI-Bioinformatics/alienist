@@ -909,20 +909,12 @@ def main(argv=None):
 
     ### Per contig, find best assigned organism (one winner) or if there are multiple organisms (secondary candidates exist).
     ## pre: compute overall (1) identity and (2) numBP across all contigs (will be used e.g. sorting variable below to discriminate between highly similar sequences at each contig)
-    taxids_ident_tot = defaultdict(list)
+    # only the genome-wide bp total is read (get_winner's third sort key); the
+    # per-contig and identity variants were accumulated and never used, and the
+    # per-contig identity list held one float per alignment hit
     taxids_numBP_mapped_tot = defaultdict(int)
-    taxids_numBP_mapped_per_ctg = defaultdict(lambda: defaultdict(int))
-    taxids_ident_tot_per_ctg = defaultdict(lambda: defaultdict(list))
     for diamond_entry in diamond_idx_hits.values():
-        taxid = diamond_entry['taxid']
-        ident = diamond_entry[identity_key_to_use]
-        numBP_mapped = diamond_entry['numBP_aligned_noGaps']
-        ctg = diamond_entry['qname']
-
-        taxids_ident_tot[taxid].append(ident)
-        taxids_numBP_mapped_tot[taxid] += numBP_mapped
-        taxids_numBP_mapped_per_ctg[taxid][ctg] += numBP_mapped
-        taxids_ident_tot_per_ctg[taxid][ctg].append(ident)
+        taxids_numBP_mapped_tot[diamond_entry['taxid']] += diamond_entry['numBP_aligned_noGaps']
 
     ctgs_organisms_assignments_data = {}
     # Per-contig assignment is parallelised with fork-based multiprocessing so workers
