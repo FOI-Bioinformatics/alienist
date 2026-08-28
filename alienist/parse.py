@@ -955,11 +955,14 @@ def main(argv=None):
     ### (1) "Scan" winner diamond-idxs for deletions/insertions. For insertions, mark "small" ones and for "large" ones, get the coordinates fo the insertion and check if there is blast hits within those coordinates
     large_INS_DEL_threshold = min_ins_del_size # numBP to classify "large" INS/DEL
 
-    INFO_small_dels_called = [] # str(ctg||del_enum)
-    INFO_large_dels_called = [] # str(ctg||del_enum)
-    INFO_small_ins_called = [] # str(ctg||ins_enum)
-    INFO_large_ins_called = [] # str(ctg||ins_enum)
-    INFO_large_ins_called_identified = [] # str(ctg||ins_enum) # save large inses where the inserted sequence "identified", i.e. mapped to a protein
+    # counts only: these were lists of "ctg||enum" strings whose sole consumers
+    # were len(). The enum restarted per organism iteration, so the strings were
+    # not even unique -- they identified nothing they claimed to.
+    num_small_dels_called = 0
+    num_large_dels_called = 0
+    num_small_ins_called = 0
+    num_large_ins_called = 0
+    num_large_ins_called_identified = 0
 
     ## Function to call INS/DEL given alignment between two sequences (now in global_functions for testability)
     get_seq2_content_ranges_in_seq1_gaps = global_functions.get_seq2_content_ranges_in_seq1_gaps
@@ -1144,16 +1147,11 @@ def main(argv=None):
             assignment_data['INS_large'] += INS_large
             assignment_data['INS_large_identified'] += INS_large_identified
             ## Save some INFO
-            for enum,_INS in enumerate(DEL_short):
-                INFO_small_dels_called.append(ctg+'||'+str(enum))
-            for enum,_INS in enumerate(DEL_large):
-                INFO_large_dels_called.append(ctg+'||'+str(enum))
-            for enum,_INS in enumerate(INS_short):
-                INFO_small_ins_called.append(ctg+'||'+str(enum))
-            for enum,_INS in enumerate(INS_large):
-                INFO_large_ins_called.append(ctg+'||'+str(enum))
-            for enum,_INS in enumerate(INS_large_identified):
-                INFO_large_ins_called_identified.append(ctg+'||'+str(enum))
+            num_small_dels_called += len(DEL_short)
+            num_large_dels_called += len(DEL_large)
+            num_small_ins_called += len(INS_short)
+            num_large_ins_called += len(INS_large)
+            num_large_ins_called_identified += len(INS_large_identified)
 
     ## Free gapped sequences from memory (no longer needed after insertion detection)
     for _entry in diamond_idx_hits.values():
@@ -1176,11 +1174,11 @@ def main(argv=None):
 
     # Print some stats
     print('Number of calls:')
-    print('Short deletions:                         '+str(len(INFO_small_dels_called)))
-    print('Large deletions:                         '+str(len(INFO_large_dels_called)))
-    print('Short insertions:                        '+str(len(INFO_small_ins_called)))
-    print('Large insertions:                        '+str(len(INFO_large_ins_called)))
-    print('Large insertions (identified sequence):  '+str(len(INFO_large_ins_called_identified)))
+    print('Short deletions:                         '+str(num_small_dels_called))
+    print('Large deletions:                         '+str(num_large_dels_called))
+    print('Short insertions:                        '+str(num_small_ins_called))
+    print('Large insertions:                        '+str(num_large_ins_called))
+    print('Large insertions (identified sequence):  '+str(num_large_ins_called_identified))
 
 
     ### Write output
@@ -1191,11 +1189,11 @@ def main(argv=None):
     with open(output_path+'/'+output_basename+'.calls_overview.tsv','w') as nf:
         writeArr = []
         writeArr.append('Number of calls:')
-        writeArr.append('Short deletions:\t'+str(len(INFO_small_dels_called)))
-        writeArr.append('Large deletions:\t'+str(len(INFO_large_dels_called)))
-        writeArr.append('Short insertions:\t'+str(len(INFO_small_ins_called)))
-        writeArr.append('Large insertions:\t'+str(len(INFO_large_ins_called)))
-        writeArr.append('Large insertions (identified sequence):\t'+str(len(INFO_large_ins_called_identified)))
+        writeArr.append('Short deletions:\t'+str(num_small_dels_called))
+        writeArr.append('Large deletions:\t'+str(num_large_dels_called))
+        writeArr.append('Short insertions:\t'+str(num_small_ins_called))
+        writeArr.append('Large insertions:\t'+str(num_large_ins_called))
+        writeArr.append('Large insertions (identified sequence):\t'+str(num_large_ins_called_identified))
 
         nf.write('\n'.join(map(str,writeArr))+'\n')
 
@@ -1815,11 +1813,11 @@ def main(argv=None):
             'stat_params': dict(global_functions.STAT_PARAMS),
             'counts': {
                 'contigs': num_contigs,
-                'short_insertions': len(INFO_small_ins_called),
-                'large_insertions': len(INFO_large_ins_called),
-                'large_insertions_identified': len(INFO_large_ins_called_identified),
-                'short_deletions': len(INFO_small_dels_called),
-                'large_deletions': len(INFO_large_dels_called),
+                'short_insertions': num_small_ins_called,
+                'large_insertions': num_large_ins_called,
+                'large_insertions_identified': num_large_ins_called_identified,
+                'short_deletions': num_small_dels_called,
+                'large_deletions': num_large_dels_called,
                 'conflict_contigs': summary_num_conflict_contigs,
                 'foreign_regions': len(summary_foreign_regions),
                 'foreign_regions_called': sum(1 for r in summary_foreign_regions if r['call'] in ('high','medium')),
