@@ -532,333 +532,267 @@ def call_foreign_regions(region_features, ctg_host_info, region_merge_gap=0):
     return rows, summary
 
 
-def main(argv=None):
-    argparser = build_parser()
-    args = argparser.parse_args(argv)
+def detect_metadata_format(path, requested='auto'):
+    """Resolve the metadata format, sniffing the file when 'auto'.
 
-    diamond_file_path = args.input
-    swissprot_db_file = args.db
-    output_basename = args.basename
-    output_path = args.output
-
-    do_not_split_id = args.do_not_split_id
-
-    metadata_format = args.metadata_format
-
-    identity_key_to_use = args.identity_key
-    expected_ident = args.expected_ident
-    min_donor_ident = args.min_donor_identity if args.min_donor_identity is not None else expected_ident
-    lca_margin = args.lca_margin
-    min_ins_del_size = args.min_ins_del_size
-
-    fasta_query_file = args.query
-    num_threads = args.threads
-    emit_ins_regions = args.emit_ins_regions
-    taxdump_dir = args.taxdump
-    foreign_rank_threshold = args.foreign_rank_threshold
-    # the compositional anomaly scan runs by default (opt out with --no_composition_scan);
-    # the old --composition_scan flag is accepted but redundant
-    composition_scan = not args.no_composition_scan
-    if args.composition_scan:
-        # accepted for backward compatibility, but say so: silently ignoring a
-        # flag a user deliberately passed is worse than a one-line notice
-        print('NOTE: --composition_scan is deprecated and has no effect; the scan '
-              'runs by default when --query is given (disable with --no_composition_scan)')
-    composition_window = args.composition_window
-    composition_step = args.composition_step
-    composition_fdr = args.composition_fdr
-    composition_zthreshold = args.composition_zthreshold
-    composition_background = args.composition_background
-    composition_local_span = args.composition_local_span
-    composition_informative = args.composition_informative
-    composition_score = args.composition_score
-    emit_foreign_regions = not args.no_foreign_regions
-    region_merge_gap = args.region_merge_gap
-    ## Load optional NCBI taxonomy for rank-aware family/genus and graded foreign calls
-    taxonomy_db = None
-    if taxdump_dir is not None:
-        if not os.path.isdir(taxdump_dir):
-            print(f'Could not locate taxdump directory at path {taxdump_dir}')
-            print('Terminating!')
-            return 1
-        print(f'Loading NCBI taxonomy from {taxdump_dir} ...')
-        taxonomy_db = taxonomy_module.Taxonomy.load(taxdump_dir)
-        print(f'... done! Loaded {len(taxonomy_db.parent)} taxa')
-    ## Validate
-    # database file
-    if not os.path.exists(swissprot_db_file):
-        print(f'Could not locate database file at path {swissprot_db_file}')
-        print('Terminating!')
-        return 1
-    # diamond alignment file
-    if not os.path.exists(diamond_file_path):
-        print(f'Could not locate diamond alignment file at path {diamond_file_path}')
-        print('Terminating!')
-        return 1
-    # output directory: create (and thereby validate writability) up front, so an
-    # unwritable path fails now rather than after the whole analysis has run
+    Extension first (.sql / .tsv / .txt), then an sqlite probe for .dat or an
+    unknown extension, falling back to the native UniProt .dat format. Extracted
+    from main() so the detection can be exercised without a full run.
+    """
+    if requested != 'auto':
+        return requested
+    if path.endswith('.sql'):
+        return 'uniprot_sql'
+    if path.endswith('.tsv') or path.endswith('.txt'):
+        return 'tsv'
     try:
-        os.makedirs(output_path, exist_ok=True)
-    except OSError as exc:
-        print(f'Could not create output directory {output_path}: {exc}')
-        print('Terminating!')
-        return 1
+        print('Checking if database is SQL formatted')
+        conn = sqlite3.connect(path)
+        cursor = conn.cursor()
+        cursor.execute("SELECT name FROM sqlite_master WHERE type='table';")
+        conn.close()
+        print('SQL format detected')
+        return 'uniprot_sql'
+    except sqlite3.Error:
+        print('Database does not seem to be SQL formatted, will proceed assuming it is '
+              'the native uniprot .dat file format')
+        return 'uniprot_dat'
 
 
+def collect_subject_ids(alignment_path, do_not_split_id=False):
+    """Subject IDs referenced by the alignment (first of two streaming passes).
 
-    ### Determine database format
-    database_format = metadata_format # 'auto', 'uniprot_dat', 'uniprot_sql', 'tsv'
-    if database_format == 'auto':
-        if swissprot_db_file.endswith('.sql'):
-            database_format = 'uniprot_sql'
-        elif swissprot_db_file.endswith('.tsv') or swissprot_db_file.endswith('.txt'):
-            database_format = 'tsv'
-        else:
-            # try SQL detection for .dat/.dat.gz or unknown extensions
-            try:
-                print('Checking if database is SQL formatted')
-                conn = sqlite3.connect(swissprot_db_file)
-                cursor = conn.cursor()
-                cursor.execute("SELECT name FROM sqlite_master WHERE type='table';")
-                conn.close()
-                database_format = 'uniprot_sql'
-                print('SQL format detected')
-            except sqlite3.Error:
-                print('Database does not seem to be SQL formatted, will proceed assuming it is the native uniprot .dat file format')
-                database_format = 'uniprot_dat'
-    print(f'Using metadata format: {database_format}')
-
-    ### Parse uniprot database
-    ## First streaming pass: collect the subject IDs only (no buffering of full lines).
-    # The file is streamed twice (here and during the parse below) rather than buffered
-    # in memory, so the large gapped sequences are never held in two copies at once.
-    print('Reading DIAMOND output (pass 1: collecting subject IDs)...',flush=True)
-    swissprot_ids_to_import = set()
-    fo = global_functions.open_maybe_gzip(diamond_file_path)
+    The file is streamed twice -- here and during the parse -- rather than
+    buffered, so the large gapped sequences are never held in two copies.
+    Raises DiamondFormatError on a malformed line; main() turns that into an
+    exit code, rather than this returning one from library depth.
+    """
+    ids = set()
+    fo = global_functions.open_maybe_gzip(alignment_path)
     try:
         for ln, line in enumerate(fo):
             if not line.strip():
                 continue
             rname = split_diamond_line(line, line_number=ln + 1)[1]
-            sID = rname if do_not_split_id else rname.split('|')[-1]
-            swissprot_ids_to_import.add(sID)
-    except DiamondFormatError as exc:
-        print(f'ERROR: malformed DIAMOND alignment file {diamond_file_path}: {exc}')
-        return 1
+            ids.add(rname if do_not_split_id else rname.split('|')[-1])
     finally:
         fo.close()
+    return ids
 
-    print('Number of swissprot IDs to import determined at '+str(len(swissprot_ids_to_import)))
 
-    swissprot_data = {}
+class MetadataError(Exception):
+    """A metadata database that cannot be used (bad format, missing columns).
 
-    ## If database IS sql, parse .sql file
+    Raised by the loaders so they report a problem rather than returning a CLI
+    exit code from library depth; main() catches it once and returns 1.
+    """
+
+
+def load_metadata(path, database_format, wanted_ids):
+    """Load the metadata entries referenced by the alignment.
+
+    Dispatches on the resolved format and returns {entry_name: entry}. Raises
+    MetadataError when the file cannot be used at all.
+    """
     if database_format == 'uniprot_sql':
-        # open db handle
-        conn = sqlite3.connect(swissprot_db_file)
-        cursor = conn.cursor()
+        return _load_metadata_sql(path, wanted_ids)
+    if database_format == 'uniprot_dat':
+        return _load_metadata_dat(path, wanted_ids)
+    if database_format == 'tsv':
+        return _load_metadata_tsv(path, wanted_ids)
+    raise MetadataError(f'unknown metadata format: {database_format}')
 
-        # SQL query using temp table + JOIN (avoids parameter count limits and batching overhead)
-        cursor.execute('CREATE TEMP TABLE tmp_ids (entry_name TEXT PRIMARY KEY)')
-        cursor.executemany('INSERT INTO tmp_ids VALUES (?)', [(sid,) for sid in swissprot_ids_to_import])
-        # 'description' (protein name) is optional: older databases were built without it.
-        has_description = any(row[1] == 'description' for row in cursor.execute('PRAGMA table_info(uniprot)').fetchall())
-        desc_col = 'u.description' if has_description else "'' AS description"
-        cursor.execute(f'''
-            SELECT u.entry_name, u.taxonomy_id, u.organism, u.organism_classification, u.sequence_length, {desc_col}
-            FROM uniprot u
-            INNER JOIN tmp_ids t ON u.entry_name = t.entry_name
-        ''')
-        results = cursor.fetchall()
-        num_malformed_rows = 0
-        for result in results:
-            entry_name, taxonomy_id, organism, organism_classification, sequence_length, description = result
-            # a row with a NULL taxonomy_id or organism_classification would otherwise
-            # crash the whole load; skip it (counted) rather than aborting the run
-            if taxonomy_id is None or not organism_classification:
-                num_malformed_rows += 1
-                continue
-            try:
-                lineage = (json.loads(organism_classification)
-                           if str(organism_classification).startswith('[')
-                           else ast.literal_eval(organism_classification))
-                taxid = int(taxonomy_id)
-            except (ValueError, SyntaxError):
-                num_malformed_rows += 1
-                continue
-            swissprot_data[entry_name] = {
-                'entry_name': entry_name,
-                'taxonomy_id': taxid,
-                'organism': organism,
-                'organism_classification': lineage,
-                'sequence_length': sequence_length,
-                'description': description or ''
-            }
-        if num_malformed_rows:
-            print(f'WARNING: skipped {num_malformed_rows} metadata row(s) with a missing/malformed '
-                  f'taxonomy_id or organism_classification')
-        cursor.execute('DROP TABLE tmp_ids')
 
-        # close
-        conn.close()
+def _load_metadata_sql(swissprot_db_file, swissprot_ids_to_import):
+    swissprot_data = {}
+    # open db handle
+    conn = sqlite3.connect(swissprot_db_file)
+    cursor = conn.cursor()
 
-    ## If database was NOT sql, parse .dat file
-    elif database_format == 'uniprot_dat':
-        ## Import Swissprot db (should be compiled to SQLite database later)
-        print('Parsing Uniprot DB-file')
+    # SQL query using temp table + JOIN (avoids parameter count limits and batching overhead)
+    cursor.execute('CREATE TEMP TABLE tmp_ids (entry_name TEXT PRIMARY KEY)')
+    cursor.executemany('INSERT INTO tmp_ids VALUES (?)', [(sid,) for sid in swissprot_ids_to_import])
+    # 'description' (protein name) is optional: older databases were built without it.
+    has_description = any(row[1] == 'description' for row in cursor.execute('PRAGMA table_info(uniprot)').fetchall())
+    desc_col = 'u.description' if has_description else "'' AS description"
+    cursor.execute(f'''
+        SELECT u.entry_name, u.taxonomy_id, u.organism, u.organism_classification, u.sequence_length, {desc_col}
+        FROM uniprot u
+        INNER JOIN tmp_ids t ON u.entry_name = t.entry_name
+    ''')
+    results = cursor.fetchall()
+    num_malformed_rows = 0
+    for result in results:
+        entry_name, taxonomy_id, organism, organism_classification, sequence_length, description = result
+        # a row with a NULL taxonomy_id or organism_classification would otherwise
+        # crash the whole load; skip it (counted) rather than aborting the run
+        if taxonomy_id is None or not organism_classification:
+            num_malformed_rows += 1
+            continue
+        try:
+            lineage = (json.loads(organism_classification)
+                       if str(organism_classification).startswith('[')
+                       else ast.literal_eval(organism_classification))
+            taxid = int(taxonomy_id)
+        except (ValueError, SyntaxError):
+            num_malformed_rows += 1
+            continue
+        swissprot_data[entry_name] = {
+            'entry_name': entry_name,
+            'taxonomy_id': taxid,
+            'organism': organism,
+            'organism_classification': lineage,
+            'sequence_length': sequence_length,
+            'description': description or ''
+        }
+    if num_malformed_rows:
+        print(f'WARNING: skipped {num_malformed_rows} metadata row(s) with a missing/malformed '
+              f'taxonomy_id or organism_classification')
+    cursor.execute('DROP TABLE tmp_ids')
 
-        # open file handle
-        swissdb_fo_raw = global_functions.open_maybe_gzip(swissprot_db_file)
-        # parse file
-        swissdb_fo = SwissProt.parse(swissdb_fo_raw)
-        swissprot_data = {} # swissprot_id -> data
-        swissprot_ids_not_imported = set() # for IDE stats
-        for entry in swissdb_fo:
-            sID = entry.entry_name
+    # close
+    conn.close()
 
-            # check if this swissprot had an alignment to it
-            if not sID in swissprot_ids_to_import:
-                swissprot_ids_not_imported.add(sID)
-                continue
+    return swissprot_data
 
-            # check if this swissprot id was already added
-            if sID in swissprot_data:
-                print('WARNING: already had an entry for swissprot entry_name (ID) '+sID+'. This is not expected')
-                print('Terminating!')
-                return 1
 
-            # save only the fields used downstream
-            swissprot_data[sID] = {
-                'entry_name': entry.entry_name,
-                'taxonomy_id': int(entry.taxonomy_id[0]),
-                'organism': entry.organism,
-                'organism_classification': entry.organism_classification,
-                'sequence_length': entry.sequence_length,
-                'description': getattr(entry, 'description', '') or '',
-            }
-        # close file handle
-        swissdb_fo_raw.close()
-        print('... done!')
-        print('Imported '+str(len(swissprot_data))+' swissprot entries and skipped '+str(len(swissprot_ids_not_imported))+' that did not have an alignment')
+def _load_metadata_dat(swissprot_db_file, swissprot_ids_to_import):
+    swissprot_data = {}
+    ## Import Swissprot db (should be compiled to SQLite database later)
+    print('Parsing Uniprot DB-file')
 
-    ## If database is TSV format
-    elif database_format == 'tsv':
-        print('Parsing TSV metadata file')
-        # open file handle
-        tsv_fo = global_functions.open_maybe_gzip(swissprot_db_file)
-        # parse file
-        header_line = tsv_fo.readline().strip('\n').split('\t')
-        # validate required columns
-        required_columns = {'id','taxonomy_id','organism','organism_classification','sequence_length'}
-        missing_columns = required_columns - set(header_line)
-        if missing_columns:
-            print(f'ERROR: TSV metadata file is missing required columns: {missing_columns}')
-            print(f'Required columns: {required_columns}')
-            print(f'Found columns: {set(header_line)}')
+    # open file handle
+    swissdb_fo_raw = global_functions.open_maybe_gzip(swissprot_db_file)
+    # parse file
+    swissdb_fo = SwissProt.parse(swissdb_fo_raw)
+    swissprot_data = {} # swissprot_id -> data
+    swissprot_ids_not_imported = set() # for IDE stats
+    for entry in swissdb_fo:
+        sID = entry.entry_name
+
+        # check if this swissprot had an alignment to it
+        if not sID in swissprot_ids_to_import:
+            swissprot_ids_not_imported.add(sID)
+            continue
+
+        # check if this swissprot id was already added
+        if sID in swissprot_data:
+            print('WARNING: already had an entry for swissprot entry_name (ID) '+sID+'. This is not expected')
             print('Terminating!')
             return 1
-        # get column indices
-        col_idx = {col: idx for idx, col in enumerate(header_line)}
-        # read data
-        num_ids_not_imported = 0
-        num_malformed_rows = 0
-        for line in tsv_fo:
-            fields = line.strip('\n').split('\t')
-            sID = fields[col_idx['id']]
-            # check if this ID had an alignment to it
-            if sID not in swissprot_ids_to_import:
-                num_ids_not_imported += 1
-                continue
-            # check for duplicates
-            if sID in swissprot_data:
-                print(f'WARNING: duplicate entry for ID {sID} in TSV metadata. Skipping.')
-                continue
-            # parse organism_classification from semicolon-separated to list
-            org_class_raw = fields[col_idx['organism_classification']]
-            org_class = [x.strip() for x in org_class_raw.split(';') if x.strip()]
-            # optional protein name/description (for mobility-element corroboration)
-            desc = ''
-            for desc_col in ('protein_name', 'description'):
-                if desc_col in col_idx and col_idx[desc_col] < len(fields):
-                    desc = fields[col_idx[desc_col]]
-                    break
-            # a row with a short field list or a non-integer taxonomy_id/sequence_length
-            # is skipped (counted) rather than aborting the whole load, mirroring the
-            # SQL loader's handling of malformed rows
-            try:
-                taxonomy_id = int(fields[col_idx['taxonomy_id']])
-                sequence_length = int(fields[col_idx['sequence_length']])
-                organism = fields[col_idx['organism']]
-            except (ValueError, IndexError):
-                num_malformed_rows += 1
-                continue
-            # save
-            swissprot_data[sID] = {
-                'entry_name': sID,
-                'taxonomy_id': taxonomy_id,
-                'organism': organism,
-                'organism_classification': org_class,
-                'sequence_length': sequence_length,
-                'description': desc
-            }
-        # close
-        tsv_fo.close()
-        print(f'Imported {len(swissprot_data)} entries from TSV metadata, skipped {num_ids_not_imported} without alignments')
-        if num_malformed_rows:
-            print(f'WARNING: skipped {num_malformed_rows} malformed TSV metadata row(s) '
-                  '(short field list or non-integer taxonomy_id/sequence_length)')
 
-    # Check that number of ids to import equals to the number returned (i.e. does the SQL query truncate on very long "swissprot_ids_to_import" lists?).
-    # This is not fatal: alignment hits to IDs absent from the metadata are skipped during
-    # parsing (counted as num_not_in_DB), which is expected with a metadata release that
-    # differs slightly from the alignment database. A full mismatch usually means a header
-    # split issue (try --do_not_split_id), so warn loudly but continue with what we have.
-    if not len(swissprot_ids_to_import) == len(swissprot_data):
-        n_missing = len(swissprot_ids_to_import) - len(swissprot_data)
-        print(f'WARNING: {n_missing} of {len(swissprot_ids_to_import)} alignment subject ID(s) '
-              f'were not found in the metadata (returned N={len(swissprot_data)}); those hits '
-              f'will be skipped. If ALL are missing and your custom .faa headers contain "|" '
-              f'signs, re-run with --do_not_split_id.')
-        if len(swissprot_data) == 0:
-            print('ERROR: no alignment subject IDs matched the metadata; nothing to analyse.')
-            return 1
+        # save only the fields used downstream
+        swissprot_data[sID] = {
+            'entry_name': entry.entry_name,
+            'taxonomy_id': int(entry.taxonomy_id[0]),
+            'organism': entry.organism,
+            'organism_classification': entry.organism_classification,
+            'sequence_length': entry.sequence_length,
+            'description': getattr(entry, 'description', '') or '',
+        }
+    # close file handle
+    swissdb_fo_raw.close()
+    print('... done!')
+    print('Imported '+str(len(swissprot_data))+' swissprot entries and skipped '+str(len(swissprot_ids_not_imported))+' that did not have an alignment')
 
-    ### Load query FASTA for GC content analysis (optional)
-    query_sequences = {}
-    if fasta_query_file:
-        if not os.path.exists(fasta_query_file):
-            print(f'WARNING: Could not locate query FASTA file at path: {fasta_query_file}')
-            print('GC content analysis will be skipped')
-        else:
-            print('Loading query FASTA for GC content analysis...',flush=True)
-            num_dup_query_ids = 0
-            for record in SeqIO.parse(fasta_query_file, 'fasta'):
-                if record.id in query_sequences:
-                    num_dup_query_ids += 1
-                query_sequences[record.id] = record.seq
-            if num_dup_query_ids:
-                print(f'WARNING: {num_dup_query_ids} duplicate sequence ID(s) in the query FASTA; '
-                      'only the last occurrence of each is used')
-            print(f'Loaded {len(query_sequences)} sequences from query FASTA')
+    return swissprot_data
 
-    ### Parse DIAMOND output (second streaming pass over the file)
+
+def _load_metadata_tsv(swissprot_db_file, swissprot_ids_to_import):
+    swissprot_data = {}
+    print('Parsing TSV metadata file')
+    # open file handle
+    tsv_fo = global_functions.open_maybe_gzip(swissprot_db_file)
+    # parse file
+    header_line = tsv_fo.readline().strip('\n').split('\t')
+    # validate required columns
+    required_columns = {'id','taxonomy_id','organism','organism_classification','sequence_length'}
+    missing_columns = required_columns - set(header_line)
+    if missing_columns:
+        print(f'ERROR: TSV metadata file is missing required columns: {missing_columns}')
+        print(f'Required columns: {required_columns}')
+        print(f'Found columns: {set(header_line)}')
+        print('Terminating!')
+        raise MetadataError(
+                f'TSV metadata file is missing required columns: {missing_columns}')
+    # get column indices
+    col_idx = {col: idx for idx, col in enumerate(header_line)}
+    # read data
+    num_ids_not_imported = 0
+    num_malformed_rows = 0
+    for line in tsv_fo:
+        fields = line.strip('\n').split('\t')
+        sID = fields[col_idx['id']]
+        # check if this ID had an alignment to it
+        if sID not in swissprot_ids_to_import:
+            num_ids_not_imported += 1
+            continue
+        # check for duplicates
+        if sID in swissprot_data:
+            print(f'WARNING: duplicate entry for ID {sID} in TSV metadata. Skipping.')
+            continue
+        # parse organism_classification from semicolon-separated to list
+        org_class_raw = fields[col_idx['organism_classification']]
+        org_class = [x.strip() for x in org_class_raw.split(';') if x.strip()]
+        # optional protein name/description (for mobility-element corroboration)
+        desc = ''
+        for desc_col in ('protein_name', 'description'):
+            if desc_col in col_idx and col_idx[desc_col] < len(fields):
+                desc = fields[col_idx[desc_col]]
+                break
+        # a row with a short field list or a non-integer taxonomy_id/sequence_length
+        # is skipped (counted) rather than aborting the whole load, mirroring the
+        # SQL loader's handling of malformed rows
+        try:
+            taxonomy_id = int(fields[col_idx['taxonomy_id']])
+            sequence_length = int(fields[col_idx['sequence_length']])
+            organism = fields[col_idx['organism']]
+        except (ValueError, IndexError):
+            num_malformed_rows += 1
+            continue
+        # save
+        swissprot_data[sID] = {
+            'entry_name': sID,
+            'taxonomy_id': taxonomy_id,
+            'organism': organism,
+            'organism_classification': org_class,
+            'sequence_length': sequence_length,
+            'description': desc
+        }
+    # close
+    tsv_fo.close()
+    print(f'Imported {len(swissprot_data)} entries from TSV metadata, skipped {num_ids_not_imported} without alignments')
+    if num_malformed_rows:
+        print(f'WARNING: skipped {num_malformed_rows} malformed TSV metadata row(s) '
+              '(short field list or non-integer taxonomy_id/sequence_length)')
+
+    return swissprot_data
+
+
+def parse_diamond_hits(alignment_path, swissprot_data, do_not_split_id=False, warn_cap=10):
+    """Second streaming pass: build the alignment-entry index.
+
+    Returns {idx: entry}. Rows whose subject is absent from the metadata, whose
+    alignment length is zero, or whose metadata protein length is unusable are
+    skipped and counted; per-line warnings are capped at warn_cap with a summary
+    at the end, because a database/metadata mismatch would otherwise print
+    millions of lines. Raises DiamondFormatError on a malformed line.
+    """
     print('Parsing DIAMOND output (pass 2)')
     diamond_idx_hits = {} # idx -> diamond entry
     num_in_DB = 0
     num_not_in_DB = 0
     num_strand_mismatch = 0
     num_bad_metadata_rows = 0
-    warn_cap = 10  # print at most this many per-line warnings per class, then a summary count
-    diamond_fo = global_functions.open_maybe_gzip(diamond_file_path)
+    diamond_fo = global_functions.open_maybe_gzip(alignment_path)
     for ln,raw_line in enumerate(diamond_fo):
         if not raw_line.strip():
             continue
         try:
             qname,rname,perc_ident,alen,num_MM,num_GO,qstart,qend,rstart,rend,evalue,bitscore,reported_strand,qseq,rseq = split_diamond_line(raw_line, line_number=ln + 1)
-        except DiamondFormatError as exc:
-            print(f'ERROR: malformed DIAMOND alignment file {diamond_file_path}: {exc}')
+        except DiamondFormatError:
             diamond_fo.close()
-            return 1
+            raise
 
         perc_ident = float(perc_ident)
         alen,num_MM,num_GO = map(int,[alen,num_MM,num_GO])
@@ -946,6 +880,518 @@ def main(argv=None):
         print(f'WARNING: {num_bad_metadata_rows} alignment line(s) skipped for zero alignment length or invalid metadata protein length')
     if num_strand_mismatch:
         print(f'WARNING: {num_strand_mismatch} alignment line(s) had a reported strand inconsistent with their coordinates')
+    return diamond_idx_hits
+
+
+def render_run_summary(output_basename, num_contigs, summary_organism_numBP,
+                       summary_organism_contigs, summary_num_conflict_contigs,
+                       summary_assignment_confidence, summary_insertions,
+                       summary_foreign_regions, emit_foreign_regions=True):
+    """The human-readable run summary, as a string.
+
+    Rendering and writing were one block in main(), so the wording and the
+    ranking could not be checked without running a parse and reading a file.
+    """
+    out = []
+    total_bp = sum(summary_organism_numBP.values())
+    out.append(f'Alienist summary for "{output_basename}"\n')
+    out.append('='*50+'\n')
+    out.append(f'Contigs analysed:        {num_contigs}\n')
+    out.append(f'Total assigned bp:       {total_bp}\n')
+    out.append(f'Organism conflicts:      {summary_num_conflict_contigs} contig(s) with >1 family/genus\n')
+    # per organism, the confidence/resolved rank of its largest assignment
+    org_conf = {}
+    for bp, organism, rrank, conf in summary_assignment_confidence:
+        if organism not in org_conf or bp > org_conf[organism][0]:
+            org_conf[organism] = (bp, rrank, conf)
+    out.append('\nDominant organism(s) (by assigned bp):\n')
+    dominant_ranked = sorted(summary_organism_numBP.items(),key=lambda x: x[1],reverse=True)
+    for organism,bp in dominant_ranked[:5]:
+        ncontigs = len(summary_organism_contigs[organism])
+        _, rrank, conf = org_conf.get(organism, (0, 'unresolved', 'low'))
+        out.append(f'  {organism}\t{bp} bp\t{ncontigs} contig(s)\t[{conf} confidence, reliable to {rrank}]\n')
+    # reference-bias caveat when the dominant organism is not confidently resolved to genus
+    if dominant_ranked:
+        top_org = dominant_ranked[0][0]
+        _, top_rank, top_conf = org_conf.get(top_org, (0, 'unresolved', 'low'))
+        if top_conf != 'high':
+            out.append(f'\nNote: the dominant organism call is {top_conf} confidence (reliable to '
+                     f'{top_rank}). The genus shown is the nearest relative in the reference '
+                     f'database; a broader database (UniRef/TrEMBL) may resolve it more finely.\n')
+    # foreign insertions ranked by confidence
+    foreign = sorted([i for i in summary_insertions if i['foreign']],key=lambda x: x['confidence'],reverse=True)
+    out.append(f'\nForeign insertions detected: {len(foreign)}\n')
+    for ins in foreign:
+        out.append(f"  [{ins['call']}] {ins['ins_name']} in {ins['ins_site']} on {ins['contig']} "
+                 f"(confidence {ins['confidence']})\n")
+    # unified foreign regions ranked by fused confidence (medium/high only in the summary)
+    if emit_foreign_regions:
+        called = sorted([r for r in summary_foreign_regions if r['call'] in ('high','medium')],
+                        key=lambda x: x['confidence'], reverse=True)
+        out.append(f'\nForeign regions (fused, medium+): {len(called)} '
+                 f'of {len(summary_foreign_regions)} candidate(s)\n')
+        for r in called:
+            donor = f" donor {r['donor']}" if r['donor'] else ''
+            out.append(f"  [{r['call']}] {r['contig']}:{r['start']}-{r['end']} "
+                     f"({'+'.join(r['etypes'])}{donor}, confidence {r['confidence']})\n")
+    return ''.join(out)
+
+
+@dataclass
+class AssignmentOutputs:
+    """Rows for the three per-assignment TSVs, plus the structures the rest of
+    the pipeline derives from the same pass."""
+    query_columns: list
+    query_rows: list
+    ins_columns: list
+    ins_rows: list
+    conflict_columns: list
+    conflict_rows: list
+    ctg_host_info: dict
+    ctg_extent: dict
+    genome_family_numBP: dict
+    genome_family_lineage: dict
+    region_features: list
+    summary_organism_numBP: dict
+    summary_organism_contigs: dict
+    summary_insertions: list
+    summary_assignment_confidence: list
+    summary_num_conflict_contigs: int
+
+
+def build_assignment_outputs(ctx, ctgs_organisms_assignments_data, lineages_data,
+                            swissprot_data, query_sequences, host_codon_ref,
+                            foreign_rank_threshold):
+    """Per-contig assignments, identified insertions and organism conflicts.
+
+    Returns the rows for .query.tsv, .ins.tsv and .query_conflicts.tsv together
+    with the structures later stages need: per-contig host info and extent, the
+    genome-level family roll-up, and the candidate features for the foreign-region
+    caller.
+
+    Those structures used to be computed as a SIDE EFFECT of writing the three
+    files -- so the region caller could not be reached without producing TSVs, and
+    a change to the roll-ups meant re-reading output to see its effect.
+    """
+    query_rows, ins_rows, conflict_rows = [], [], []
+    ## Accumulate stats for the run summary (populated during the writes below)
+    summary_organism_numBP = defaultdict(int)    # organism name -> total uniq bp assigned
+    summary_organism_contigs = defaultdict(set)  # organism name -> contigs assigned
+    summary_num_conflict_contigs = 0
+    summary_insertions = []                       # for ranking foreign insertions
+    summary_assignment_confidence = []            # (numBP, organism, resolved_rank, confidence) per winner
+
+    # Unified foreign-region caller: candidate features gathered from every signal
+    # (insertions, conflict subranges, composition windows, mobility, unassigned
+    # stretches), plus per-contig host info used to damp the taxonomy signal.
+    region_features = []          # list of feature dicts (see regions.merge_feature_regions)
+    ctg_host_info = {}            # contig -> {'family','genus','confidence','lineage','numBP'}
+    # genome-level roll-up, for detecting a whole contig that belongs to a different
+    # family than the rest of the assembly (a foreign contig -- plasmid / prophage /
+    # contaminant -- which has no intra-contig competitor to flag it as a conflict).
+    genome_family_numBP = defaultdict(int)   # family -> total assigned bp across all contigs
+    genome_family_lineage = {}               # family -> representative root->leaf lineage
+    ctg_extent = {}                          # contig -> (min_start, max_end) of assigned ranges
+
+
+    # write headers
+    header = ['query','family','genus','lineage','name','taxid','assignment_iteration','numBP','numBP_uniq','num_uniq_ranges','num_targets','identity_global_median','identity_global_min','identity_global_max','lca','num_tied_candidates','resolved_rank','assignment_confidence']
+    query_columns = list(header)
+
+    header = ['ins_name','ins_site','ins_loci_name','ins_loci_coordinates',
+              'ins_family','ins_genus','ins_lineage','ins_organism','ins_taxid',
+              'target_family','target_genus','target_lineage','target_name','target_taxid','foreign_insertion',
+              'divergence_rank','foreign_call',
+              'identity_global','alen_AA','alen_nucl',
+              'insertion_gc','host_gc','gc_deviation','tetra_zscore',
+              'taxonomic_distance','confidence','call','n_signals','evidence','mobility_evidence',
+              'flank_direct_repeat','codon_bias']
+
+    ins_columns = list(header)
+
+    header = ['ctg','families_numBPs_uniq','genuses_numBPs_uniq','families_uniqRanges','genuses_uniqRanges']
+    conflict_columns = list(header)
+    # write data
+    for ctg,assignment_data in ctgs_organisms_assignments_data.items():
+        # write taxid ctg winners
+        families_numBPs_uniq = {} # keep track of which genuses/families were written for contig. If multiple families then write it in separate file
+        genuses_numBPs_uniq = {}
+        families_numBPs_uniqRanges = {} # keep track of which genuses/families were written for contig. If multiple families then write it in separate file
+        genuses_numBPs_uniqRanges = {}
+        ctg_host = {'numBP': -1}          # the dominant (host) winner on this contig
+        ctg_family_lineage = {}           # family -> a representative root->leaf lineage
+        for taxid,winner_data in assignment_data['winners_data'].items():
+            # get which iteration this taxid was a winner
+            assigned_in_iteration = assignment_data['winners'][taxid]
+            # get winner genus/family
+            taxid_name = ctx.taxid2organism[taxid]
+            family,genus = get_family_genus_from_taxids_input( ctx, taxid, input_is_single=True )
+            # get lineage ('' when the genus is a placeholder or, with a taxdump,
+            # a rank-resolved name absent from every metadata lineage)
+            lineage = lineages_data.get(genus, '')
+            # count number of BPs [all mapped and uniqranges], uniqranges, number of swissprots hits, identities of hits
+            num_targets = len(winner_data['diamond_idxs'])
+            numBP = 0
+            idents = []
+            for diamond_idx in winner_data['diamond_idxs']:
+                diamond_entry = ctx.hits[diamond_idx]
+                numBP += diamond_entry['qcoords'][-1]-diamond_entry['qcoords'][0]+1
+                idents.append(diamond_entry[ctx.identity_key])
+            #idents_sorted = sorted(idents,reverse=True)
+            idents_median = round(median(idents),2)
+            idents_min = round(min(idents),2)
+            idents_max = round(max(idents),2)
+
+            num_uniqRanges = len(winner_data['ranges'][ctg])
+            numBP_uniqRanges = global_functions.union_bp(winner_data['ranges'][ctg])
+            # LCA over organisms that tie with the winner on identity (taxonomic ambiguity)
+            lca_str = ', '.join(winner_data.get('lca_lineage') or []) or 'unresolved'
+            num_tied = winner_data.get('num_tied_candidates', 1)
+            # reference-bias signalling: the rank the call is reliable to, and a confidence
+            resolved_rank = resolve_assignment_rank(ctx, taxid, winner_data.get('tied_taxids'),
+                                                    family, genus, winner_data.get('lca_lineage'))
+            assign_conf = assignment_confidence(idents_median)
+            # track the dominant winner (host) and a representative lineage per family
+            winner_lineage = ctx.taxids_sID_entry[taxid]['organism_classification'] if taxid in ctx.taxids_sID_entry else []
+            ctg_family_lineage.setdefault(family, winner_lineage)
+            # genome-level roll-up (across all contigs)
+            genome_family_numBP[family] += numBP_uniqRanges
+            genome_family_lineage.setdefault(family, winner_lineage)
+            if numBP_uniqRanges > ctg_host['numBP']:
+                ctg_host = {'numBP': numBP_uniqRanges, 'family': family, 'genus': genus,
+                            'confidence': assign_conf, 'lineage': winner_lineage, 'taxid': taxid}
+            # compile writeArr and write
+            writeArr = [ ctg,family,genus,lineage,taxid_name,taxid,assigned_in_iteration,numBP,numBP_uniqRanges,num_uniqRanges,num_targets,idents_median,idents_min,idents_max,lca_str,num_tied,resolved_rank,assign_conf ]
+            query_rows.append(list(writeArr))
+            # track the dominant organism's confidence for the run-summary caveat
+            summary_assignment_confidence.append((numBP_uniqRanges, taxid_name, resolved_rank, assign_conf))
+            # accumulate organism stats for the run summary
+            summary_organism_numBP[taxid_name] += numBP_uniqRanges
+            summary_organism_contigs[taxid_name].add(ctg)
+            # save numBP/uniqRanges per genus/family
+            global_functions.init(families_numBPs_uniqRanges,family,[])
+            families_numBPs_uniqRanges[family] += sorted(winner_data['ranges'][ctg],key=lambda x: x[0])
+            # union over the accumulated ranges: two assignment iterations can
+            # cover overlapping stretches, so adding their totals double-counts
+            families_numBPs_uniq[family] = global_functions.union_bp(families_numBPs_uniqRanges[family])
+
+            global_functions.init(genuses_numBPs_uniqRanges,genus,[])
+            genuses_numBPs_uniqRanges[genus] += sorted(winner_data['ranges'][ctg],key=lambda x: x[0])
+            genuses_numBPs_uniq[genus] = global_functions.union_bp(genuses_numBPs_uniqRanges[genus])
+        # remember the host (dominant winner) for the foreign-region caller
+        if ctg_host['numBP'] >= 0:
+            ctg_host_info[ctg] = ctg_host
+        # remember the contig's assigned extent (min..max over every family's ranges),
+        # used as the span of a whole-contig foreign feature
+        all_ranges = [r for franges in families_numBPs_uniqRanges.values() for r in franges]
+        if all_ranges:
+            ctg_extent[ctg] = (min(r[0] for r in all_ranges), max(r[-1] for r in all_ranges))
+        # a family other than the host on this contig is foreign relative to it:
+        # emit each of its winner ranges as a conflict feature (host lineage vs donor)
+        host_family = ctg_host.get('family')
+        host_lineage = ctg_host.get('lineage') or []
+        for fam, franges in families_numBPs_uniqRanges.items():
+            if fam == host_family:
+                continue
+            donor_lineage = ctg_family_lineage.get(fam) or []
+            tax_dist = global_functions.taxonomic_distance(host_lineage, donor_lineage) if donor_lineage else None
+            for rangee in franges:
+                region_features.append({'contig': ctg, 'start': rangee[0], 'end': rangee[-1],
+                                        'etype': 'conflict', 'tax_distance': tax_dist,
+                                        'donor_org': fam, 'donor_family': fam})
+        # check if there was organism-conflicts on ctg, and if so then write
+        if len(genuses_numBPs_uniq) > 1 or len(families_numBPs_uniq) > 1:
+            summary_num_conflict_contigs += 1
+            # format family
+            family_numBP_arr = []
+            family_ranges_arr = []
+            for family,numBPs_uniq in sorted(families_numBPs_uniq.items(),key=lambda x: x[1], reverse=True):
+                family_numBP_arr.append(family+': '+str(numBPs_uniq))
+                family_ranges_arr.append(family+': '+str(';'.join(['-'.join(map(str,uniqRange)) for uniqRange in families_numBPs_uniqRanges[family]])))
+            # format genus
+            genus_numBP_arr = []
+            genus_ranges_arr = []
+            for genus,numBPs_uniq in sorted(genuses_numBPs_uniq.items(),key=lambda x: x[1], reverse=True):
+                genus_numBP_arr.append(genus+': '+str(numBPs_uniq))
+                genus_ranges_arr.append(genus+': '+str(';'.join(['-'.join(map(str,uniqRange)) for uniqRange in genuses_numBPs_uniqRanges[genus]])))
+            # compile writeArr and write
+            writeArr = [ctg]
+
+            writeArr.append(', '.join(family_numBP_arr))
+            writeArr.append(', '.join(genus_numBP_arr))
+
+            writeArr.append(', '.join(family_ranges_arr))
+            writeArr.append(', '.join(genus_ranges_arr))
+
+            conflict_rows.append(list(writeArr))
+        # write insertions
+        if 'INS_large_identified' in assignment_data and assignment_data['INS_large_identified']:
+            for INS in assignment_data['INS_large_identified']:
+                #
+                called_within = INS['called_within']
+                called_within_entry = ctx.hits[called_within]
+                called_from = INS['called_from']
+                called_from_entry = ctx.hits[called_from]
+                insertion_name = INS['insertion']
+                insertion_site_name = called_within_entry['sID']
+                ins_taxid = called_from_entry['taxid']
+                ins_taxid_name = ctx.taxid2organism[ins_taxid]
+                target_taxid = called_within_entry['taxid']
+                target_taxid_name = ctx.taxid2organism[target_taxid]
+                # get INS genus/family/lineage
+                ins_family,ins_genus = get_family_genus_from_taxids_input( ctx, called_from_entry['taxid'], input_is_single=True )
+                ins_lineage = lineages_data.get(ins_genus, '')
+                # get target genus/family/lineage
+                target_family,target_genus = get_family_genus_from_taxids_input( ctx, called_within_entry['taxid'], input_is_single=True )
+                target_lineage = lineages_data.get(target_genus, '')
+                # add a check if insertion and target have same family ("foreign insertion")
+                # Default: positional family mismatch. With a taxdump, grade by how far the
+                # donor and host diverge and call foreign at/above --foreign_rank_threshold.
+                divergence_rank = ''
+                if ctx.taxonomy_db is not None:
+                    div = ctx.taxonomy_db.divergence_rank(ins_taxid, target_taxid)
+                    divergence_rank = div if div is not None else ''
+                    if div is not None:
+                        ins_and_target_different_family = taxonomy_module.rank_at_least_as_coarse(div, foreign_rank_threshold)
+                    else:
+                        # taxid absent from the taxdump: fail OPEN to the positional
+                        # family comparison rather than silently calling it native,
+                        # so adding a taxdump never reduces sensitivity.
+                        ins_and_target_different_family = (ins_family != target_family)
+                else:
+                    ins_and_target_different_family = (ins_family != target_family)
+                #
+                qname = INS['insertion_data']['qname'] # query name of insertion loci
+                # drift-free query span of the inserted ELEMENT. The donor HSP's own
+                # qcoords describe where the donor protein aligned, not the element
+                # boundaries -- using them put the TSD/codon-bias windows and every
+                # reported coordinate on the donor gene instead of the insert.
+                qcoords = INS['qspan']
+                qcoords_format = '-'.join(map(str,qcoords))
+                ident = round(INS['insertion_data'][ctx.identity_key],2)
+                alen_AA = INS['insertion_data']['alen']
+                alen_nucl = alen_AA*3
+                # compile writeArr and write
+                ins_gc = INS.get('insertion_gc','')
+                host_gc = INS.get('host_gc','')
+                gc_dev = INS.get('gc_deviation','')
+                tetra_z = INS.get('tetra_zscore', None)
+                # confidence score combining taxonomy, composition and identification quality
+                ins_lineage_list = ctx.taxids_sID_entry[ins_taxid]['organism_classification']
+                target_lineage_list = ctx.taxids_sID_entry[target_taxid]['organism_classification']
+                tax_distance = global_functions.taxonomic_distance(target_lineage_list, ins_lineage_list)
+                ins_coverage = INS['insertion_data'].get('r_aln_frac', None)
+                ins_identity = INS.get('insertion_ident', ident)
+                gc_dev_for_score = gc_dev if gc_dev != '' else None
+                confidence, call, n_signals, evidence = global_functions.insertion_confidence(
+                    ins_identity, ins_coverage, gc_dev_for_score, tetra_z, tax_distance)
+                # mobility-element corroboration (IslandPath-DIMOB / GIHunter signal):
+                # is the inserted protein itself HGT machinery (integrase/transposase/
+                # recombinase/phage/conjugation)? Such an insert is the classic genomic
+                # island even when it stays within the host family.
+                mobility = global_functions.mobility_evidence(
+                    swissprot_data.get(insertion_name, {}).get('description', ''))
+                # graded foreign tier: "foreign" when rank-foreign; "suspect" when within the
+                # threshold but compositionally anomalous OR carrying mobility machinery, with a
+                # confident identification; otherwise "native".
+                suspect_gc = global_functions.STAT_PARAMS['gc_deviation_suspect']
+                gc_anomalous = gc_dev_for_score is not None and abs(gc_dev_for_score) >= suspect_gc
+                if ins_and_target_different_family:
+                    foreign_call = 'foreign'
+                elif call in ('high', 'medium') and (gc_anomalous or mobility):
+                    foreign_call = 'suspect'
+                else:
+                    foreign_call = 'native'
+                tetra_out = tetra_z if tetra_z is not None else ''
+                # target-site duplication: a direct repeat flanking the inserted element
+                # is a hallmark of transposon/IS-element integration. Reporting-only
+                # (a structural corroboration column; not fed into the confidence score).
+                tsd = ''
+                if query_sequences and qname in query_sequences and qcoords:
+                    tsd = global_functions.flanking_direct_repeat(
+                        query_sequences[qname], qcoords[0], qcoords[-1])
+                # codon-usage bias of the inserted (coding) element vs the host genome's
+                # codon usage -- a horizontally-transferred gene often keeps its donor's
+                # codon preference. Reporting-only (needs --query and the donor frame).
+                codon_bias = ''
+                if host_codon_ref and query_sequences and qname in query_sequences and qcoords:
+                    ins_sub = query_sequences[qname][qcoords[0] - 1:qcoords[-1]]
+                    if INS['insertion_data'].get('strand') == '-':
+                        ins_sub = global_functions.revcomp(ins_sub)
+                    cb = global_functions.codon_usage_distance(
+                        global_functions.codon_counts(ins_sub), host_codon_ref)
+                    codon_bias = cb if cb is not None else ''
+                writeArr = [ insertion_name,insertion_site_name,qname,qcoords_format,
+                            ins_family,ins_genus,ins_lineage,ins_taxid_name,ins_taxid,
+                            target_family,target_genus,target_lineage,target_taxid_name,target_taxid,
+                            ins_and_target_different_family,divergence_rank,foreign_call,
+                            ident,alen_AA,alen_nucl,
+                            ins_gc,host_gc,gc_dev,tetra_out,
+                            tax_distance,confidence,call,n_signals,evidence,mobility,tsd,codon_bias ]
+
+                ins_rows.append(list(writeArr))
+                # accumulate for run-summary insertion ranking
+                summary_insertions.append({'contig':qname,'ins_name':insertion_name,'ins_site':insertion_site_name,
+                                           'coords':(qcoords[0],qcoords[-1]),
+                                           'confidence':confidence,'call':call,'foreign':ins_and_target_different_family,
+                                           'mobility':mobility})
+                # feed the unified foreign-region caller (foreign or suspect inserts)
+                if foreign_call in ('foreign', 'suspect'):
+                    region_features.append({'contig':qname,'start':qcoords[0],'end':qcoords[-1],
+                                            'etype':'insertion','tax_distance':tax_distance,
+                                            'donor_org':ins_taxid_name,'donor_family':ins_family,
+                                            'tetra_z':tetra_z,'mobility':mobility,
+                                            'tsd':bool(tsd),'ins_name':insertion_name})
+    return AssignmentOutputs(
+        query_columns=query_columns, query_rows=query_rows,
+        ins_columns=ins_columns, ins_rows=ins_rows,
+        conflict_columns=conflict_columns, conflict_rows=conflict_rows,
+        ctg_host_info=ctg_host_info, ctg_extent=ctg_extent,
+        genome_family_numBP=genome_family_numBP,
+        genome_family_lineage=genome_family_lineage,
+        region_features=region_features,
+        summary_organism_numBP=summary_organism_numBP,
+        summary_organism_contigs=summary_organism_contigs,
+        summary_insertions=summary_insertions,
+        summary_assignment_confidence=summary_assignment_confidence,
+        summary_num_conflict_contigs=summary_num_conflict_contigs)
+
+
+def main(argv=None):
+    argparser = build_parser()
+    args = argparser.parse_args(argv)
+
+    diamond_file_path = args.input
+    swissprot_db_file = args.db
+    output_basename = args.basename
+    output_path = args.output
+
+    do_not_split_id = args.do_not_split_id
+
+    metadata_format = args.metadata_format
+
+    identity_key_to_use = args.identity_key
+    expected_ident = args.expected_ident
+    min_donor_ident = args.min_donor_identity if args.min_donor_identity is not None else expected_ident
+    lca_margin = args.lca_margin
+    min_ins_del_size = args.min_ins_del_size
+
+    fasta_query_file = args.query
+    num_threads = args.threads
+    emit_ins_regions = args.emit_ins_regions
+    taxdump_dir = args.taxdump
+    foreign_rank_threshold = args.foreign_rank_threshold
+    # the compositional anomaly scan runs by default (opt out with --no_composition_scan);
+    # the old --composition_scan flag is accepted but redundant
+    composition_scan = not args.no_composition_scan
+    if args.composition_scan:
+        # accepted for backward compatibility, but say so: silently ignoring a
+        # flag a user deliberately passed is worse than a one-line notice
+        print('NOTE: --composition_scan is deprecated and has no effect; the scan '
+              'runs by default when --query is given (disable with --no_composition_scan)')
+    composition_window = args.composition_window
+    composition_step = args.composition_step
+    composition_fdr = args.composition_fdr
+    composition_zthreshold = args.composition_zthreshold
+    composition_background = args.composition_background
+    composition_local_span = args.composition_local_span
+    composition_informative = args.composition_informative
+    composition_score = args.composition_score
+    emit_foreign_regions = not args.no_foreign_regions
+    region_merge_gap = args.region_merge_gap
+    ## Load optional NCBI taxonomy for rank-aware family/genus and graded foreign calls
+    taxonomy_db = None
+    if taxdump_dir is not None:
+        if not os.path.isdir(taxdump_dir):
+            print(f'Could not locate taxdump directory at path {taxdump_dir}')
+            print('Terminating!')
+            return 1
+        print(f'Loading NCBI taxonomy from {taxdump_dir} ...')
+        taxonomy_db = taxonomy_module.Taxonomy.load(taxdump_dir)
+        print(f'... done! Loaded {len(taxonomy_db.parent)} taxa')
+    ## Validate
+    # database file
+    if not os.path.exists(swissprot_db_file):
+        print(f'Could not locate database file at path {swissprot_db_file}')
+        print('Terminating!')
+        return 1
+    # diamond alignment file
+    if not os.path.exists(diamond_file_path):
+        print(f'Could not locate diamond alignment file at path {diamond_file_path}')
+        print('Terminating!')
+        return 1
+    # output directory: create (and thereby validate writability) up front, so an
+    # unwritable path fails now rather than after the whole analysis has run
+    try:
+        os.makedirs(output_path, exist_ok=True)
+    except OSError as exc:
+        print(f'Could not create output directory {output_path}: {exc}')
+        print('Terminating!')
+        return 1
+
+
+
+    ### Determine database format
+    database_format = detect_metadata_format(swissprot_db_file, metadata_format)
+    print(f'Using metadata format: {database_format}')
+
+    ### Parse uniprot database
+    print('Reading DIAMOND output (pass 1: collecting subject IDs)...',flush=True)
+    try:
+        swissprot_ids_to_import = collect_subject_ids(diamond_file_path, do_not_split_id)
+    except DiamondFormatError as exc:
+        print(f'ERROR: malformed DIAMOND alignment file {diamond_file_path}: {exc}')
+        return 1
+    print('Number of swissprot IDs to import determined at '+str(len(swissprot_ids_to_import)))
+
+    try:
+        swissprot_data = load_metadata(swissprot_db_file, database_format,
+                                       swissprot_ids_to_import)
+    except MetadataError as exc:
+        print(f'ERROR: {exc}')
+        print('Terminating!')
+        return 1
+
+    # Check that number of ids to import equals to the number returned (i.e. does the SQL query truncate on very long "swissprot_ids_to_import" lists?).
+    # This is not fatal: alignment hits to IDs absent from the metadata are skipped during
+    # parsing (counted as num_not_in_DB), which is expected with a metadata release that
+    # differs slightly from the alignment database. A full mismatch usually means a header
+    # split issue (try --do_not_split_id), so warn loudly but continue with what we have.
+    if not len(swissprot_ids_to_import) == len(swissprot_data):
+        n_missing = len(swissprot_ids_to_import) - len(swissprot_data)
+        print(f'WARNING: {n_missing} of {len(swissprot_ids_to_import)} alignment subject ID(s) '
+              f'were not found in the metadata (returned N={len(swissprot_data)}); those hits '
+              f'will be skipped. If ALL are missing and your custom .faa headers contain "|" '
+              f'signs, re-run with --do_not_split_id.')
+        if len(swissprot_data) == 0:
+            print('ERROR: no alignment subject IDs matched the metadata; nothing to analyse.')
+            return 1
+
+    ### Load query FASTA for GC content analysis (optional)
+    query_sequences = {}
+    if fasta_query_file:
+        if not os.path.exists(fasta_query_file):
+            print(f'WARNING: Could not locate query FASTA file at path: {fasta_query_file}')
+            print('GC content analysis will be skipped')
+        else:
+            print('Loading query FASTA for GC content analysis...',flush=True)
+            num_dup_query_ids = 0
+            for record in SeqIO.parse(fasta_query_file, 'fasta'):
+                if record.id in query_sequences:
+                    num_dup_query_ids += 1
+                query_sequences[record.id] = record.seq
+            if num_dup_query_ids:
+                print(f'WARNING: {num_dup_query_ids} duplicate sequence ID(s) in the query FASTA; '
+                      'only the last occurrence of each is used')
+            print(f'Loaded {len(query_sequences)} sequences from query FASTA')
+
+    ### Parse DIAMOND output (second streaming pass over the file)
+    try:
+        diamond_idx_hits = parse_diamond_hits(diamond_file_path, swissprot_data,
+                                              do_not_split_id=do_not_split_id)
+    except DiamondFormatError as exc:
+        print(f'ERROR: malformed DIAMOND alignment file {diamond_file_path}: {exc}')
+        return 1
 
     ### Derive the per-taxid and per-contig lookups
     _indices = build_indices(diamond_idx_hits, swissprot_data)
@@ -1283,25 +1729,7 @@ def main(argv=None):
                     qspan = INS['qspan']
                     nf_regions.write('\t'.join(map(str,[ctg,qspan[0],qspan[-1]]))+'\n')
 
-    ## Accumulate stats for the run summary (populated during the writes below)
-    summary_organism_numBP = defaultdict(int)    # organism name -> total uniq bp assigned
-    summary_organism_contigs = defaultdict(set)  # organism name -> contigs assigned
-    summary_num_conflict_contigs = 0
-    summary_insertions = []                       # for ranking foreign insertions
-    summary_assignment_confidence = []            # (numBP, organism, resolved_rank, confidence) per winner
     num_contigs = len(ctgs_organisms_assignments_data)
-
-    # Unified foreign-region caller: candidate features gathered from every signal
-    # (insertions, conflict subranges, composition windows, mobility, unassigned
-    # stretches), plus per-contig host info used to damp the taxonomy signal.
-    region_features = []          # list of feature dicts (see regions.merge_feature_regions)
-    ctg_host_info = {}            # contig -> {'family','genus','confidence','lineage','numBP'}
-    # genome-level roll-up, for detecting a whole contig that belongs to a different
-    # family than the rest of the assembly (a foreign contig -- plasmid / prophage /
-    # contaminant -- which has no intra-contig competitor to flag it as a conflict).
-    genome_family_numBP = defaultdict(int)   # family -> total assigned bp across all contigs
-    genome_family_lineage = {}               # family -> representative root->leaf lineage
-    ctg_extent = {}                          # contig -> (min_start, max_end) of assigned ranges
 
     # genome-wide coding codon-usage reference (host): accumulate codons from the aligned
     # (protein-coding) query regions, strand-corrected, up to a cap so the cost is bounded
@@ -1325,259 +1753,28 @@ def main(argv=None):
                 host_codon_ref[_c] = host_codon_ref.get(_c, 0) + _n
                 ref_total += _n
 
-    ## Write something like.... Write output per contig per row:    winner organism, winner family, genus, lineage, number of uniqRanges, number of basepairs in uniq numBP, number of basepairs under swissprot hits (diamond idxs), number of swissprots hit (diamond idxs)
-    with (open(output_path+'/'+output_basename+'.query.tsv','w') as nf_ctg,
-          open(output_path+'/'+output_basename+'.ins.tsv','w') as nf_ins,
-          open(output_path+'/'+output_basename+'.query_conflicts.tsv','w') as nf_conflict):
-
-        # write headers
-        header = ['query','family','genus','lineage','name','taxid','assignment_iteration','numBP','numBP_uniq','num_uniq_ranges','num_targets','identity_global_median','identity_global_min','identity_global_max','lca','num_tied_candidates','resolved_rank','assignment_confidence']
-        nf_ctg.write('\t'.join(map(str,header))+'\n')
-
-        header = ['ins_name','ins_site','ins_loci_name','ins_loci_coordinates',
-                  'ins_family','ins_genus','ins_lineage','ins_organism','ins_taxid',
-                  'target_family','target_genus','target_lineage','target_name','target_taxid','foreign_insertion',
-                  'divergence_rank','foreign_call',
-                  'identity_global','alen_AA','alen_nucl',
-                  'insertion_gc','host_gc','gc_deviation','tetra_zscore',
-                  'taxonomic_distance','confidence','call','n_signals','evidence','mobility_evidence',
-                  'flank_direct_repeat','codon_bias']
-
-        nf_ins.write('\t'.join(map(str,header))+'\n')
-
-        header = ['ctg','families_numBPs_uniq','genuses_numBPs_uniq','families_uniqRanges','genuses_uniqRanges']
-        nf_conflict.write('\t'.join(map(str,header))+'\n')
-        # write data
-        for ctg,assignment_data in ctgs_organisms_assignments_data.items():
-            # write taxid ctg winners
-            families_numBPs_uniq = {} # keep track of which genuses/families were written for contig. If multiple families then write it in separate file
-            genuses_numBPs_uniq = {}
-            families_numBPs_uniqRanges = {} # keep track of which genuses/families were written for contig. If multiple families then write it in separate file
-            genuses_numBPs_uniqRanges = {}
-            ctg_host = {'numBP': -1}          # the dominant (host) winner on this contig
-            ctg_family_lineage = {}           # family -> a representative root->leaf lineage
-            for taxid,winner_data in assignment_data['winners_data'].items():
-                # get which iteration this taxid was a winner
-                assigned_in_iteration = assignment_data['winners'][taxid]
-                # get winner genus/family
-                taxid_name = taxid2organism[taxid]
-                family,genus = get_family_genus_from_taxids_input( ctx, taxid, input_is_single=True )
-                # get lineage ('' when the genus is a placeholder or, with a taxdump,
-                # a rank-resolved name absent from every metadata lineage)
-                lineage = lineages_data.get(genus, '')
-                # count number of BPs [all mapped and uniqranges], uniqranges, number of swissprots hits, identities of hits
-                num_targets = len(winner_data['diamond_idxs'])
-                numBP = 0
-                idents = []
-                for diamond_idx in winner_data['diamond_idxs']:
-                    diamond_entry = diamond_idx_hits[diamond_idx]
-                    numBP += diamond_entry['qcoords'][-1]-diamond_entry['qcoords'][0]+1
-                    idents.append(diamond_entry[identity_key_to_use])
-                #idents_sorted = sorted(idents,reverse=True)
-                idents_median = round(median(idents),2)
-                idents_min = round(min(idents),2)
-                idents_max = round(max(idents),2)
-
-                num_uniqRanges = len(winner_data['ranges'][ctg])
-                numBP_uniqRanges = global_functions.union_bp(winner_data['ranges'][ctg])
-                # LCA over organisms that tie with the winner on identity (taxonomic ambiguity)
-                lca_str = ', '.join(winner_data.get('lca_lineage') or []) or 'unresolved'
-                num_tied = winner_data.get('num_tied_candidates', 1)
-                # reference-bias signalling: the rank the call is reliable to, and a confidence
-                resolved_rank = resolve_assignment_rank(ctx, taxid, winner_data.get('tied_taxids'),
-                                                        family, genus, winner_data.get('lca_lineage'))
-                assign_conf = assignment_confidence(idents_median)
-                # track the dominant winner (host) and a representative lineage per family
-                winner_lineage = taxids_sID_entry[taxid]['organism_classification'] if taxid in taxids_sID_entry else []
-                ctg_family_lineage.setdefault(family, winner_lineage)
-                # genome-level roll-up (across all contigs)
-                genome_family_numBP[family] += numBP_uniqRanges
-                genome_family_lineage.setdefault(family, winner_lineage)
-                if numBP_uniqRanges > ctg_host['numBP']:
-                    ctg_host = {'numBP': numBP_uniqRanges, 'family': family, 'genus': genus,
-                                'confidence': assign_conf, 'lineage': winner_lineage, 'taxid': taxid}
-                # compile writeArr and write
-                writeArr = [ ctg,family,genus,lineage,taxid_name,taxid,assigned_in_iteration,numBP,numBP_uniqRanges,num_uniqRanges,num_targets,idents_median,idents_min,idents_max,lca_str,num_tied,resolved_rank,assign_conf ]
-                nf_ctg.write('\t'.join(map(str,writeArr))+'\n')
-                # track the dominant organism's confidence for the run-summary caveat
-                summary_assignment_confidence.append((numBP_uniqRanges, taxid_name, resolved_rank, assign_conf))
-                # accumulate organism stats for the run summary
-                summary_organism_numBP[taxid_name] += numBP_uniqRanges
-                summary_organism_contigs[taxid_name].add(ctg)
-                # save numBP/uniqRanges per genus/family
-                global_functions.init(families_numBPs_uniqRanges,family,[])
-                families_numBPs_uniqRanges[family] += sorted(winner_data['ranges'][ctg],key=lambda x: x[0])
-                # union over the accumulated ranges: two assignment iterations can
-                # cover overlapping stretches, so adding their totals double-counts
-                families_numBPs_uniq[family] = global_functions.union_bp(families_numBPs_uniqRanges[family])
-
-                global_functions.init(genuses_numBPs_uniqRanges,genus,[])
-                genuses_numBPs_uniqRanges[genus] += sorted(winner_data['ranges'][ctg],key=lambda x: x[0])
-                genuses_numBPs_uniq[genus] = global_functions.union_bp(genuses_numBPs_uniqRanges[genus])
-            # remember the host (dominant winner) for the foreign-region caller
-            if ctg_host['numBP'] >= 0:
-                ctg_host_info[ctg] = ctg_host
-            # remember the contig's assigned extent (min..max over every family's ranges),
-            # used as the span of a whole-contig foreign feature
-            all_ranges = [r for franges in families_numBPs_uniqRanges.values() for r in franges]
-            if all_ranges:
-                ctg_extent[ctg] = (min(r[0] for r in all_ranges), max(r[-1] for r in all_ranges))
-            # a family other than the host on this contig is foreign relative to it:
-            # emit each of its winner ranges as a conflict feature (host lineage vs donor)
-            host_family = ctg_host.get('family')
-            host_lineage = ctg_host.get('lineage') or []
-            for fam, franges in families_numBPs_uniqRanges.items():
-                if fam == host_family:
-                    continue
-                donor_lineage = ctg_family_lineage.get(fam) or []
-                tax_dist = global_functions.taxonomic_distance(host_lineage, donor_lineage) if donor_lineage else None
-                for rangee in franges:
-                    region_features.append({'contig': ctg, 'start': rangee[0], 'end': rangee[-1],
-                                            'etype': 'conflict', 'tax_distance': tax_dist,
-                                            'donor_org': fam, 'donor_family': fam})
-            # check if there was organism-conflicts on ctg, and if so then write
-            if len(genuses_numBPs_uniq) > 1 or len(families_numBPs_uniq) > 1:
-                summary_num_conflict_contigs += 1
-                # format family
-                family_numBP_arr = []
-                family_ranges_arr = []
-                for family,numBPs_uniq in sorted(families_numBPs_uniq.items(),key=lambda x: x[1], reverse=True):
-                    family_numBP_arr.append(family+': '+str(numBPs_uniq))
-                    family_ranges_arr.append(family+': '+str(';'.join(['-'.join(map(str,uniqRange)) for uniqRange in families_numBPs_uniqRanges[family]])))
-                # format genus
-                genus_numBP_arr = []
-                genus_ranges_arr = []
-                for genus,numBPs_uniq in sorted(genuses_numBPs_uniq.items(),key=lambda x: x[1], reverse=True):
-                    genus_numBP_arr.append(genus+': '+str(numBPs_uniq))
-                    genus_ranges_arr.append(genus+': '+str(';'.join(['-'.join(map(str,uniqRange)) for uniqRange in genuses_numBPs_uniqRanges[genus]])))
-                # compile writeArr and write
-                writeArr = [ctg]
-
-                writeArr.append(', '.join(family_numBP_arr))
-                writeArr.append(', '.join(genus_numBP_arr))
-
-                writeArr.append(', '.join(family_ranges_arr))
-                writeArr.append(', '.join(genus_ranges_arr))
-
-                nf_conflict.write('\t'.join(map(str,writeArr))+'\n')
-            # write insertions
-            if 'INS_large_identified' in assignment_data and assignment_data['INS_large_identified']:
-                for INS in assignment_data['INS_large_identified']:
-                    #
-                    called_within = INS['called_within']
-                    called_within_entry = diamond_idx_hits[called_within]
-                    called_from = INS['called_from']
-                    called_from_entry = diamond_idx_hits[called_from]
-                    insertion_name = INS['insertion']
-                    insertion_site_name = called_within_entry['sID']
-                    ins_taxid = called_from_entry['taxid']
-                    ins_taxid_name = taxid2organism[ins_taxid]
-                    target_taxid = called_within_entry['taxid']
-                    target_taxid_name = taxid2organism[target_taxid]
-                    # get INS genus/family/lineage
-                    ins_family,ins_genus = get_family_genus_from_taxids_input( ctx, called_from_entry['taxid'], input_is_single=True )
-                    ins_lineage = lineages_data.get(ins_genus, '')
-                    # get target genus/family/lineage
-                    target_family,target_genus = get_family_genus_from_taxids_input( ctx, called_within_entry['taxid'], input_is_single=True )
-                    target_lineage = lineages_data.get(target_genus, '')
-                    # add a check if insertion and target have same family ("foreign insertion")
-                    # Default: positional family mismatch. With a taxdump, grade by how far the
-                    # donor and host diverge and call foreign at/above --foreign_rank_threshold.
-                    divergence_rank = ''
-                    if taxonomy_db is not None:
-                        div = taxonomy_db.divergence_rank(ins_taxid, target_taxid)
-                        divergence_rank = div if div is not None else ''
-                        if div is not None:
-                            ins_and_target_different_family = taxonomy_module.rank_at_least_as_coarse(div, foreign_rank_threshold)
-                        else:
-                            # taxid absent from the taxdump: fail OPEN to the positional
-                            # family comparison rather than silently calling it native,
-                            # so adding a taxdump never reduces sensitivity.
-                            ins_and_target_different_family = (ins_family != target_family)
-                    else:
-                        ins_and_target_different_family = (ins_family != target_family)
-                    #
-                    qname = INS['insertion_data']['qname'] # query name of insertion loci
-                    # drift-free query span of the inserted ELEMENT. The donor HSP's own
-                    # qcoords describe where the donor protein aligned, not the element
-                    # boundaries -- using them put the TSD/codon-bias windows and every
-                    # reported coordinate on the donor gene instead of the insert.
-                    qcoords = INS['qspan']
-                    qcoords_format = '-'.join(map(str,qcoords))
-                    ident = round(INS['insertion_data'][identity_key_to_use],2)
-                    alen_AA = INS['insertion_data']['alen']
-                    alen_nucl = alen_AA*3
-                    # compile writeArr and write
-                    ins_gc = INS.get('insertion_gc','')
-                    host_gc = INS.get('host_gc','')
-                    gc_dev = INS.get('gc_deviation','')
-                    tetra_z = INS.get('tetra_zscore', None)
-                    # confidence score combining taxonomy, composition and identification quality
-                    ins_lineage_list = taxids_sID_entry[ins_taxid]['organism_classification']
-                    target_lineage_list = taxids_sID_entry[target_taxid]['organism_classification']
-                    tax_distance = global_functions.taxonomic_distance(target_lineage_list, ins_lineage_list)
-                    ins_coverage = INS['insertion_data'].get('r_aln_frac', None)
-                    ins_identity = INS.get('insertion_ident', ident)
-                    gc_dev_for_score = gc_dev if gc_dev != '' else None
-                    confidence, call, n_signals, evidence = global_functions.insertion_confidence(
-                        ins_identity, ins_coverage, gc_dev_for_score, tetra_z, tax_distance)
-                    # mobility-element corroboration (IslandPath-DIMOB / GIHunter signal):
-                    # is the inserted protein itself HGT machinery (integrase/transposase/
-                    # recombinase/phage/conjugation)? Such an insert is the classic genomic
-                    # island even when it stays within the host family.
-                    mobility = global_functions.mobility_evidence(
-                        swissprot_data.get(insertion_name, {}).get('description', ''))
-                    # graded foreign tier: "foreign" when rank-foreign; "suspect" when within the
-                    # threshold but compositionally anomalous OR carrying mobility machinery, with a
-                    # confident identification; otherwise "native".
-                    suspect_gc = global_functions.STAT_PARAMS['gc_deviation_suspect']
-                    gc_anomalous = gc_dev_for_score is not None and abs(gc_dev_for_score) >= suspect_gc
-                    if ins_and_target_different_family:
-                        foreign_call = 'foreign'
-                    elif call in ('high', 'medium') and (gc_anomalous or mobility):
-                        foreign_call = 'suspect'
-                    else:
-                        foreign_call = 'native'
-                    tetra_out = tetra_z if tetra_z is not None else ''
-                    # target-site duplication: a direct repeat flanking the inserted element
-                    # is a hallmark of transposon/IS-element integration. Reporting-only
-                    # (a structural corroboration column; not fed into the confidence score).
-                    tsd = ''
-                    if query_sequences and qname in query_sequences and qcoords:
-                        tsd = global_functions.flanking_direct_repeat(
-                            query_sequences[qname], qcoords[0], qcoords[-1])
-                    # codon-usage bias of the inserted (coding) element vs the host genome's
-                    # codon usage -- a horizontally-transferred gene often keeps its donor's
-                    # codon preference. Reporting-only (needs --query and the donor frame).
-                    codon_bias = ''
-                    if host_codon_ref and query_sequences and qname in query_sequences and qcoords:
-                        ins_sub = query_sequences[qname][qcoords[0] - 1:qcoords[-1]]
-                        if INS['insertion_data'].get('strand') == '-':
-                            ins_sub = global_functions.revcomp(ins_sub)
-                        cb = global_functions.codon_usage_distance(
-                            global_functions.codon_counts(ins_sub), host_codon_ref)
-                        codon_bias = cb if cb is not None else ''
-                    writeArr = [ insertion_name,insertion_site_name,qname,qcoords_format,
-                                ins_family,ins_genus,ins_lineage,ins_taxid_name,ins_taxid,
-                                target_family,target_genus,target_lineage,target_taxid_name,target_taxid,
-                                ins_and_target_different_family,divergence_rank,foreign_call,
-                                ident,alen_AA,alen_nucl,
-                                ins_gc,host_gc,gc_dev,tetra_out,
-                                tax_distance,confidence,call,n_signals,evidence,mobility,tsd,codon_bias ]
-
-                    nf_ins.write('\t'.join(map(str,writeArr))+'\n')
-                    # accumulate for run-summary insertion ranking
-                    summary_insertions.append({'contig':qname,'ins_name':insertion_name,'ins_site':insertion_site_name,
-                                               'coords':(qcoords[0],qcoords[-1]),
-                                               'confidence':confidence,'call':call,'foreign':ins_and_target_different_family,
-                                               'mobility':mobility})
-                    # feed the unified foreign-region caller (foreign or suspect inserts)
-                    if foreign_call in ('foreign', 'suspect'):
-                        region_features.append({'contig':qname,'start':qcoords[0],'end':qcoords[-1],
-                                                'etype':'insertion','tax_distance':tax_distance,
-                                                'donor_org':ins_taxid_name,'donor_family':ins_family,
-                                                'tetra_z':tetra_z,'mobility':mobility,
-                                                'tsd':bool(tsd),'ins_name':insertion_name})
+    ## Per-contig assignments, identified insertions and organism conflicts
+    _outputs = build_assignment_outputs(
+        ctx, ctgs_organisms_assignments_data, lineages_data, swissprot_data,
+        query_sequences, host_codon_ref, foreign_rank_threshold)
+    for _path, _cols, _rows in (
+            (output_path+'/'+output_basename+'.query.tsv', _outputs.query_columns, _outputs.query_rows),
+            (output_path+'/'+output_basename+'.ins.tsv', _outputs.ins_columns, _outputs.ins_rows),
+            (output_path+'/'+output_basename+'.query_conflicts.tsv', _outputs.conflict_columns, _outputs.conflict_rows)):
+        with open(_path, 'w') as _fo:
+            _fo.write('\t'.join(map(str, _cols))+'\n')
+            for _row in _rows:
+                _fo.write('\t'.join(map(str, _row))+'\n')
+    ctg_host_info = _outputs.ctg_host_info
+    ctg_extent = _outputs.ctg_extent
+    genome_family_numBP = _outputs.genome_family_numBP
+    genome_family_lineage = _outputs.genome_family_lineage
+    region_features = _outputs.region_features
+    summary_organism_numBP = _outputs.summary_organism_numBP
+    summary_organism_contigs = _outputs.summary_organism_contigs
+    summary_insertions = _outputs.summary_insertions
+    summary_assignment_confidence = _outputs.summary_assignment_confidence
+    summary_num_conflict_contigs = _outputs.summary_num_conflict_contigs
 
     ## Standalone compositional anomaly scan (independent of protein hits)
     if composition_scan:
@@ -1751,47 +1948,11 @@ def main(argv=None):
 
     ## Write a human-readable run summary
     with open(output_path+'/'+output_basename+'.summary.txt','w') as nf:
-        total_bp = sum(summary_organism_numBP.values())
-        nf.write(f'Alienist summary for "{output_basename}"\n')
-        nf.write('='*50+'\n')
-        nf.write(f'Contigs analysed:        {num_contigs}\n')
-        nf.write(f'Total assigned bp:       {total_bp}\n')
-        nf.write(f'Organism conflicts:      {summary_num_conflict_contigs} contig(s) with >1 family/genus\n')
-        # per organism, the confidence/resolved rank of its largest assignment
-        org_conf = {}
-        for bp, organism, rrank, conf in summary_assignment_confidence:
-            if organism not in org_conf or bp > org_conf[organism][0]:
-                org_conf[organism] = (bp, rrank, conf)
-        nf.write('\nDominant organism(s) (by assigned bp):\n')
-        dominant_ranked = sorted(summary_organism_numBP.items(),key=lambda x: x[1],reverse=True)
-        for organism,bp in dominant_ranked[:5]:
-            ncontigs = len(summary_organism_contigs[organism])
-            _, rrank, conf = org_conf.get(organism, (0, 'unresolved', 'low'))
-            nf.write(f'  {organism}\t{bp} bp\t{ncontigs} contig(s)\t[{conf} confidence, reliable to {rrank}]\n')
-        # reference-bias caveat when the dominant organism is not confidently resolved to genus
-        if dominant_ranked:
-            top_org = dominant_ranked[0][0]
-            _, top_rank, top_conf = org_conf.get(top_org, (0, 'unresolved', 'low'))
-            if top_conf != 'high':
-                nf.write(f'\nNote: the dominant organism call is {top_conf} confidence (reliable to '
-                         f'{top_rank}). The genus shown is the nearest relative in the reference '
-                         f'database; a broader database (UniRef/TrEMBL) may resolve it more finely.\n')
-        # foreign insertions ranked by confidence
-        foreign = sorted([i for i in summary_insertions if i['foreign']],key=lambda x: x['confidence'],reverse=True)
-        nf.write(f'\nForeign insertions detected: {len(foreign)}\n')
-        for ins in foreign:
-            nf.write(f"  [{ins['call']}] {ins['ins_name']} in {ins['ins_site']} on {ins['contig']} "
-                     f"(confidence {ins['confidence']})\n")
-        # unified foreign regions ranked by fused confidence (medium/high only in the summary)
-        if emit_foreign_regions:
-            called = sorted([r for r in summary_foreign_regions if r['call'] in ('high','medium')],
-                            key=lambda x: x['confidence'], reverse=True)
-            nf.write(f'\nForeign regions (fused, medium+): {len(called)} '
-                     f'of {len(summary_foreign_regions)} candidate(s)\n')
-            for r in called:
-                donor = f" donor {r['donor']}" if r['donor'] else ''
-                nf.write(f"  [{r['call']}] {r['contig']}:{r['start']}-{r['end']} "
-                         f"({'+'.join(r['etypes'])}{donor}, confidence {r['confidence']})\n")
+        nf.write(render_run_summary(
+            output_basename, num_contigs, summary_organism_numBP,
+            summary_organism_contigs, summary_num_conflict_contigs,
+            summary_assignment_confidence, summary_insertions, summary_foreign_regions,
+            emit_foreign_regions=emit_foreign_regions))
 
     ## Write a provenance manifest
     with open(output_path+'/'+output_basename+'.run_info.json','w') as nf:

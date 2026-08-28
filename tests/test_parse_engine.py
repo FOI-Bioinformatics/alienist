@@ -360,3 +360,293 @@ def test_build_indices_counts_organism_taxid_collisions():
     meta = {'P1': _meta(['Bacteria', 'F', 'G']), 'P2': _meta(['Bacteria', 'F', 'G'])}
     idx = parse.build_indices(hits, meta)
     assert idx.num_organism_taxid_collisions == 1
+
+
+# ---- metadata format detection (extracted from main) -----------------------
+
+def test_detect_metadata_format_honours_an_explicit_choice(tmp_path):
+    # an explicit --metadata_format is never overridden by sniffing
+    p = tmp_path / 'db.sql'; p.write_text('not really sqlite')
+    assert parse.detect_metadata_format(str(p), 'tsv') == 'tsv'
+
+
+def test_detect_metadata_format_by_extension(tmp_path):
+    assert parse.detect_metadata_format(str(tmp_path / 'x.sql')) == 'uniprot_sql'
+    assert parse.detect_metadata_format(str(tmp_path / 'x.tsv')) == 'tsv'
+    assert parse.detect_metadata_format(str(tmp_path / 'x.txt')) == 'tsv'
+
+
+def test_detect_metadata_format_sniffs_a_real_sqlite_file(tmp_path):
+    import sqlite3
+    p = tmp_path / 'meta.dat'          # deliberately the wrong extension
+    conn = sqlite3.connect(str(p)); conn.execute('CREATE TABLE uniprot (entry_name TEXT)')
+    conn.commit(); conn.close()
+    assert parse.detect_metadata_format(str(p)) == 'uniprot_sql'
+
+
+def test_detect_metadata_format_falls_back_to_dat(tmp_path):
+    p = tmp_path / 'meta.dat'; p.write_text('ID   TEST_ENTRY   Reviewed;  100 AA.\n//\n')
+    assert parse.detect_metadata_format(str(p)) == 'uniprot_dat'
+
+
+# ---- subject-ID collection (extracted from main) ---------------------------
+
+def _aln_line(rname):
+    return '\t'.join(map(str, ['ctg1', rname, 99.0, 10, 0, 0, 1, 30, 1, 10,
+                               1e-9, 50.0, '+', 'M' * 10, 'M' * 10]))
+
+
+def test_collect_subject_ids_splits_uniprot_style_headers(tmp_path):
+    p = tmp_path / 'aln.blast'
+    p.write_text('\n'.join([_aln_line('sp|Q9HI70|NDRZ_THEAC'),
+                            _aln_line('sp|P00811|AMPC_ECOLI')]) + '\n')
+    assert parse.collect_subject_ids(str(p)) == {'NDRZ_THEAC', 'AMPC_ECOLI'}
+
+
+def test_collect_subject_ids_keeps_whole_header_when_asked(tmp_path):
+    # --do_not_split_id, for custom databases whose headers contain '|'
+    p = tmp_path / 'aln.blast'
+    p.write_text(_aln_line('my|custom|id') + '\n')
+    assert parse.collect_subject_ids(str(p), do_not_split_id=True) == {'my|custom|id'}
+
+
+def test_collect_subject_ids_raises_on_a_malformed_line(tmp_path):
+    # it raises rather than returning a CLI exit code from library depth
+    p = tmp_path / 'aln.blast'
+    p.write_text('too\tfew\tcolumns\n')
+    with pytest.raises(parse.DiamondFormatError):
+        parse.collect_subject_ids(str(p))
+
+
+def test_collect_subject_ids_skips_blank_lines(tmp_path):
+    p = tmp_path / 'aln.blast'
+    p.write_text(_aln_line('sp|X|A_B') + '\n\n' + _aln_line('sp|Y|C_D') + '\n')
+    assert parse.collect_subject_ids(str(p)) == {'A_B', 'C_D'}
+
+
+# ---- metadata loaders (extracted from main) --------------------------------
+#
+# All three formats now load through one dispatcher. The .dat path in particular
+# had no direct test: the suite only ever fed .dat to uniprot_to_sqlite and then
+# handed parse the resulting .sql.
+
+_ECO_LINEAGE = ['Bacteria', 'Proteobacteria', 'Gammaproteobacteria',
+                'Enterobacterales', 'Enterobacteriaceae', 'Escherichia']
+
+
+def _write_tsv_metadata(path, rows):
+    header = 'id\ttaxonomy_id\torganism\torganism_classification\tsequence_length'
+    path.write_text('\n'.join([header] + rows) + '\n')
+
+
+def test_load_metadata_tsv_loads_only_the_requested_ids(tmp_path):
+    p = tmp_path / 'meta.tsv'
+    _write_tsv_metadata(p, [
+        f'WANTED\t100\tE. coli\t{";".join(_ECO_LINEAGE)}\t80',
+        'IGNORED\t200\tB. subtilis\tBacteria;Firmicutes;Bacillus\t40',
+    ])
+    data = parse.load_metadata(str(p), 'tsv', {'WANTED'})
+    assert set(data) == {'WANTED'}
+    assert data['WANTED']['taxonomy_id'] == 100
+    assert data['WANTED']['organism_classification'] == _ECO_LINEAGE
+
+
+def test_load_metadata_tsv_missing_columns_raises(tmp_path):
+    # previously a `return 1` from inside the loader -- a CLI exit code produced
+    # by library-depth logic
+    p = tmp_path / 'bad.tsv'
+    p.write_text('id\torganism\n' 'X\tE. coli\n')
+    with pytest.raises(parse.MetadataError, match='missing required columns'):
+        parse.load_metadata(str(p), 'tsv', {'X'})
+
+
+def test_load_metadata_dat_reads_the_native_uniprot_format(tmp_path):
+    from test_uniprot_to_sqlite import _write_dat
+    p = tmp_path / 'meta.dat'
+    _write_dat(p)
+    data = parse.load_metadata(str(p), 'uniprot_dat', {'HOSTP'})
+    assert set(data) == {'HOSTP'}
+    assert data['HOSTP']['taxonomy_id'] == 562
+    assert data['HOSTP']['organism_classification'][-1] == 'Escherichia'
+    assert data['HOSTP']['sequence_length'] == 80
+
+
+def test_load_metadata_sql_reads_a_built_database(tmp_path):
+    import subprocess
+    import sys as _sys
+    from test_uniprot_to_sqlite import _write_dat
+    dat = tmp_path / 'meta.dat'; _write_dat(dat)
+    sql = tmp_path / 'meta.sql'
+    r = subprocess.run([_sys.executable, '-m', 'alienist.uniprot_to_sqlite',
+                        '-i', str(dat), '-o', str(sql)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout[-2000:]
+    data = parse.load_metadata(str(sql), 'uniprot_sql', {'HOSTP', 'FOREIGNP'})
+    assert set(data) == {'HOSTP', 'FOREIGNP'}
+    assert data['FOREIGNP']['organism_classification'][-1] == 'Bacillus'
+
+
+def test_load_metadata_rejects_an_unknown_format(tmp_path):
+    with pytest.raises(parse.MetadataError, match='unknown metadata format'):
+        parse.load_metadata(str(tmp_path / 'x'), 'parquet', set())
+
+
+# ---- parse_diamond_hits (extracted from main) ------------------------------
+
+def _aln_row(rname, qstart=1, qend=30, alen=10, ident=99.0, strand='+', qseq='M'*10, rseq='M'*10):
+    return '\t'.join(map(str, ['ctg1', rname, ident, alen, 0, 0, qstart, qend, 1, 10,
+                               1e-9, 50.0, strand, qseq, rseq]))
+
+
+_META = {'A_B': {'taxonomy_id': 1, 'organism': 'E. coli', 'sequence_length': 100,
+                 'organism_classification': ['Bacteria', 'Fam', 'Gen'], 'entry_name': 'A_B'}}
+
+
+def test_parse_diamond_hits_builds_entries(tmp_path):
+    p = tmp_path / 'aln.blast'; p.write_text(_aln_row('sp|X|A_B') + '\n')
+    hits = parse.parse_diamond_hits(str(p), _META)
+    assert len(hits) == 1
+    entry = next(iter(hits.values()))
+    assert entry['qname'] == 'ctg1' and entry['sID'] == 'A_B'
+    assert entry['qcoords'] == [1, 30]
+
+
+def test_parse_diamond_hits_normalises_minus_strand(tmp_path):
+    # DIAMOND reports qstart > qend on the minus strand; coordinates are swapped
+    # to ascending and the gapped sequences reversed to match
+    p = tmp_path / 'aln.blast'
+    p.write_text(_aln_row('sp|X|A_B', qstart=30, qend=1, strand='-', qseq='ABC', rseq='DEF') + '\n')
+    entry = next(iter(parse.parse_diamond_hits(str(p), _META).values()))
+    assert entry['qcoords'] == [1, 30] and entry['strand'] == '-'
+    assert entry['qseq'] == 'CBA' and entry['rseq'] == 'FED'
+
+
+def test_parse_diamond_hits_skips_rows_absent_from_the_metadata(tmp_path):
+    p = tmp_path / 'aln.blast'
+    p.write_text('\n'.join([_aln_row('sp|X|A_B'), _aln_row('sp|Y|GHOST')]) + '\n')
+    assert len(parse.parse_diamond_hits(str(p), _META)) == 1
+
+
+def test_parse_diamond_hits_skips_zero_length_alignments(tmp_path):
+    # alen == 0 would divide by zero when computing the alignment fraction
+    p = tmp_path / 'aln.blast'
+    p.write_text(_aln_row('sp|X|A_B', alen=0) + '\n')
+    assert parse.parse_diamond_hits(str(p), _META) == {}
+
+
+def test_parse_diamond_hits_caps_repeated_warnings(tmp_path, capsys):
+    p = tmp_path / 'aln.blast'
+    p.write_text('\n'.join(_aln_row(f'sp|X|GHOST{i}') for i in range(30)) + '\n')
+    parse.parse_diamond_hits(str(p), _META, warn_cap=3)
+    out = capsys.readouterr().out
+    assert out.count('did not find swissprot ID') <= 3
+    assert '30 alignment line(s) had subject IDs absent' in out
+
+
+def test_parse_diamond_hits_raises_on_a_malformed_line(tmp_path):
+    p = tmp_path / 'aln.blast'; p.write_text('bad\tline\n')
+    with pytest.raises(parse.DiamondFormatError):
+        parse.parse_diamond_hits(str(p), _META)
+
+
+# ---- run summary rendering (extracted from main) ---------------------------
+
+def test_render_run_summary_reports_the_headline_counts():
+    text = parse.render_run_summary(
+        output_basename='sample', num_contigs=3,
+        summary_organism_numBP={'Escherichia coli': 5000, 'Bacillus subtilis': 200},
+        summary_organism_contigs={'Escherichia coli': {'c1', 'c2'},
+                                  'Bacillus subtilis': {'c3'}},
+        summary_num_conflict_contigs=1,
+        summary_assignment_confidence=[(5000, 'Escherichia coli', 'genus', 'high')],
+        summary_insertions=[], summary_foreign_regions=[])
+    assert 'Alienist summary for "sample"' in text
+    assert 'Contigs analysed:        3' in text
+    assert 'Total assigned bp:       5200' in text
+    assert '1 contig(s) with >1 family/genus' in text
+    # the dominant organism leads, with its confidence and resolved rank
+    assert 'Escherichia coli' in text and 'high confidence' in text
+
+
+def test_render_run_summary_ranks_insertions_by_confidence():
+    text = parse.render_run_summary(
+        output_basename='s', num_contigs=1, summary_organism_numBP={'E': 100},
+        summary_organism_contigs={'E': {'c1'}}, summary_num_conflict_contigs=0,
+        summary_assignment_confidence=[(100, 'E', 'genus', 'high')],
+        summary_insertions=[
+            {'contig': 'c1', 'ins_name': 'WEAK', 'ins_site': 'H', 'coords': (1, 10),
+             'confidence': 0.3, 'call': 'low', 'foreign': True, 'mobility': ''},
+            {'contig': 'c1', 'ins_name': 'STRONG', 'ins_site': 'H', 'coords': (20, 30),
+             'confidence': 0.9, 'call': 'high', 'foreign': True, 'mobility': ''},
+        ],
+        summary_foreign_regions=[])
+    assert text.index('STRONG') < text.index('WEAK'), 'insertions must rank by confidence'
+
+
+# ---- build_assignment_outputs (extracted from main) ------------------------
+#
+# The four analytical structures below used to be computed as a SIDE EFFECT of
+# writing three TSVs, so nothing downstream of them -- notably the foreign-region
+# caller -- could be reached without producing files. These tests write nothing.
+
+def _assignment_fixture():
+    """One contig, host plus a cross-family donor, as the assignment stage leaves it."""
+    eco = {'organism_classification': ['Bacteria', 'Proteobacteria', 'Gammaproteobacteria',
+                                       'Enterobacterales', 'Enterobacteriaceae', 'Escherichia']}
+    bac = {'organism_classification': ['Bacteria', 'Firmicutes', 'Bacilli', 'Bacillales',
+                                       'Bacillaceae', 'Bacillus']}
+    hits = {
+        'd0': {'idx': 'd0', 'qname': 'ctg1', 'taxid': 1, 'organism': 'E. coli',
+               'sID': 'HOSTP', 'qcoords': [1, 360], 'ident_protein': 99.0,
+               'numBP_aligned_noGaps': 360, 'strand': '+', 'alen': 120,
+               'r_aln_frac': 1.0, 'perc_ident': 99.0},
+    }
+    ctx = parse.ParseContext(
+        hits=hits, identity_key='ident_protein', expected_ident=90, min_donor_ident=90,
+        lca_margin=2.0, taxids_sID_entry={1: eco, 2: bac},
+        taxids_numBP_tot={1: 360, 2: 120}, taxid2organism={1: 'E. coli', 2: 'B. subtilis'},
+        taxonomy_db=None)
+    assignments = {'ctg1': {
+        'winners': {1: 0},
+        'winners_data': {1: {'winner': 1, 'ranges': {'ctg1': [[1, 360]]}, 'numBP': 360,
+                             'diamond_idxs': {'d0'}, 'lca_lineage': ['Bacteria'],
+                             'num_tied_candidates': 1, 'tied_taxids': [1]}},
+        'iterations_organisms': {0: 1},
+        'INS_large_identified': [], 'INS_large': [], 'INS_short': [],
+        'DEL_short': [], 'DEL_large': [],
+    }}
+    lineages = {'Escherichia': 'Bacteria, Proteobacteria', 'Bacillus': 'Bacteria, Firmicutes'}
+    return ctx, assignments, lineages
+
+
+def test_build_assignment_outputs_returns_rows_without_writing_files():
+    ctx, assignments, lineages = _assignment_fixture()
+    out = parse.build_assignment_outputs(ctx, assignments, lineages, {}, {}, {}, 'family')
+
+    assert out.query_columns[0] == 'query'
+    assert len(out.query_rows) == 1
+    row = dict(zip(out.query_columns, out.query_rows[0]))
+    assert row['query'] == 'ctg1'
+    assert row['family'] == 'Enterobacteriaceae'
+    assert row['genus'] == 'Escherichia'
+    assert int(row['numBP_uniq']) == 360
+
+
+def test_build_assignment_outputs_records_the_contig_host_and_extent():
+    # the foreign-region caller damps its taxonomy signal by these, and they were
+    # previously only observable by parsing the TSVs back
+    ctx, assignments, lineages = _assignment_fixture()
+    out = parse.build_assignment_outputs(ctx, assignments, lineages, {}, {}, {}, 'family')
+
+    assert out.ctg_host_info['ctg1']['family'] == 'Enterobacteriaceae'
+    assert out.ctg_host_info['ctg1']['confidence'] == 'high'      # 99% identity
+    assert out.ctg_extent['ctg1'] == (1, 360)
+    assert out.genome_family_numBP['Enterobacteriaceae'] == 360
+
+
+def test_build_assignment_outputs_feeds_the_summary_accumulators():
+    ctx, assignments, lineages = _assignment_fixture()
+    out = parse.build_assignment_outputs(ctx, assignments, lineages, {}, {}, {}, 'family')
+    assert out.summary_organism_numBP['E. coli'] == 360
+    assert out.summary_organism_contigs['E. coli'] == {'ctg1'}
+    assert out.summary_num_conflict_contigs == 0
+    assert out.conflict_rows == []                # one family only
