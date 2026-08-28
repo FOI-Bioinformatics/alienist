@@ -402,6 +402,135 @@ def build_parser():
     return argparser
 
 
+@dataclass(frozen=True)
+class Indices:
+    """Lookups derived from the parsed alignment, built once per run."""
+    taxid2organism: dict        # taxid -> organism name
+    taxids_sID_entry: dict      # taxid -> a representative metadata entry
+    lineages_data: dict         # lineage name -> its upstream lineage, comma-joined
+    ctg_diamond_idxs: dict      # contig -> set of alignment indices
+    ctg_coord_index: dict       # contig -> [(qstart, qend, idx), ...] sorted by qstart
+    ctg_coord_starts: dict      # contig -> [qstart, ...] for bisect
+    taxids_numBP_tot: dict      # taxid -> total mapped bp, genome-wide
+    num_organism_taxid_collisions: int
+
+
+def build_indices(diamond_idx_hits, swissprot_data):
+    """Derive every per-taxid and per-contig lookup the analysis needs.
+
+    Pure: depends only on its arguments, so it can be tested without running a
+    parse. Extracted from main(), where these structures were built inline and
+    were only reachable by running the whole pipeline end to end.
+    """
+    taxid2organism = {}
+    organism2taxid = {}
+    taxids_sID_entry = {}
+    num_organism_taxid_collisions = 0
+    for entry in diamond_idx_hits.values():
+        taxid = entry['taxid']
+        organism = entry['organism']
+        taxid2organism[taxid] = organism
+        if organism in organism2taxid and organism2taxid[organism] != taxid:
+            num_organism_taxid_collisions += 1
+        organism2taxid[organism] = taxid
+        if taxid not in taxids_sID_entry:
+            taxids_sID_entry[taxid] = swissprot_data[entry['sID']]
+
+    # lineage name -> everything above it, e.g. "Francisella" -> "Bacteria, ..., Francisellaceae"
+    lineages_data = {}
+    for sID in swissprot_data.values():
+        lineage = sID['organism_classification']
+        for idx, organism in enumerate(lineage):
+            if organism not in lineages_data:
+                lineages_data[organism] = ', '.join(lineage[:idx])
+
+    ctg_diamond_idxs = defaultdict(set)
+    for entry_idx, entry in diamond_idx_hits.items():
+        ctg_diamond_idxs[entry['qname']].add(entry_idx)
+
+    # sorted (qstart, qend, idx) per contig, for the bisect-driven overlap queries
+    # during insertion identification
+    ctg_coord_index = {}
+    for ctg_name, idx_set in ctg_diamond_idxs.items():
+        entries = sorted((diamond_idx_hits[idx]['qcoords'][0],
+                          diamond_idx_hits[idx]['qcoords'][1], idx) for idx in idx_set)
+        ctg_coord_index[ctg_name] = entries
+    ctg_coord_starts = {ctg_name: [e[0] for e in entries]
+                        for ctg_name, entries in ctg_coord_index.items()}
+
+    # genome-wide mapped bp per taxid (get_winner's third sort key)
+    taxids_numBP_tot = defaultdict(int)
+    for entry in diamond_idx_hits.values():
+        taxids_numBP_tot[entry['taxid']] += entry['numBP_aligned_noGaps']
+
+    return Indices(taxid2organism=taxid2organism, taxids_sID_entry=taxids_sID_entry,
+                   lineages_data=lineages_data, ctg_diamond_idxs=ctg_diamond_idxs,
+                   ctg_coord_index=ctg_coord_index, ctg_coord_starts=ctg_coord_starts,
+                   taxids_numBP_tot=taxids_numBP_tot,
+                   num_organism_taxid_collisions=num_organism_taxid_collisions)
+
+
+FOREIGN_REGION_COLUMNS = ('contig', 'start', 'end', 'length', 'evidence_types',
+                          'n_evidence', 'top_donor_organism', 'top_donor_family',
+                          'host_family', 'host_confidence', 'gc_z', 'tetra_z',
+                          'mobility', 'tsd', 'nucleotide_taxon', 'nucleotide_relation',
+                          'taxonomic_distance', 'confidence', 'call')
+
+
+def call_foreign_regions(region_features, ctg_host_info, region_merge_gap=0):
+    """Fuse the candidate features into ranked foreign-region calls.
+
+    Returns (rows, summary) where rows are ready to write in
+    FOREIGN_REGION_COLUMNS order, ranked by fused confidence.
+
+    Pure: no file handles, no globals. This is the primary scientific output, and
+    it previously existed only inside main()'s output-writing block -- so it could
+    not be exercised without writing TSVs.
+    """
+    merged_regions = regions_module.merge_feature_regions(region_features, gap=region_merge_gap)
+    scored, summary = [], []
+    for reg in merged_regions:
+        feats = reg['features']
+        host = ctg_host_info.get(reg['contig'], {})
+        host_family = host.get('family', '')
+        host_conf = host.get('confidence', '')
+        # a whole-contig foreign feature carries the genome-level host family
+        # (the contig's own dominant family is the foreign donor here)
+        fc_feat = next((f for f in feats if f.get('etype') == 'foreign_contig'), None)
+        if fc_feat:
+            host_family = fc_feat.get('host_family', host_family)
+        # aggregate the evidence across the merged features
+        tax_feats = [f for f in feats if f.get('tax_distance') is not None]
+        donor_feat = max(tax_feats, key=lambda f: f['tax_distance']) if tax_feats else None
+        tax_distance = donor_feat['tax_distance'] if donor_feat else None
+        top_donor_org = donor_feat.get('donor_org', '') if donor_feat else ''
+        top_donor_family = donor_feat.get('donor_family', '') if donor_feat else ''
+        gc_zs = [abs(f['gc_z']) for f in feats if f.get('gc_z') is not None]
+        tetra_zs = [abs(f['tetra_z']) for f in feats if f.get('tetra_z') is not None]
+        gc_z = round(max(gc_zs), 3) if gc_zs else None
+        tetra_z = round(max(tetra_zs), 3) if tetra_zs else None
+        mobility = next((f.get('mobility') for f in feats if f.get('mobility')), '')
+        tsd_flag = any(f.get('tsd') for f in feats)
+        # both nucleotide columns are back-populated by `alienist classify`
+        # (which also re-scores the affected rows with the relation bonus)
+        nucleotide_taxon = ''
+        nucleotide_relation = ''
+        score, call, n_sig, _evidence = regions_module.score_region(
+            tax_distance, host_conf, gc_z, tetra_z, mobility, nucleotide_relation, tsd=tsd_flag)
+        length = reg['end'] - reg['start'] + 1
+        scored.append((score, [reg['contig'], reg['start'], reg['end'], length,
+            ','.join(reg['etypes']), n_sig, top_donor_org, top_donor_family, host_family, host_conf,
+            gc_z if gc_z is not None else '', tetra_z if tetra_z is not None else '',
+            mobility, 'yes' if tsd_flag else '', nucleotide_taxon, nucleotide_relation,
+            tax_distance if tax_distance is not None else '', score, call]))
+        summary.append({'contig': reg['contig'], 'start': reg['start'], 'end': reg['end'],
+                        'call': call, 'confidence': score, 'etypes': reg['etypes'],
+                        'donor': top_donor_family})
+    # rank by fused confidence (descending)
+    rows = [row for _, row in sorted(scored, key=lambda x: x[0], reverse=True)]
+    return rows, summary
+
+
 def main(argv=None):
     argparser = build_parser()
     args = argparser.parse_args(argv)
@@ -817,68 +946,18 @@ def main(argv=None):
     if num_strand_mismatch:
         print(f'WARNING: {num_strand_mismatch} alignment line(s) had a reported strand inconsistent with their coordinates')
 
-    ### Generate auxillary data: (*) taxid<->organism, (*) organism<->taxid maps, (*) taxonomy, saved as taxid -> sID_entry. Can parse taxlevel/lineage from sID_entry['organism_classification']
-    taxid2organism = {}
-    organism2taxid = {}
-    taxids_sID_entry = {}
-    num_organism_taxid_collisions = 0
-    for entry in diamond_idx_hits.values():
-        # get taxid/organism
-        taxid = entry['taxid']
-        organism = entry['organism']
-        taxid2organism[taxid] = organism
-        if organism in organism2taxid and organism2taxid[organism] != taxid:
-            num_organism_taxid_collisions += 1
-        organism2taxid[organism] = taxid
-        # save pointer to sID entry (e.g. for taxonomy) for taxid
-        if not taxid in taxids_sID_entry:
-            taxids_sID_entry[taxid] = swissprot_data[entry['sID']]
-    if num_organism_taxid_collisions:
-        print(f'WARNING: {num_organism_taxid_collisions} organism name(s) map to more than one '
-              'taxid in the metadata; the last-seen taxid is used for each name')
-
-    lineages_data = {} # lineage_entry -> upstream linages, e.g. "francisella" -> francisellaceae,...,bacteria,root
-    for sID in swissprot_data.values():
-        lineage = sID['organism_classification']
-
-        for idx,organism in enumerate(lineage):
-            upstream_lineage = ', '.join(lineage[:idx])
-
-            # save
-            if not organism in lineages_data:
-                lineages_data[organism] = upstream_lineage
-
-    ### Group diamond-entry-idx per organism and per contig
-    ctg_diamond_idxs = defaultdict(set)
-    organism_diamond_idxs = defaultdict(set)
-    for entry_idx,entry in diamond_idx_hits.items():
-        ctg = entry['qname']
-        organism = entry['organism']
-
-        ctg_diamond_idxs[ctg].add(entry_idx)
-        organism_diamond_idxs[organism].add(entry_idx)
-
-    ## Build sorted coordinate index per contig for fast overlap queries during insertion identification
-    # Each entry: (qstart, qend, diamond_idx). Sorted by qstart for bisect.
-    ctg_coord_index = {}
-    for ctg_name, idx_set in ctg_diamond_idxs.items():
-        entries = []
-        for idx in idx_set:
-            e = diamond_idx_hits[idx]
-            entries.append((e['qcoords'][0], e['qcoords'][1], idx))
-        entries.sort()
-        ctg_coord_index[ctg_name] = entries
-    # Pre-extract just the qstart values per contig for bisect_left/bisect_right
-    ctg_coord_starts = {ctg_name: [e[0] for e in entries] for ctg_name, entries in ctg_coord_index.items()}
-
-    ### Per contig, find best assigned organism (one winner) or if there are multiple organisms (secondary candidates exist).
-    ## pre: compute overall (1) identity and (2) numBP across all contigs (will be used e.g. sorting variable below to discriminate between highly similar sequences at each contig)
-    # only the genome-wide bp total is read (get_winner's third sort key); the
-    # per-contig and identity variants were accumulated and never used, and the
-    # per-contig identity list held one float per alignment hit
-    taxids_numBP_mapped_tot = defaultdict(int)
-    for diamond_entry in diamond_idx_hits.values():
-        taxids_numBP_mapped_tot[diamond_entry['taxid']] += diamond_entry['numBP_aligned_noGaps']
+    ### Derive the per-taxid and per-contig lookups
+    _indices = build_indices(diamond_idx_hits, swissprot_data)
+    taxid2organism = _indices.taxid2organism
+    taxids_sID_entry = _indices.taxids_sID_entry
+    lineages_data = _indices.lineages_data
+    ctg_diamond_idxs = _indices.ctg_diamond_idxs
+    ctg_coord_index = _indices.ctg_coord_index
+    ctg_coord_starts = _indices.ctg_coord_starts
+    taxids_numBP_mapped_tot = _indices.taxids_numBP_tot
+    if _indices.num_organism_taxid_collisions:
+        print(f'WARNING: {_indices.num_organism_taxid_collisions} organism name(s) map to more '
+              'than one taxid in the metadata; the last-seen taxid is used for each name')
 
     ctgs_organisms_assignments_data = {}
     # One immutable bundle of the shared lookups, passed explicitly instead of
@@ -1623,55 +1702,13 @@ def main(argv=None):
 
     summary_foreign_regions = []
     if emit_foreign_regions:
-        merged_regions = regions_module.merge_feature_regions(region_features, gap=region_merge_gap)
+        region_rows, summary_foreign_regions = call_foreign_regions(
+            region_features, ctg_host_info, region_merge_gap=region_merge_gap)
         with open(output_path+'/'+output_basename+'.foreign_regions.tsv','w') as nf_fr:
-            header = ['contig','start','end','length','evidence_types','n_evidence',
-                      'top_donor_organism','top_donor_family','host_family','host_confidence',
-                      'gc_z','tetra_z','mobility','tsd','nucleotide_taxon','nucleotide_relation',
-                      'taxonomic_distance','confidence','call']
-            nf_fr.write('\t'.join(header)+'\n')
-            scored_rows = []
-            for reg in merged_regions:
-                feats = reg['features']
-                host = ctg_host_info.get(reg['contig'], {})
-                host_family = host.get('family','')
-                host_conf = host.get('confidence','')
-                # a whole-contig foreign feature carries the genome-level host family
-                # (the contig's own dominant family is the foreign donor here)
-                fc_feat = next((f for f in feats if f.get('etype') == 'foreign_contig'), None)
-                if fc_feat:
-                    host_family = fc_feat.get('host_family', host_family)
-                # aggregate the evidence across the merged features
-                tax_feats = [f for f in feats if f.get('tax_distance') is not None]
-                donor_feat = max(tax_feats, key=lambda f: f['tax_distance']) if tax_feats else None
-                tax_distance = donor_feat['tax_distance'] if donor_feat else None
-                top_donor_org = donor_feat.get('donor_org','') if donor_feat else ''
-                top_donor_family = donor_feat.get('donor_family','') if donor_feat else ''
-                gc_zs = [abs(f['gc_z']) for f in feats if f.get('gc_z') is not None]
-                tetra_zs = [abs(f['tetra_z']) for f in feats if f.get('tetra_z') is not None]
-                gc_z = round(max(gc_zs),3) if gc_zs else None
-                tetra_z = round(max(tetra_zs),3) if tetra_zs else None
-                mobility = next((f.get('mobility') for f in feats if f.get('mobility')), '')
-                tsd_flag = any(f.get('tsd') for f in feats)
-                # both nucleotide columns are back-populated by `alienist classify`
-                # (which also re-scores the affected rows with the relation bonus)
-                nucleotide_taxon = ''
-                nucleotide_relation = ''
-                score, call, n_sig, evidence = regions_module.score_region(
-                    tax_distance, host_conf, gc_z, tetra_z, mobility, nucleotide_relation, tsd=tsd_flag)
-                length = reg['end']-reg['start']+1
-                scored_rows.append((score, [reg['contig'],reg['start'],reg['end'],length,
-                    ','.join(reg['etypes']),n_sig,top_donor_org,top_donor_family,host_family,host_conf,
-                    gc_z if gc_z is not None else '', tetra_z if tetra_z is not None else '',
-                    mobility, 'yes' if tsd_flag else '', nucleotide_taxon, nucleotide_relation,
-                    tax_distance if tax_distance is not None else '', score, call]))
-                summary_foreign_regions.append({'contig':reg['contig'],'start':reg['start'],
-                    'end':reg['end'],'call':call,'confidence':score,'etypes':reg['etypes'],
-                    'donor':top_donor_family})
-            # rank by fused confidence (descending)
-            for _, row in sorted(scored_rows, key=lambda x: x[0], reverse=True):
+            nf_fr.write('\t'.join(FOREIGN_REGION_COLUMNS)+'\n')
+            for row in region_rows:
                 nf_fr.write('\t'.join(map(str,row))+'\n')
-        print(f'Foreign-region caller: {len(merged_regions)} region(s)'
+        print(f'Foreign-region caller: {len(region_rows)} region(s)'
               f' -> {output_basename}.foreign_regions.tsv')
 
     ## Write calls (INS/DEL; large identified insertions are reported separately in .ins.tsv)

@@ -260,3 +260,77 @@ def test_same_family_paralog_yields_no_foreign_region(tmp_path):
                        '--metadata_format', 'tsv']) == 0
     fr = _read(str(out / 'x.foreign_regions.tsv'))
     assert fr == [], f'same-family paralog must not produce a foreign region: {fr}'
+
+
+# ---- call_foreign_regions (pure, extracted from main) ----------------------
+#
+# The primary scientific output. It previously lived inside main()'s
+# output-writing block, so exercising it meant running a parse and reading a TSV.
+
+def _feature(contig, start, end, etype='insertion', **kw):
+    f = {'contig': contig, 'start': start, 'end': end, 'etype': etype}
+    f.update(kw)
+    return f
+
+
+def test_call_foreign_regions_ranks_by_confidence():
+    import alienist.parse as parse
+    features = [
+        _feature('c1', 100, 200, tax_distance=0.9, donor_org='Bacillus',
+                 donor_family='Bacillaceae'),
+        _feature('c1', 5000, 5100, etype='composition', gc_z=2.0),
+    ]
+    host = {'c1': {'family': 'Enterobacteriaceae', 'confidence': 'high'}}
+    rows, summary = parse.call_foreign_regions(features, host)
+
+    assert len(rows) == 2 and len(summary) == 2
+    confidences = [float(r[parse.FOREIGN_REGION_COLUMNS.index('confidence')]) for r in rows]
+    assert confidences == sorted(confidences, reverse=True), 'rows must be ranked by confidence'
+    # the taxonomy-backed region outranks the bare compositional anomaly
+    assert rows[0][parse.FOREIGN_REGION_COLUMNS.index('top_donor_family')] == 'Bacillaceae'
+
+
+def test_call_foreign_regions_merges_features_within_the_gap():
+    import alienist.parse as parse
+    features = [_feature('c1', 100, 200, tax_distance=0.9),
+                _feature('c1', 260, 300, etype='composition', gc_z=3.0)]
+    apart, _ = parse.call_foreign_regions(features, {}, region_merge_gap=0)
+    together, _ = parse.call_foreign_regions(features, {}, region_merge_gap=100)
+    assert len(apart) == 2
+    assert len(together) == 1, 'features within the merge gap become one region'
+    # the merged region spans both features and reports both evidence types
+    row = together[0]
+    assert row[parse.FOREIGN_REGION_COLUMNS.index('start')] == 100
+    assert row[parse.FOREIGN_REGION_COLUMNS.index('end')] == 300
+    assert set(row[parse.FOREIGN_REGION_COLUMNS.index('evidence_types')].split(',')) == \
+        {'insertion', 'composition'}
+
+
+def test_call_foreign_regions_takes_host_family_from_a_whole_contig_feature():
+    # for a foreign contig the contig's own dominant family IS the donor, so the
+    # host family has to come from the genome-level roll-up carried on the feature
+    import alienist.parse as parse
+    features = [_feature('c9', 1, 5000, etype='foreign_contig', tax_distance=0.8,
+                         donor_family='Bacillaceae', host_family='Enterobacteriaceae')]
+    rows, _ = parse.call_foreign_regions(features, {'c9': {'family': 'Bacillaceae',
+                                                          'confidence': 'high'}})
+    assert rows[0][parse.FOREIGN_REGION_COLUMNS.index('host_family')] == 'Enterobacteriaceae'
+
+
+def test_call_foreign_regions_aggregates_the_strongest_signals():
+    import alienist.parse as parse
+    features = [_feature('c1', 100, 200, tax_distance=0.4, donor_family='Weak'),
+                _feature('c1', 120, 220, tax_distance=0.9, donor_family='Strong'),
+                _feature('c1', 130, 210, etype='composition', gc_z=1.0, tetra_z=4.0)]
+    rows, _ = parse.call_foreign_regions(features, {})
+    row = rows[0]
+    # the most distant donor wins, and the largest |z| is reported per signal
+    assert row[parse.FOREIGN_REGION_COLUMNS.index('top_donor_family')] == 'Strong'
+    assert float(row[parse.FOREIGN_REGION_COLUMNS.index('tetra_z')]) == 4.0
+
+
+def test_call_foreign_regions_leaves_nucleotide_columns_for_classify():
+    import alienist.parse as parse
+    rows, _ = parse.call_foreign_regions([_feature('c1', 1, 100, tax_distance=0.9)], {})
+    assert rows[0][parse.FOREIGN_REGION_COLUMNS.index('nucleotide_taxon')] == ''
+    assert rows[0][parse.FOREIGN_REGION_COLUMNS.index('nucleotide_relation')] == ''
