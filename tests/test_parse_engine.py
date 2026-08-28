@@ -230,3 +230,51 @@ def test_run_info_input_checksum_is_deterministic(tmp_path):
                     '--metadata_format', 'tsv'])
         hashes.append(json.loads((out / 'x.run_info.json').read_text())['input_alignment']['sha256'])
     assert hashes[0] == hashes[1]
+
+
+# ---- assigned base pairs are a union, not a per-segment sum -----------------
+#
+# No test asserted an assigned-bp value before, which is why an over-count that
+# could exceed the contig length shipped. These pin the arithmetic end to end.
+
+def test_assigned_bp_never_exceeds_contig_length(tmp_path):
+    import os
+    from _synth import InsertionCase, Organism
+    eco = Organism('Escherichia coli', 100,
+                   ['Bacteria', 'Proteobacteria', 'Gammaproteobacteria',
+                    'Enterobacterales', 'Enterobacteriaceae', 'Escherichia'])
+    bac = Organism('Bacillus subtilis', 200,
+                   ['Bacteria', 'Firmicutes', 'Bacilli', 'Bacillales',
+                    'Bacillaceae', 'Bacillus'])
+    case = InsertionCase()
+    case.add_insertion('ctg1', 'HOSTP', eco, 'DONORP', bac)
+    out = case.run(str(tmp_path))
+
+    contig_len = None
+    for line in open(os.path.join(out.dir, '..', 'genome.fasta')):
+        if not line.startswith('>'):
+            contig_len = len(line.strip())
+            break
+    assert contig_len
+
+    for row in out.query:
+        numbp_uniq = int(row['numBP_uniq'])
+        assert 0 < numbp_uniq <= contig_len, (
+            f"numBP_uniq {numbp_uniq} exceeds the contig length {contig_len}")
+
+
+def test_summary_total_matches_the_sum_of_query_rows(tmp_path):
+    from _synth import InsertionCase, Organism
+    eco = Organism('Escherichia coli', 100,
+                   ['Bacteria', 'Proteobacteria', 'Gammaproteobacteria',
+                    'Enterobacterales', 'Enterobacteriaceae', 'Escherichia'])
+    bac = Organism('Bacillus subtilis', 200,
+                   ['Bacteria', 'Firmicutes', 'Bacilli', 'Bacillales',
+                    'Bacillaceae', 'Bacillus'])
+    case = InsertionCase()
+    case.add_insertion('ctg1', 'HOSTP', eco, 'DONORP', bac)
+    out = case.run(str(tmp_path))
+    expected = sum(int(r['numBP_uniq']) for r in out.query)
+    line = [ln for ln in out.summary.splitlines() if 'Total assigned bp' in ln]
+    assert line, 'summary must report a total assigned bp'
+    assert int(line[0].split()[-1]) == expected

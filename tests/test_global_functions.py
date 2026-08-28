@@ -561,3 +561,35 @@ def test_dedupe_still_collapses_a_genuine_tile_duplicate():
             _blast6('c1', 'P1', 1010, 2005, 200.0)]
     out = gf.dedupe_tiled_hits(rows)
     assert len(out) == 1 and out[0][11] == '200.0'
+
+
+# ---- inclusive union of assigned ranges ------------------------------------
+#
+# computeOvlpRanges_wIdxs emits boundary-to-boundary segments that SHARE their
+# endpoints, so summing each segment's inclusive length counts every join twice
+# and can report more assigned sequence than the contig contains.
+
+def test_union_bp_merges_segments_that_share_an_endpoint():
+    # the shape the winner-range machinery actually produces: 0..30 is 31 bp
+    assert gf.union_bp([(0, 10), (10, 20), (20, 30)]) == 31
+
+
+def test_union_bp_single_and_empty():
+    assert gf.union_bp([(100, 200)]) == 101
+    assert gf.union_bp([]) == 0
+
+
+def test_union_bp_disjoint_and_nested_and_unsorted():
+    assert gf.union_bp([(0, 10), (110, 120)]) == 11 + 11
+    assert gf.union_bp([(100, 200), (120, 150)]) == 101      # nested
+    assert gf.union_bp([(20, 30), (0, 10)]) == 22            # unsorted input
+    assert gf.union_bp([(0, 10), (0, 10)]) == 11             # exact duplicates
+
+
+def test_union_bp_accepts_reversed_bounds():
+    assert gf.union_bp([(30, 20)]) == 11
+
+
+def test_union_bp_never_exceeds_the_covered_extent():
+    ranges = [(1, 500), (400, 900), (890, 1000)]
+    assert gf.union_bp(ranges) == 1000

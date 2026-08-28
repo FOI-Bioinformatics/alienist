@@ -83,6 +83,31 @@ def getRangeOvlp(range1,range2):
     num_bp_ovlp =-( ( max([range1[-1],range2[-1]]) - min(range1[0],range2[0]) ) - ( (range1[-1]-range1[0]) + (range2[-1]-range2[0]) ) )
     return num_bp_ovlp #Return: positive vals = numBPovlp. Neg vals: Distance ranges are apart
 
+### Inclusive base-pair length of a set of possibly-overlapping ranges
+def union_bp(ranges):
+    """Total bp covered by `ranges`, counting shared positions once.
+
+    Ranges are 1-based inclusive `(start, end)` pairs (any iterable whose first
+    and last elements are the bounds). Segments that merely touch -- sharing an
+    endpoint -- are one continuous stretch, which is the usual case here:
+    computeOvlpRanges_wIdxs emits boundary-to-boundary segments, so
+    [(0,10),(10,20),(20,30)] is the single stretch 0..30 = 31 bp, not three
+    stretches of 11. Summing `end-start+1` per segment instead over-counts by one
+    per join and can report more assigned sequence than the contig contains."""
+    spans = sorted((min(r[0], r[-1]), max(r[0], r[-1])) for r in ranges)
+    if not spans:
+        return 0
+    total = 0
+    cur_start, cur_end = spans[0]
+    for start, end in spans[1:]:
+        if start <= cur_end:                 # overlapping or touching
+            cur_end = max(cur_end, end)
+        else:
+            total += cur_end - cur_start + 1
+            cur_start, cur_end = start, end
+    return total + cur_end - cur_start + 1
+
+
 ### dict-init
 def init(inp_dict,key,value):
     if not key in inp_dict:     inp_dict[key] = value

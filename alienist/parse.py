@@ -233,8 +233,11 @@ def get_winner(input_diamond_idxs,expected_ident=90,ident_ignore_thresh=0,exclud
     # Second pass: the winner's merged query ranges and its diamond indices.
     qRanges_winner, diamond_idxs_winner = _winner_ranges(
         input_diamond_idxs, candidate_winner, exclude_ranges_with_taxids)
-    qRanges_winner_numBP = sum(rangee[-1] - rangee[0] + 1
-                               for ranges in qRanges_winner.values() for rangee in ranges)
+    # union, not a per-segment sum: the merged ranges are boundary-to-boundary
+    # segments that share endpoints, so summing each segment's inclusive length
+    # counts every join twice
+    qRanges_winner_numBP = sum(global_functions.union_bp(ranges)
+                               for ranges in qRanges_winner.values())
 
     return {'winner':candidate_winner,'ranges':qRanges_winner,'numBP':qRanges_winner_numBP,
             'diamond_idxs':diamond_idxs_winner,'lca_lineage':lca_lineage,
@@ -1342,9 +1345,7 @@ def main(argv=None):
                 idents_max = round(max(idents),2)
 
                 num_uniqRanges = len(winner_data['ranges'][ctg])
-                numBP_uniqRanges = 0
-                for uniqRange in winner_data['ranges'][ctg]:
-                    numBP_uniqRanges += uniqRange[-1]-uniqRange[0]+1
+                numBP_uniqRanges = global_functions.union_bp(winner_data['ranges'][ctg])
                 # LCA over organisms that tie with the winner on identity (taxonomic ambiguity)
                 lca_str = ', '.join(winner_data.get('lca_lineage') or []) or 'unresolved'
                 num_tied = winner_data.get('num_tied_candidates', 1)
@@ -1370,15 +1371,15 @@ def main(argv=None):
                 summary_organism_numBP[taxid_name] += numBP_uniqRanges
                 summary_organism_contigs[taxid_name].add(ctg)
                 # save numBP/uniqRanges per genus/family
-                global_functions.init(families_numBPs_uniq,family,0)
-                families_numBPs_uniq[family] += numBP_uniqRanges
                 global_functions.init(families_numBPs_uniqRanges,family,[])
                 families_numBPs_uniqRanges[family] += sorted(winner_data['ranges'][ctg],key=lambda x: x[0])
+                # union over the accumulated ranges: two assignment iterations can
+                # cover overlapping stretches, so adding their totals double-counts
+                families_numBPs_uniq[family] = global_functions.union_bp(families_numBPs_uniqRanges[family])
 
-                global_functions.init(genuses_numBPs_uniq,genus,0)
-                genuses_numBPs_uniq[genus] += numBP_uniqRanges
                 global_functions.init(genuses_numBPs_uniqRanges,genus,[])
                 genuses_numBPs_uniqRanges[genus] += sorted(winner_data['ranges'][ctg],key=lambda x: x[0])
+                genuses_numBPs_uniq[genus] = global_functions.union_bp(genuses_numBPs_uniqRanges[genus])
             # remember the host (dominant winner) for the foreign-region caller
             if ctg_host['numBP'] >= 0:
                 ctg_host_info[ctg] = ctg_host
