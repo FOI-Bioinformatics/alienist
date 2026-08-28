@@ -967,7 +967,7 @@ def main(argv=None):
     ## Function to call INS/DEL given alignment between two sequences (now in global_functions for testability)
     get_seq2_content_ranges_in_seq1_gaps = global_functions.get_seq2_content_ranges_in_seq1_gaps
 
-    for ctg,assignment_data in ctgs_organisms_assignments_data.items():
+    for assignment_data in ctgs_organisms_assignments_data.values():
         ##
         ## Init placeholders for INS/DEL calls
         assignment_data['INS_short'] = []
