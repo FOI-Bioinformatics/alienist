@@ -6,6 +6,63 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.7.1] - 2026-08-28
+
+Maintainability work following the same audit as 1.7.0. Output-neutral: a golden
+characterization suite compares every file `parse` writes, byte for byte, and it
+is unchanged throughout — that is the release's central claim.
+
+### Fixed
+- **`parse` output no longer depends on the worker count.** `imap_unordered`
+  yields in completion order and results were stored as they arrived, so with
+  `--threads > 1` the contig order in `.ins.tsv` and `.summary.txt` differed from
+  the sequential path — and, being scheduling dependent, between runs. Found by
+  the new `--threads 1` vs `--threads 2` equality test on its first CI run.
+  Linux only; macOS falls back to sequential.
+- **Six `parse` options were unreachable through `screen`**
+  (`--composition_background`, `--composition_local_span`,
+  `--composition_informative`, `--composition_score`, `--composition_zthreshold`,
+  `--no_foreign_regions`), because `screen` hand-redeclared the forwarded set.
+  They are now declared once and shared, with the forwarding list derived from
+  the definitions.
+
+### Testing
+- **Golden characterization suite**: seven scenarios covering drifted
+  coordinates, minus-strand donors, target-site duplications with a partial
+  donor, unidentified insertions, organism conflicts and rank-aware runs. Whole
+  files, not selected fields. It caught two defects during this release — a
+  silent behaviour change during a lint sweep, and the worker-count bug above.
+- The tautological calibration guard is replaced by an independent oracle plus a
+  real `parse` -> `calibrate` contract test; several assertions that could not
+  fail (help-text substrings for a default, `<= 0.35` satisfied by 0.0, a
+  coverage comparison that could not distinguish "dropped" from "imputed") are
+  tightened; output headers are pinned; the determinism test covers every file.
+- `ruff` runs in CI. It was absent entirely, which is why the audit found unused
+  imports, dead parameters and a mutable default by hand.
+
+### Changed
+- `parse.main()`'s ten module globals are replaced by an explicit `ParseContext`.
+  Parse is now reentrant, the 15 `raising=False` monkeypatches (which could not
+  detect a rename) are gone, and passing state explicitly is a prerequisite for
+  restoring `--threads` on macOS.
+- Two pure functions extracted from `main()`: `build_indices` and
+  `call_foreign_regions`, the latter being the primary scientific output, which
+  previously could not be exercised without writing TSVs. `main()`: 1416 -> 1334
+  lines, complexity 190 -> 172.
+- Two quadratic scans bounded with indices: the insertion-candidate search
+  (0.24 s -> 0.6 ms on a synthetic dense contig) and the composition-window
+  corroboration. Both verified equivalent to the linear form over thousands of
+  random layouts.
+- ~150 lines of dead code removed, one commit each; shared readers replace
+  duplicated ones; 15 import shims deleted.
+
+### Documentation
+- `CLAUDE.md` described the composition scan as opt-in in two places (default-on
+  since 1.5), carried a stale module size and omitted the nucleotide columns.
+- The region-calibration note now states that 0.3 ships where its table shows the
+  0.55 code default. Input formats moved from string literals inside `parse.py`
+  to `docs/input-formats.md`.
+
 ## [1.7.0] - 2026-08-28
 
 Correctness release following an independent audit of v1.6.0, which was itself an
@@ -396,7 +453,8 @@ findings were fixed across seven staged changes.
   `alienist` Python package replace the former names, with no backward-compatible
   aliases retained.
 
-[Unreleased]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.7.0...HEAD
+[Unreleased]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.7.1...HEAD
+[1.7.1]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.4.0...v1.5.0
