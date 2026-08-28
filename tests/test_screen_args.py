@@ -13,6 +13,11 @@ from alienist import screen as screen_mod
 
 
 def _args(**overrides):
+    # NOTE: this hand-built Namespace cannot track screen's real parser -- when
+    # --parse_threads was added, every test using it broke with AttributeError
+    # while the real-parser contract tests below kept passing meaningfully.
+    # Defaults are seeded from the real parser so new options cannot silently
+    # diverge; only the values the tests care about are overridden.
     base = dict(query='q.fasta', database='db.dmnd', fast_database=None,
                 metadata='meta.tsv', output='out', basename='b', threads=None,
                 fast_sensitivity='fast', sensitive_sensitivity='very-sensitive',
@@ -24,8 +29,11 @@ def _args(**overrides):
                 min_donor_identity=None, lca_margin=None, min_ins_del_size=None,
                 region_merge_gap=None, composition_window=None,
                 composition_step=None, composition_fdr=None)
-    base.update(overrides)
-    return argparse.Namespace(**base)
+    seeded = vars(screen_mod.build_parser().parse_args(
+        ['-q', 'q.fasta', '-d', 'db.dmnd', '-s', 'meta.tsv', '-o', 'out']))
+    seeded.update(base)
+    seeded.update(overrides)
+    return argparse.Namespace(**seeded)
 
 
 # ---- pass 1: tiling makes the per-query cap per-region ---------------------
@@ -73,11 +81,22 @@ def test_final_parse_forwards_each_option(name, value, expected):
     assert flag in cmd and cmd[cmd.index(flag) + 1] == expected
 
 
-def test_final_parse_forwards_threads_to_parse():
-    # the final parse previously always ran single-threaded: --threads only
-    # reached align
-    cmd = screen_mod.final_parse_args(_args(threads=6), 'merged.blast')
-    assert cmd[cmd.index('--threads') + 1] == '6'
+def test_diamond_threads_do_not_become_parse_workers():
+    # --threads is a DIAMOND setting. parse's --threads forks that many processes
+    # after the metadata database is loaded, so forwarding a DIAMOND-sized value
+    # (screen --threads 64) could exhaust memory on a large database.
+    cmd = screen_mod.final_parse_args(_args(threads=64, parse_threads=None), 'merged.blast')
+    assert '--threads' not in cmd
+
+
+def test_parse_threads_is_forwarded_when_asked_for():
+    cmd = screen_mod.final_parse_args(_args(threads=64, parse_threads=4), 'merged.blast')
+    assert cmd[cmd.index('--threads') + 1] == '4'
+
+
+def test_diamond_threads_still_reach_the_alignment_pass():
+    cmd = screen_mod.pass1_align_args(_args(threads=64), 'db.dmnd', 'p1.blast')
+    assert cmd[cmd.index('--threads') + 1] == '64'
 
 
 def test_final_parse_keeps_composition_and_roi_flags():

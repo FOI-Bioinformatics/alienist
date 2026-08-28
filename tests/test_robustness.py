@@ -255,3 +255,43 @@ def test_tiling_guard_rejects_negative_overlap():
     # a negative overlap makes the step exceed the tile, leaving unaligned gaps
     fatal, _ = align_mod.tiling_feature_guard(50000, -100)
     assert fatal is not None and 'non-negative' in fatal
+
+
+def test_tile_auto_does_not_override_an_explicit_overlap(tmp_path, monkeypatch, caplog):
+    # --tile auto used to reassign tile_overlap unconditionally, silently
+    # discarding a value the user chose for their largest expected feature
+    import logging
+    from alienist import align as align_mod
+    q = tmp_path / 'q.fasta'
+    q.write_text('>c1\n' + 'ACGT' * 30000 + '\n')      # long enough that auto tiles
+    db = tmp_path / 'db.dmnd'; db.write_text('x')
+    out = tmp_path / 'out.blast'
+
+    def fake_run(cmd, **kwargs):
+        # DIAMOND writes to whatever --out names (the per-tile file when tiling);
+        # other calls (e.g. `diamond version` for provenance) have no --out
+        if '--out' in cmd:
+            open(cmd[cmd.index('--out') + 1], 'w').close()
+        class R:
+            returncode = 0
+            stdout = 'diamond version 2.1.9'
+            stderr = ''
+        return R()
+
+    monkeypatch.setattr(align_mod.subprocess, 'run', fake_run)
+    monkeypatch.setattr(align_mod.shutil, 'which', lambda name: '/usr/bin/diamond')
+    with caplog.at_level(logging.WARNING, logger='alienist.align'):
+        rc = align_mod.main(['-q', str(q), '-d', str(db), '-o', str(out),
+                             '--tile', 'auto', '--tile_overlap', '9000'])
+    assert rc == 0
+    assert any('keeping the explicit --tile_overlap 9000' in r.message
+               for r in caplog.records), [r.message for r in caplog.records]
+
+
+def test_screen_rejects_a_bad_foreign_rank_threshold():
+    # a typo used to survive the entire fast pass and only fail when parse ran
+    from alienist import screen as screen_mod
+    with pytest.raises(SystemExit):
+        screen_mod.build_parser().parse_args(
+            ['-q', 'q', '-d', 'd', '-s', 's', '-o', 'o',
+             '--foreign_rank_threshold', 'familly'])

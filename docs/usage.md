@@ -154,8 +154,11 @@ alienist cluster --input uniprot_trembl.fasta.gz --output trembl_rep.dmnd --appr
 `screen` runs `align` and `parse` internally and forwards an explicit subset of
 their options to the final analysis: `--taxdump`, `--foreign_rank_threshold`,
 `--expected_ident`, `--min_donor_identity`, `--lca_margin`, `--min_ins_del_size`,
-`--region_merge_gap`, `--composition_window/step/fdr`, `--threads`, and (for the
-nucleotide layer) `--scaled`/`--ksize`. Other `align`/`parse` options keep their
+`--region_merge_gap`, `--composition_window/step/fdr`, and (for the nucleotide
+layer) `--scaled`/`--ksize`. `--threads` sets DIAMOND's thread count for both
+alignment passes; the parse steps take their worker count from the separate
+`--parse_threads`, because parse forks after loading the metadata database and a
+DIAMOND-sized value there can exhaust memory on a large database. Other `align`/`parse` options keep their
 defaults inside `screen`; run the passes separately when finer control is needed.
 
 The fast pass tiles the assembly by default (`--fast_tile auto`): DIAMOND's hit

@@ -31,9 +31,11 @@ from Bio import SeqIO
 
 try:
     from alienist import global_functions
+    from alienist import taxonomy as taxonomy_module
     from alienist.classify import sourmash_available
 except ImportError:
     import global_functions
+    import taxonomy as taxonomy_module
     from classify import sourmash_available
 
 
@@ -111,8 +113,12 @@ def final_parse_args(args, merged_blast):
            '--query', args.query, '--metadata_format', args.metadata_format]
     if args.do_not_split_id:
         cmd.append('--do_not_split_id')
-    if args.threads is not None:
-        cmd += ['--threads', str(args.threads)]
+    # --threads is a DIAMOND setting; parse's --threads forks that many worker
+    # processes AFTER the metadata dict and hit index are built, so forwarding a
+    # DIAMOND-sized value (e.g. 64) can exhaust memory on a large database.
+    # The parse worker count is a separate, explicit decision.
+    if args.parse_threads is not None:
+        cmd += ['--threads', str(args.parse_threads)]
     for name in PASSTHROUGH_PARSE_OPTIONS:
         value = getattr(args, name)
         if value is not None:
@@ -157,7 +163,8 @@ def build_parser():
     argparser.add_argument('-s', '--metadata', required=True, help='Path to metadata database for the parse step (.sql/.dat/.tsv)')
     argparser.add_argument('-o', '--output', required=True, help='Path to output folder')
     argparser.add_argument('-b', '--basename', required=False, default='out', help='Basename for output files (default: "out")')
-    argparser.add_argument('-t', '--threads', required=False, default=None, type=int, help='Threads for DIAMOND (default: all cores)')
+    argparser.add_argument('-t', '--threads', required=False, default=None, type=int, help='Threads for DIAMOND, in both alignment passes (default: all cores)')
+    argparser.add_argument('--parse_threads', required=False, default=None, type=int, help='Worker processes for the parse steps. Separate from --threads because parse forks after loading the metadata database, so a DIAMOND-sized thread count can exhaust memory (default: parse\'s own default of 1)')
 
     argparser.add_argument('--fast_sensitivity', required=False, default='fast',
                            choices=('fast', 'default', 'mid-sensitive', 'sensitive', 'more-sensitive', 'very-sensitive', 'ultra-sensitive'),
@@ -180,7 +187,7 @@ def build_parser():
     # options forwarded verbatim to the final parse when given (see parse --help for
     # semantics; defaults are parse's own)
     argparser.add_argument('--taxdump', required=False, default=None, help='Passed to parse: NCBI taxdump directory for rank-aware family/genus resolution and graded foreign calls')
-    argparser.add_argument('--foreign_rank_threshold', required=False, default=None, help='Passed to parse (needs --taxdump): divergence rank at or above which an insertion is called foreign')
+    argparser.add_argument('--foreign_rank_threshold', required=False, default=None, choices=tuple(taxonomy_module.STANDARD_RANKS), help='Passed to parse (needs --taxdump): divergence rank at or above which an insertion is called foreign')
     argparser.add_argument('--expected_ident', required=False, default=None, type=float, help='Passed to parse: minimum identity threshold for organism assignment')
     argparser.add_argument('--min_donor_identity', required=False, default=None, type=float, help='Passed to parse: minimum identity for secondary (non-host) organism candidates')
     argparser.add_argument('--lca_margin', required=False, default=None, type=float, help='Passed to parse: identity margin for the per-contig LCA tie set')
@@ -226,6 +233,8 @@ def main(argv=None):
             return 1
 
     threads_args = ['--threads', str(args.threads)] if args.threads is not None else []
+    parse_threads_args = (['--threads', str(args.parse_threads)]
+                          if args.parse_threads is not None else [])
     common_parse_format = ['--metadata_format', args.metadata_format]
     if args.do_not_split_id:
         common_parse_format += ['--do_not_split_id']
@@ -265,7 +274,7 @@ def main(argv=None):
     # full genome context, in the final parse) and it has no --query here anyway
     rc = _run_module('parse', ['-i', pass1_blast, '-s', args.metadata, '-o', pass1_parse_dir,
                                '-b', 'p1', '--emit_ins_regions', '--no_composition_scan']
-                     + common_parse_format + threads_args).returncode
+                     + common_parse_format + parse_threads_args).returncode
     if rc != 0:
         log.error('Parsing of the fast pass failed')
         return rc
