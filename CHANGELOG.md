@@ -6,6 +6,65 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-08-28
+
+Correctness release following an independent audit of v1.6.0, which was itself an
+audit-remediation release authored and self-reviewed by one agent. That review
+found the previous release had introduced regressions of its own. Measurements
+and two withdrawn claims are recorded in `docs/2026-08-28-v170-remediation.md`.
+
+### Output changes (re-running is recommended)
+- **Family and genus assigned-bp totals in `.query_conflicts.tsv` get smaller.**
+  Those roll-ups concatenate ranges from several assignment iterations, which can
+  overlap, and the totals were added per iteration rather than unioned, so
+  overlapping stretches were counted twice. Measured across the five benchmark
+  genomes: 804 bp of double-counted assignment removed (e.g. Sakai's
+  *Enterobacteriaceae* 1,973,359 -> 1,973,239 bp). Every other output file is
+  byte-identical on all five cases; no call, coordinate or confidence moves.
+- **Tiled alignments may gain loci.** The tiled de-duplication could delete real
+  alignments (below); assemblies containing the affected pattern will report more
+  hits. Not measurable above DIAMOND's own run-to-run variation on the benchmark.
+
+### Fixed
+- **Tiled de-duplication deleted real alignments.** Clusters adopted the winning
+  row's span as their comparison key, so a cluster walked along the contig: three
+  HSPs of one subject where each overlaps its neighbour collapsed to a single row,
+  though the outer two share 1 bp and are distinct loci. An ortholog family or
+  tandem array hit across tiles is exactly this shape, and the loss was also
+  order-dependent. Reachable by default since `screen` began tiling its fast pass.
+  Clusters now keep a frozen anchor span and a row joins the cluster it overlaps
+  most, with deterministic ordering.
+- **`screen --threads` became a parse fork count.** The flag is a DIAMOND setting,
+  but it was forwarded to `parse`, which forks that many workers after loading the
+  metadata database; `screen --threads 64` could exhaust memory on a large
+  database. A separate `--parse_threads` now sets the parse worker count.
+- **`classify` crashed on a stray tab.** Back-population read the region TSV
+  without `restkey` and wrote it with the raising `extrasaction`, so one tab in a
+  free-text column raised `ValueError` after sourmash had already run. It also
+  left `n_evidence` disagreeing with the re-scored `confidence`, rewrote the file
+  with CRLF where parse writes LF, and skipped old-schema files silently.
+- **`calibrate`'s read-only fallback caught the wrong exception** — only
+  `PermissionError`, while a read-only filesystem raises bare `OSError`/`EROFS`,
+  so the fallback never ran.
+- **`--tile auto` discarded an explicit `--tile_overlap`**, and
+  `screen --foreign_rank_threshold` accepted a typo that only failed after the
+  full fast pass.
+- **`report` showed nothing for a skipped checksum**, making an input above the
+  5 GiB cap look as though provenance had never been enabled.
+
+### Testing
+- New `tests/conftest.py` isolates the calibration overlay. `STAT_PARAMS` is built
+  at import and a user overlay wins, so `calibrate --write_calibration` on a
+  read-only install silently changed the parameters every later test asserted
+  against -- and would have moved the operating point under the benchmark.
+- `tests/test_realdata.py` now finds a Swiss-Prot database instead of defaulting
+  to one fixed path. It had not run since before v1.6.0, and it is the only suite
+  asserting authentic ground truth; it passes.
+- Contract tests build screen's and parse's real parsers instead of a hand-built
+  namespace, and the `align --max_target_seqs` default is asserted from the parser
+  rather than from help text.
+- Registered pytest markers and `-ra`, so gated tests state why they skipped.
+
 ## [1.6.0] - 2026-08-17
 
 Release-hardening from a full functionality audit (three parallel reviews of the
@@ -337,7 +396,8 @@ findings were fixed across seven staged changes.
   `alienist` Python package replace the former names, with no backward-compatible
   aliases retained.
 
-[Unreleased]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.7.0...HEAD
+[1.7.0]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.3.1...v1.4.0
