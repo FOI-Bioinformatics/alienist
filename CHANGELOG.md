@@ -6,6 +6,43 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.7.2] - 2026-08-28
+
+Completes the `parse.main()` decomposition. `main()` is now 574 lines at
+cyclomatic complexity 75, from 1416 lines at complexity 190 before this work.
+
+### Output changes
+- **Donor ties are broken deterministically.** Two strains of one protein
+  routinely align identically over a short insert. The winner used to be
+  whichever candidate the scan reached first, so the reported donor flipped when
+  the candidate search was bounded on the left for performance in 1.7.1 (on the
+  benchmark: `HSLU_FRATN` -> `HSLU_FRATW`). Ties now resolve on
+  (identity, bitscore) then the lexicographically smaller subject ID. Only the
+  named strain changes -- coordinates, family, genus, confidence and the call are
+  unaffected.
+
+### Changed
+- Seven further seams extracted from `main()`: `detect_metadata_format`,
+  `collect_subject_ids`, `load_metadata` plus three per-format loaders,
+  `parse_diamond_hits`, `render_run_summary`, `build_assignment_outputs` and
+  `detect_insertions_deletions`.
+- `build_assignment_outputs` splits computation from writing. Four structures the
+  rest of the pipeline depends on -- per-contig host info and extent, the
+  genome-level family roll-up, and the foreign-region caller's candidate features
+  -- were previously computed as a side effect of writing three TSVs, so nothing
+  downstream could be reached without producing files.
+- Three more CLI exit codes returned from library-depth logic are replaced by
+  exceptions (`MetadataError`, `DiamondFormatError`) that `main()` converts once.
+- `parse_diamond_hits`' warning cap was a hard-coded local shadowing what is now
+  a parameter.
+
+### Testing
+- 27 new tests reaching logic that previously required a full end-to-end run,
+  including the `.dat` metadata loader, which had none: the suite only ever fed
+  `.dat` to `uniprot_to_sqlite` and handed `parse` the resulting `.sql`.
+- A golden scenario with tied donors, plus a direct order-independence test. No
+  fixture had a tie, which is why the 1.7.1 change looked neutral.
+
 ## [1.7.1] - 2026-08-28
 
 Maintainability work following the same audit as 1.7.0. Output-neutral: a golden
@@ -453,7 +490,8 @@ findings were fixed across seven staged changes.
   `alienist` Python package replace the former names, with no backward-compatible
   aliases retained.
 
-[Unreleased]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.7.1...HEAD
+[Unreleased]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.7.2...HEAD
+[1.7.2]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.7.1...v1.7.2
 [1.7.1]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.5.0...v1.6.0
