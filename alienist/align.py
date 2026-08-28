@@ -143,7 +143,7 @@ def build_parser():
     # Fast whole-genome mode: tile long contigs so the per-query cap applies per tile (per region),
     # giving per-gene coverage without an exhaustive search over a single huge contig.
     argparser.add_argument('--tile',required=False,default=None,help='Tile contigs into windows of this many bp and align each tile, remapping hits back to genome coordinates. Makes whole-genome alignment fast with per-region coverage. An integer sets the tile size (recommended ~50000 for bacterial genomes); "auto" picks a size from the genome (50000/5000, skipped when no contig exceeds one tile) (default: off)')
-    argparser.add_argument('--tile_overlap',required=False,default=5000,type=int,help='Overlap (bp) between adjacent tiles. This is the largest feature the tiling guarantees to keep intact: a gene or insertion up to this length is always fully contained in at least one tile, but anything longer that crosses a boundary may be split and missed. Set it above the largest expected gene+insertion (default: 5000)')
+    argparser.add_argument('--tile_overlap',required=False,default=None,type=int,help='Overlap (bp) between adjacent tiles (default: 5000). This is the largest feature the tiling guarantees to keep intact: a gene or insertion up to this length is always fully contained in at least one tile, but anything longer that crosses a boundary may be split and missed. Set it above the largest expected gene+insertion (default: 5000)')
     # Performance / resource knobs (most relevant for large databases such as full TrEMBL)
     argparser.add_argument('--block_size',required=False,default=None,type=float,help='DIAMOND block size (-b), GB of query processed per block. Larger is faster but uses more RAM (default: DIAMOND default)')
     argparser.add_argument('--index_chunks',required=False,default=None,type=int,help='DIAMOND index chunks (-c). Fewer chunks (e.g. 1) is faster but uses more RAM (default: DIAMOND default)')
@@ -192,7 +192,10 @@ def main(argv=None):
     # resolve --tile (an integer, "auto", or off) as part of input validation, before the
     # external-tool check, so a bad --tile value is reported regardless of DIAMOND presence
     tile_size = None
-    tile_overlap = args.tile_overlap
+    # None means "not specified", so `--tile auto` may choose; an explicit value
+    # is always honoured (auto used to silently overwrite it)
+    tile_overlap_explicit = args.tile_overlap is not None
+    tile_overlap = args.tile_overlap if tile_overlap_explicit else _TILE_AUTO_OVERLAP
     seqs = None
     if args.tile is not None:
         seqs = _read_fasta(query_file_path)
@@ -201,7 +204,11 @@ def main(argv=None):
             if tile_size is None:
                 log.info('--tile auto: no contig exceeds a single tile; aligning whole (no tiling)')
             else:
-                tile_overlap = auto_overlap
+                if tile_overlap_explicit and auto_overlap != tile_overlap:
+                    log.warning(f'--tile auto would use overlap {auto_overlap}, keeping the '
+                                f'explicit --tile_overlap {tile_overlap}')
+                else:
+                    tile_overlap = auto_overlap
                 log.info(f'--tile auto: tile={tile_size} overlap={tile_overlap}')
         else:
             try:
