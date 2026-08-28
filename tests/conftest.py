@@ -80,3 +80,63 @@ def _restore_parse_globals():
                 delattr(parse, name)
         else:
             setattr(parse, name, value)
+
+
+# ---- gate visibility -------------------------------------------------------
+#
+# Parts of this suite only run when an external dependency or an opt-in variable
+# is present: DIAMOND, sourmash, plotly, a Swiss-Prot database, a fork-capable
+# platform. `-ra` lists each skip individually, which on a full run scrolls past
+# and reads as noise. What a developer actually needs to know is one line: which
+# capabilities were exercised at all. A green run with sourmash absent is a
+# weaker result than a green run with it present, and nothing said so.
+
+def _probe(kind, name):
+    if kind == 'import':
+        import importlib.util
+        return importlib.util.find_spec(name) is not None
+    if kind == 'binary':
+        import shutil
+        return shutil.which(name) is not None
+    if kind == 'fork':
+        # parse only forks where fork is the default start method; macOS is
+        # short-circuited to sequential, so 'posix exists' is the wrong question
+        import multiprocessing
+        return multiprocessing.get_start_method(allow_none=False) == 'fork'
+    return bool(os.environ.get(name))
+
+
+#: (marker, label, probe) -- the probe is what makes the roll-up honest. Several
+#: gates use pytest.importorskip rather than a marker, so counting marked tests
+#: alone would report nothing at all for them, which is the blind spot this hook
+#: exists to close.
+_GATES = (
+    ('diamond', 'DIAMOND binary', ('binary', 'diamond')),
+    ('sourmash', 'sourmash CLI', ('binary', 'sourmash')),
+    ('plotly', 'plotly (report extra)', ('import', 'plotly')),
+    ('realdata', 'real Swiss-Prot run (ALIENIST_REALDATA)', ('env', 'ALIENIST_REALDATA')),
+    ('linux_only', 'fork-based multiprocessing', ('fork', '')),
+)
+
+
+def pytest_terminal_summary(terminalreporter):
+    """One line per optional gate: was the capability present, and what ran."""
+    counts = {}
+    for outcome in ('passed', 'skipped'):
+        for report in terminalreporter.stats.get(outcome, []):
+            for marker, _label, _probe_spec in _GATES:
+                if marker in report.keywords:
+                    counts.setdefault(marker, {'passed': 0, 'skipped': 0})[outcome] += 1
+
+    terminalreporter.write_sep('-', 'optional test gates')
+    for marker, label, probe_spec in _GATES:
+        present = _probe(*probe_spec)
+        seen = counts.get(marker, {'passed': 0, 'skipped': 0})
+        state = 'present' if present else 'ABSENT'
+        detail = ''
+        if seen['passed'] or seen['skipped']:
+            detail = f" -- {seen['passed']} ran, {seen['skipped']} skipped"
+        terminalreporter.write_line(f'  {label}: {state}{detail}')
+    if not all(_probe(*spec) for _m, _l, spec in _GATES):
+        terminalreporter.write_line(
+            '  (a green run with a gate ABSENT covers less than one without)')
