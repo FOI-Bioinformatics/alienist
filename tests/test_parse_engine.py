@@ -297,3 +297,66 @@ def test_hit_exactly_at_expected_ident_is_assigned():
     winner = parse.get_winner(ctx, set(entries), expected_ident=90)
     assert winner is not False, 'a hit exactly at --expected_ident must be assigned'
     assert winner['winner'] == 1
+
+
+# ---- build_indices (pure, extracted from main) -----------------------------
+#
+# These lookups were built inline in main(), so exercising them meant running a
+# whole parse. As a pure function they can be checked directly.
+
+def _hit(idx, ctg, taxid, organism, sID, qstart, qend, numbp):
+    return {'idx': idx, 'qname': ctg, 'taxid': taxid, 'organism': organism,
+            'sID': sID, 'qcoords': [qstart, qend], 'numBP_aligned_noGaps': numbp}
+
+
+def _meta(lineage, seqlen=100):
+    return {'organism_classification': lineage, 'sequence_length': seqlen}
+
+
+def test_build_indices_groups_by_contig_and_taxid():
+    hits = {
+        'd0': _hit('d0', 'ctg1', 1, 'E. coli', 'P1', 100, 200, 100),
+        'd1': _hit('d1', 'ctg1', 1, 'E. coli', 'P1', 300, 400, 100),
+        'd2': _hit('d2', 'ctg2', 2, 'B. subtilis', 'P2', 50, 150, 80),
+    }
+    meta = {'P1': _meta(['Bacteria', 'Proteobacteria', 'Escherichia']),
+            'P2': _meta(['Bacteria', 'Firmicutes', 'Bacillus'])}
+    idx = parse.build_indices(hits, meta)
+
+    assert idx.ctg_diamond_idxs['ctg1'] == {'d0', 'd1'}
+    assert idx.ctg_diamond_idxs['ctg2'] == {'d2'}
+    assert idx.taxid2organism == {1: 'E. coli', 2: 'B. subtilis'}
+    assert idx.taxids_numBP_tot == {1: 200, 2: 80}
+
+
+def test_build_indices_coordinate_index_is_sorted_for_bisect():
+    hits = {
+        'd0': _hit('d0', 'ctg1', 1, 'E', 'P1', 900, 1000, 50),
+        'd1': _hit('d1', 'ctg1', 1, 'E', 'P1', 100, 200, 50),
+        'd2': _hit('d2', 'ctg1', 1, 'E', 'P1', 500, 600, 50),
+    }
+    idx = parse.build_indices(hits, {'P1': _meta(['Bacteria', 'Fam', 'Gen'])})
+    starts = idx.ctg_coord_starts['ctg1']
+    assert starts == sorted(starts), 'the coordinate index must be sorted for bisect'
+    assert starts == [100, 500, 900]
+    assert [e[0] for e in idx.ctg_coord_index['ctg1']] == starts
+
+
+def test_build_indices_lineage_map_gives_upstream_lineage():
+    hits = {'d0': _hit('d0', 'c', 1, 'E', 'P1', 1, 10, 10)}
+    meta = {'P1': _meta(['Bacteria', 'Proteobacteria', 'Enterobacteriaceae', 'Escherichia'])}
+    idx = parse.build_indices(hits, meta)
+    assert idx.lineages_data['Escherichia'] == 'Bacteria, Proteobacteria, Enterobacteriaceae'
+    assert idx.lineages_data['Bacteria'] == ''
+
+
+def test_build_indices_counts_organism_taxid_collisions():
+    # one organism name mapping to two taxids is a metadata inconsistency worth
+    # surfacing; the last-seen taxid wins
+    hits = {
+        'd0': _hit('d0', 'c', 1, 'Ambiguous sp.', 'P1', 1, 10, 10),
+        'd1': _hit('d1', 'c', 2, 'Ambiguous sp.', 'P2', 20, 30, 10),
+    }
+    meta = {'P1': _meta(['Bacteria', 'F', 'G']), 'P2': _meta(['Bacteria', 'F', 'G'])}
+    idx = parse.build_indices(hits, meta)
+    assert idx.num_organism_taxid_collisions == 1

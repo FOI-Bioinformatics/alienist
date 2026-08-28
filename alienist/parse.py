@@ -402,6 +402,74 @@ def build_parser():
     return argparser
 
 
+@dataclass(frozen=True)
+class Indices:
+    """Lookups derived from the parsed alignment, built once per run."""
+    taxid2organism: dict        # taxid -> organism name
+    taxids_sID_entry: dict      # taxid -> a representative metadata entry
+    lineages_data: dict         # lineage name -> its upstream lineage, comma-joined
+    ctg_diamond_idxs: dict      # contig -> set of alignment indices
+    ctg_coord_index: dict       # contig -> [(qstart, qend, idx), ...] sorted by qstart
+    ctg_coord_starts: dict      # contig -> [qstart, ...] for bisect
+    taxids_numBP_tot: dict      # taxid -> total mapped bp, genome-wide
+    num_organism_taxid_collisions: int
+
+
+def build_indices(diamond_idx_hits, swissprot_data):
+    """Derive every per-taxid and per-contig lookup the analysis needs.
+
+    Pure: depends only on its arguments, so it can be tested without running a
+    parse. Extracted from main(), where these structures were built inline and
+    were only reachable by running the whole pipeline end to end.
+    """
+    taxid2organism = {}
+    organism2taxid = {}
+    taxids_sID_entry = {}
+    num_organism_taxid_collisions = 0
+    for entry in diamond_idx_hits.values():
+        taxid = entry['taxid']
+        organism = entry['organism']
+        taxid2organism[taxid] = organism
+        if organism in organism2taxid and organism2taxid[organism] != taxid:
+            num_organism_taxid_collisions += 1
+        organism2taxid[organism] = taxid
+        if taxid not in taxids_sID_entry:
+            taxids_sID_entry[taxid] = swissprot_data[entry['sID']]
+
+    # lineage name -> everything above it, e.g. "Francisella" -> "Bacteria, ..., Francisellaceae"
+    lineages_data = {}
+    for sID in swissprot_data.values():
+        lineage = sID['organism_classification']
+        for idx, organism in enumerate(lineage):
+            if organism not in lineages_data:
+                lineages_data[organism] = ', '.join(lineage[:idx])
+
+    ctg_diamond_idxs = defaultdict(set)
+    for entry_idx, entry in diamond_idx_hits.items():
+        ctg_diamond_idxs[entry['qname']].add(entry_idx)
+
+    # sorted (qstart, qend, idx) per contig, for the bisect-driven overlap queries
+    # during insertion identification
+    ctg_coord_index = {}
+    for ctg_name, idx_set in ctg_diamond_idxs.items():
+        entries = sorted((diamond_idx_hits[idx]['qcoords'][0],
+                          diamond_idx_hits[idx]['qcoords'][1], idx) for idx in idx_set)
+        ctg_coord_index[ctg_name] = entries
+    ctg_coord_starts = {ctg_name: [e[0] for e in entries]
+                        for ctg_name, entries in ctg_coord_index.items()}
+
+    # genome-wide mapped bp per taxid (get_winner's third sort key)
+    taxids_numBP_tot = defaultdict(int)
+    for entry in diamond_idx_hits.values():
+        taxids_numBP_tot[entry['taxid']] += entry['numBP_aligned_noGaps']
+
+    return Indices(taxid2organism=taxid2organism, taxids_sID_entry=taxids_sID_entry,
+                   lineages_data=lineages_data, ctg_diamond_idxs=ctg_diamond_idxs,
+                   ctg_coord_index=ctg_coord_index, ctg_coord_starts=ctg_coord_starts,
+                   taxids_numBP_tot=taxids_numBP_tot,
+                   num_organism_taxid_collisions=num_organism_taxid_collisions)
+
+
 def main(argv=None):
     argparser = build_parser()
     args = argparser.parse_args(argv)
@@ -817,68 +885,18 @@ def main(argv=None):
     if num_strand_mismatch:
         print(f'WARNING: {num_strand_mismatch} alignment line(s) had a reported strand inconsistent with their coordinates')
 
-    ### Generate auxillary data: (*) taxid<->organism, (*) organism<->taxid maps, (*) taxonomy, saved as taxid -> sID_entry. Can parse taxlevel/lineage from sID_entry['organism_classification']
-    taxid2organism = {}
-    organism2taxid = {}
-    taxids_sID_entry = {}
-    num_organism_taxid_collisions = 0
-    for entry in diamond_idx_hits.values():
-        # get taxid/organism
-        taxid = entry['taxid']
-        organism = entry['organism']
-        taxid2organism[taxid] = organism
-        if organism in organism2taxid and organism2taxid[organism] != taxid:
-            num_organism_taxid_collisions += 1
-        organism2taxid[organism] = taxid
-        # save pointer to sID entry (e.g. for taxonomy) for taxid
-        if not taxid in taxids_sID_entry:
-            taxids_sID_entry[taxid] = swissprot_data[entry['sID']]
-    if num_organism_taxid_collisions:
-        print(f'WARNING: {num_organism_taxid_collisions} organism name(s) map to more than one '
-              'taxid in the metadata; the last-seen taxid is used for each name')
-
-    lineages_data = {} # lineage_entry -> upstream linages, e.g. "francisella" -> francisellaceae,...,bacteria,root
-    for sID in swissprot_data.values():
-        lineage = sID['organism_classification']
-
-        for idx,organism in enumerate(lineage):
-            upstream_lineage = ', '.join(lineage[:idx])
-
-            # save
-            if not organism in lineages_data:
-                lineages_data[organism] = upstream_lineage
-
-    ### Group diamond-entry-idx per organism and per contig
-    ctg_diamond_idxs = defaultdict(set)
-    organism_diamond_idxs = defaultdict(set)
-    for entry_idx,entry in diamond_idx_hits.items():
-        ctg = entry['qname']
-        organism = entry['organism']
-
-        ctg_diamond_idxs[ctg].add(entry_idx)
-        organism_diamond_idxs[organism].add(entry_idx)
-
-    ## Build sorted coordinate index per contig for fast overlap queries during insertion identification
-    # Each entry: (qstart, qend, diamond_idx). Sorted by qstart for bisect.
-    ctg_coord_index = {}
-    for ctg_name, idx_set in ctg_diamond_idxs.items():
-        entries = []
-        for idx in idx_set:
-            e = diamond_idx_hits[idx]
-            entries.append((e['qcoords'][0], e['qcoords'][1], idx))
-        entries.sort()
-        ctg_coord_index[ctg_name] = entries
-    # Pre-extract just the qstart values per contig for bisect_left/bisect_right
-    ctg_coord_starts = {ctg_name: [e[0] for e in entries] for ctg_name, entries in ctg_coord_index.items()}
-
-    ### Per contig, find best assigned organism (one winner) or if there are multiple organisms (secondary candidates exist).
-    ## pre: compute overall (1) identity and (2) numBP across all contigs (will be used e.g. sorting variable below to discriminate between highly similar sequences at each contig)
-    # only the genome-wide bp total is read (get_winner's third sort key); the
-    # per-contig and identity variants were accumulated and never used, and the
-    # per-contig identity list held one float per alignment hit
-    taxids_numBP_mapped_tot = defaultdict(int)
-    for diamond_entry in diamond_idx_hits.values():
-        taxids_numBP_mapped_tot[diamond_entry['taxid']] += diamond_entry['numBP_aligned_noGaps']
+    ### Derive the per-taxid and per-contig lookups
+    _indices = build_indices(diamond_idx_hits, swissprot_data)
+    taxid2organism = _indices.taxid2organism
+    taxids_sID_entry = _indices.taxids_sID_entry
+    lineages_data = _indices.lineages_data
+    ctg_diamond_idxs = _indices.ctg_diamond_idxs
+    ctg_coord_index = _indices.ctg_coord_index
+    ctg_coord_starts = _indices.ctg_coord_starts
+    taxids_numBP_mapped_tot = _indices.taxids_numBP_tot
+    if _indices.num_organism_taxid_collisions:
+        print(f'WARNING: {_indices.num_organism_taxid_collisions} organism name(s) map to more '
+              'than one taxid in the metadata; the last-seen taxid is used for each name')
 
     ctgs_organisms_assignments_data = {}
     # One immutable bundle of the shared lookups, passed explicitly instead of
