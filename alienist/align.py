@@ -129,10 +129,9 @@ def _validate_query_fasta(path, sample_bases=2000):
     return None
 
 
-def main(argv=None):
-    logging.basicConfig(level=logging.INFO, format='[%(levelname)s] %(message)s')
-
-    ### Parse input arguments
+def build_parser():
+    """Construct the argument parser. Split out from main() so tests can
+    inspect the real options rather than hand-building a Namespace."""
     argparser = argparse.ArgumentParser(description=software_description)
     argparser.add_argument('-q','--query',required=True,help='Path to query file')
     argparser.add_argument('-d','-db','--database','--db',required=True,help='Path to Diamond database')
@@ -151,6 +150,14 @@ def main(argv=None):
     argparser.add_argument('--query_cover',required=False,default=None,type=float,help='Minimum percent of the query covered by an alignment. Prunes weak hits and shrinks output (default: off)')
     argparser.add_argument('--min_identity',required=False,default=None,type=float,help='Minimum percent identity of an alignment (DIAMOND --id). Prunes weak hits (default: off)')
     argparser.add_argument('--tmpdir',required=False,default=None,help='Directory for DIAMOND temporary files. Point at fast local disk for best performance (default: DIAMOND default)')
+    return argparser
+
+
+def main(argv=None):
+    logging.basicConfig(level=logging.INFO, format='[%(levelname)s] %(message)s')
+
+    ### Parse input arguments
+    argparser = build_parser()
     args = argparser.parse_args(argv)
 
     query_file_path = args.query

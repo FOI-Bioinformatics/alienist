@@ -375,8 +375,9 @@ def get_taxids_from_ctgs_and_insertions(contigs_to_include,parse_contigs=True,pa
     return taxids_found
 
 
-def main(argv=None):
-    global ctgs_organisms_assignments_data, diamond_idx_hits, expected_ident, identity_key_to_use, lca_margin, min_donor_ident, taxid2organism, taxids_numBP_mapped_tot, taxids_sID_entry, taxonomy_db
+def build_parser():
+    """Construct the argument parser. Split out from main() so tests can
+    inspect the real options rather than hand-building a Namespace."""
     argparser = argparse.ArgumentParser(description=software_description)
 
     argparser.add_argument('-i','--input',required=True,help='Path to diamond output file')
@@ -413,6 +414,12 @@ def main(argv=None):
     argparser.add_argument('--region_merge_gap',required=False,default=0,type=int,help='Merge candidate foreign features within this many bp into one region for <basename>.foreign_regions.tsv (default: 0)')
 
     ## parse input
+    return argparser
+
+
+def main(argv=None):
+    global ctgs_organisms_assignments_data, diamond_idx_hits, expected_ident, identity_key_to_use, lca_margin, min_donor_ident, taxid2organism, taxids_numBP_mapped_tot, taxids_sID_entry, taxonomy_db
+    argparser = build_parser()
     args = argparser.parse_args(argv)
 
     diamond_file_path = args.input

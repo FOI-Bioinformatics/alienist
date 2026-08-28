@@ -16,8 +16,8 @@ import pytest
 import _synth
 from _synth import Organism, SpikeCase, make_protein, back_translate, random_dna
 
-pytestmark = pytest.mark.skipif(not _synth.diamond_available(),
-                                reason='diamond binary not available on PATH')
+pytestmark = [pytest.mark.diamond, pytest.mark.skipif(not _synth.diamond_available(),
+                                reason='diamond binary not available on PATH')]
 
 FRA = Organism('Francisella tularensis subsp. novicida', 401614,
                ['Bacteria', 'Proteobacteria', 'Gammaproteobacteria', 'Thiotrichales', 'Francisellaceae', 'Francisella'])

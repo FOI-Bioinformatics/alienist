@@ -8,11 +8,15 @@ contig ...019. The synthetic suites prove the logic deterministically; this prov
 it on real data.
 
 Skipped unless opted in (it needs the large Swiss-Prot DB and an exhaustive align):
-  ALIENIST_REALDATA=1 ALIENIST_SWISSPROT_DIR=~/Desktop/UniProt python -m pytest tests/test_realdata.py
+  ALIENIST_REALDATA=1 python -m pytest tests/test_realdata.py
 
-Expects in ALIENIST_SWISSPROT_DIR (default ~/Desktop/UniProt): swissprot.dmnd and
-swissprot.sql (build via `alienist build` / `alienist metadata`). The exhaustive
-alignment is cached as example_query.blast there, so reruns only re-parse.
+The database directory is $ALIENIST_SWISSPROT_DIR when set, otherwise the first
+of the known locations below that holds both swissprot.dmnd and swissprot.sql
+(build them via `alienist build` / `alienist metadata`). Searching rather than
+defaulting to one fixed path matters: a single hard-coded default silently
+disabled this suite for a whole release cycle while a usable database sat in
+another directory. The exhaustive alignment is cached as example_query.blast in
+that directory, so reruns only re-parse.
 """
 
 import os
@@ -23,7 +27,25 @@ import subprocess
 import pytest
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SP_DIR = os.path.expanduser(os.environ.get('ALIENIST_SWISSPROT_DIR', '~/Desktop/UniProt'))
+
+_CANDIDATE_DB_DIRS = ('~/alienist_bench/db', '~/Desktop/UniProt')
+
+
+def _find_swissprot_dir():
+    """First directory holding both swissprot.dmnd and swissprot.sql, or the
+    explicit override (returned as-is so a wrong path is reported, not hidden)."""
+    override = os.environ.get('ALIENIST_SWISSPROT_DIR')
+    if override:
+        return os.path.expanduser(override)
+    for candidate in _CANDIDATE_DB_DIRS:
+        path = os.path.expanduser(candidate)
+        if (os.path.exists(os.path.join(path, 'swissprot.dmnd'))
+                and os.path.exists(os.path.join(path, 'swissprot.sql'))):
+            return path
+    return os.path.expanduser(_CANDIDATE_DB_DIRS[-1])
+
+
+SP_DIR = _find_swissprot_dir()
 DMND = os.path.join(SP_DIR, 'swissprot.dmnd')
 SQL = os.path.join(SP_DIR, 'swissprot.sql')
 QUERY = os.path.join(REPO_ROOT, 'example_data', 'query.fasta')
@@ -31,9 +53,9 @@ BLAST_CACHE = os.path.join(SP_DIR, 'example_query.blast')
 
 _ready = (os.environ.get('ALIENIST_REALDATA') and shutil.which('diamond')
           and os.path.exists(DMND) and os.path.exists(SQL) and os.path.exists(QUERY))
-pytestmark = pytest.mark.skipif(
+pytestmark = [pytest.mark.realdata, pytest.mark.slow, pytest.mark.skipif(
     not _ready,
-    reason='opt-in: set ALIENIST_REALDATA=1 and provide swissprot.dmnd/.sql (see module docstring)')
+    reason='opt-in: set ALIENIST_REALDATA=1 and provide swissprot.dmnd/.sql (see module docstring)')]
 
 
 def _read_tsv(path):
