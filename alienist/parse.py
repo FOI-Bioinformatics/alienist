@@ -40,15 +40,7 @@ except ImportError:
     ALIENIST_VERSION = 'unknown'
 
 
-"""
-#Expected DIAMOND columns:
-
-# Using outfmt 6:
-qseqid sseqid pident length mismatch gapopen qstart qend sstart send evalue bitscore qstrand qseq_gapped sseq_gapped
-
-# Example DIAMOND command:
-diamond blastx --db ../DIAMOND_DB/uniprot_sprot.dmnd --query GCF_016604535.1_wInsert.fasta --max-target-seqs 999999999 --outfmt 6 qseqid sseqid pident length mismatch gapopen qstart qend sstart send evalue bitscore qstrand qseq_gapped sseq_gapped  --out GCF_016604535.1_wInsert.diamond.out
-"""
+# The DIAMOND outfmt-6 spec and an example command are in docs/input-formats.md.
 
 # The 15 tab-separated columns Alienist requires from DIAMOND (the outfmt-6 spec above).
 DIAMOND_COLUMNS = ('qseqid', 'sseqid', 'pident', 'length', 'mismatch', 'gapopen',
@@ -179,26 +171,26 @@ def _winner_ranges(input_diamond_idxs, candidate_winner, exclude_ranges_with_tax
     return qRanges_winner, diamond_idxs_winner
 
 
-def get_winner(input_diamond_idxs,expected_ident=90,ident_ignore_thresh=0,exclude_ranges_with_taxids=None,sort_method='number'):
+def get_winner(input_diamond_idxs,expected_ident=90,ident_ignore_thresh=0,exclude_ranges_with_taxids=None):
     """
     Arguments:
         input_diamond_idxs: The input alignment indexes to assign "winner organism"
         expected_ident: When performing final candidate assignment, give the expected similarity. This prevents "blurring out" in regions where poor alignments exist.
-        ident_ignore_thresh: Ignore alignments below this identity. Used to filter out very poor alignments. In the default case, this variable can be left untouched. Particularly relevant when using sort_method='identity'
+        ident_ignore_thresh: Ignore alignments below this identity. Used to filter out very poor alignments. In the default case, this variable can be left untouched
         exclude_ranges_with_taxids: taxids of which the alignment query coordinate ranges should be excluded. I.e., the winner of a previous run can be input to discover best hits to other organisms.
-        sort_method: sorting method to use, by number of proteins assigned or by identity to _whole_ protein
     """
     # None rather than a shared set() default: a mutable default is created once
     # at definition time and would be shared by every call
     if exclude_ranges_with_taxids is None:
         exclude_ranges_with_taxids = set()
     # pre-compute means to avoid redundant computation during sort
-    def _precompute_sort_key(items, sort_method):
+    def _precompute_sort_key(items):
+        # rank by (number of proteins assigned, mean identity, total mapped bp).
+        # An identity-first variant existed but no caller could select it -- the
+        # parameter was never passed -- so the branch was unreachable while the
+        # docstring advertised it as an option.
         precomputed = {taxid: mean(idents) for taxid, idents in items.items()}
-        if sort_method == 'number':
-            return lambda entry: (len(entry[1]), precomputed[entry[0]], taxids_numBP_mapped_tot[entry[0]])
-        else: # 'identity'
-            return lambda entry: (precomputed[entry[0]], len(entry[1]), taxids_numBP_mapped_tot[entry[0]])
+        return lambda entry: (len(entry[1]), precomputed[entry[0]], taxids_numBP_mapped_tot[entry[0]])
 
     # First pass: candidate hit ranges/identities per taxid (secondary candidates too),
     # excluding ranges owned by a previous winner.
@@ -216,7 +208,7 @@ def get_winner(input_diamond_idxs,expected_ident=90,ident_ignore_thresh=0,exclud
 
     # sort candidates: 1/ most proteins assigned, 2/ highest mean identity, 3/ most mapped bp
     candidates_sorted = sorted(taxids_hits_idents_filt.items(),
-                               key=_precompute_sort_key(taxids_hits_idents_filt, sort_method),
+                               key=_precompute_sort_key(taxids_hits_idents_filt),
                                reverse=True)
     if not candidates_sorted:
         return False
@@ -357,29 +349,6 @@ def assignment_confidence(idents_median):
     return 'low'
 
 
-def get_taxids_from_ctgs_and_insertions(contigs_to_include,parse_contigs=True,parse_insertions=True):
-    taxids_found = {} # taxid -> "source" [contig or INS]
-    # get taxids from ctg "winners" and "INS_large_identified"
-    for ctg,assignment_data in ctgs_organisms_assignments_data.items():
-        # skip contig if not part of input "contigs_to_include"
-        if not ctg in contigs_to_include: continue
-        # get winner taxids
-        if parse_contigs:
-            for taxid in assignment_data['winners']:
-                global_functions.init(taxids_found,taxid,set())
-                taxids_found[taxid].add('ctg')
-        # get taxids from insertion calls
-        if parse_insertions:
-            checkKey = 'INS_large_identified'
-            if checkKey in assignment_data and assignment_data[checkKey]:
-                for INS in assignment_data[checkKey]:
-                    ins_taxid_source = INS['insertion_data']['taxid']
-                    global_functions.init(taxids_found,ins_taxid_source,set())
-                    taxids_found[ins_taxid_source].add('ins')
-    # return
-    return taxids_found
-
-
 def build_parser():
     """Construct the argument parser. Split out from main() so tests can
     inspect the real options rather than hand-building a Namespace."""
@@ -394,7 +363,7 @@ def build_parser():
 
     argparser.add_argument('--metadata_format',required=False,default='auto',choices=('auto','uniprot_dat','uniprot_sql','tsv'),help='Format of the metadata database file. "auto" detects by file extension: .sql=uniprot_sql, .dat/.dat.gz=uniprot_dat, .tsv/.txt=tsv (default: "auto")')
 
-    argparser.add_argument('--identity_key',required=False,default='ident_protein',choices=('ident_query','ident_protein'),help='[DO NOT USE: Experimental for read-input] Identity strategy to use (default: "ident_protein")')
+    argparser.add_argument('--identity_key',required=False,default='ident_protein',choices=('ident_protein',),help='Identity strategy to use (default: "ident_protein")')
 
     argparser.add_argument('--expected_ident',required=False,default=90,type=float,help='Minimum identity threshold for organism assignment (default: 90)')
     argparser.add_argument('--min_donor_identity',required=False,default=None,type=float,help='Minimum identity for SECONDARY (non-host) organism candidates during the iterative per-contig assignment. Lower than --expected_ident, this lets a divergent foreign organism (from a species not in the reference database, matched only to a distant relative) still win its own range and be reported as a foreign region. Default: same as --expected_ident')
@@ -437,11 +406,6 @@ def main(argv=None):
     metadata_format = args.metadata_format
 
     identity_key_to_use = args.identity_key
-    if identity_key_to_use == 'ident_query':
-        # the query-length map this strategy needs (qlens) is not populated in the
-        # assembly workflow, so the computed identities would be negative garbage
-        print('ERROR: --identity_key ident_query is reserved for a read-input strategy that is not implemented; use ident_protein')
-        return 1
     expected_ident = args.expected_ident
     min_donor_ident = args.min_donor_identity if args.min_donor_identity is not None else expected_ident
     lca_margin = args.lca_margin
@@ -455,6 +419,11 @@ def main(argv=None):
     # the compositional anomaly scan runs by default (opt out with --no_composition_scan);
     # the old --composition_scan flag is accepted but redundant
     composition_scan = not args.no_composition_scan
+    if args.composition_scan:
+        # accepted for backward compatibility, but say so: silently ignoring a
+        # flag a user deliberately passed is worse than a one-line notice
+        print('NOTE: --composition_scan is deprecated and has no effect; the scan '
+              'runs by default when --query is given (disable with --no_composition_scan)')
     composition_window = args.composition_window
     composition_step = args.composition_step
     composition_fdr = args.composition_fdr
@@ -496,35 +465,6 @@ def main(argv=None):
         return 1
 
 
-    """ SWISSDB ENTRIES (entries on rows)
-    Line code	Content	Occurrence in an entry
-    ID	Identification	Once; starts the entry
-    AC	Accession number(s)	Once or more
-    DT	Date	Three times
-    DE	Description	Once or more
-    GN	Gene name(s)	Optional
-    OS	Organism species	Once or more
-    OG	Organelle	Optional
-    OC	Organism classification	Once or more
-    OX	Taxonomy cross-reference	Once
-    OH	Organism host	Optional
-    RN	Reference number	Once or more
-    RP	Reference position	Once or more
-    RC	Reference comment(s)	Optional
-    RX	Reference cross-reference(s)	Optional
-    RG	Reference group	Once or more (Optional if RA line)
-    RA	Reference authors	Once or more (Optional if RG line)
-    RT	Reference title	Optional
-    RL	Reference location	Once or more
-    CC	Comments or notes	Optional
-    DR	Database cross-references	Optional
-    PE	Protein existence	Once
-    KW	Keywords	Optional
-    FT	Feature table data	Once or more in Swiss-Prot, optional in TrEMBL
-    SQ	Sequence header	Once
-    (blanks)	Sequence data	Once or more
-    //	Termination line	Once; ends the entry
-    """
 
     ### Determine database format
     database_format = metadata_format # 'auto', 'uniprot_dat', 'uniprot_sql', 'tsv'
@@ -761,9 +701,6 @@ def main(argv=None):
                       'only the last occurrence of each is used')
             print(f'Loaded {len(query_sequences)} sequences from query FASTA')
 
-    ### qlens placeholder (not currently used; reserved for read-input strategy)
-    qlens = {}
-
     ### Parse DIAMOND output (second streaming pass over the file)
     print('Parsing DIAMOND output (pass 2)')
     diamond_idx_hits = {} # idx -> diamond entry
@@ -842,12 +779,6 @@ def main(argv=None):
         ident_MM = ((alen - num_MM) / alen ) * 100
         # compute identity to overall protein, i.e. partial matches will recieve great punishment for not covering the full protien
         ident_protein = min(aln_frac,1) * ident_MM  # use "min" to never give bonuses to inserted sequences (it will increase the rcoords span and thus the "r_aln_frac" becomes >1)
-        # compute identity to overall query (will try to see if this works in a read-input strategy)
-        qlen = -1
-        if qname in qlens:
-            qlen = qlens[qname]
-        q_aln_frac = (alen*3)/qlen # multiply by 3 to convert alen from AA (rlen) to nucleotide (qlen)
-        ident_query = min(q_aln_frac,1) * ident_MM
         # compute number of base pairs excluding gaps (insertion/deletion)
         q_numBP_gaps = qseq.count('-')
         r_numBP_gaps = rseq.count('-')
@@ -857,7 +788,7 @@ def main(argv=None):
         tmp_save = {'qname':qname,'qcoords':[qstart,qend],
                     'sID':sID,'rname':rname,'rcoords':[rstart,rend],
                     'perc_ident':perc_ident,'num_MM':num_MM,'num_GO':num_GO,
-                    'ident_MM':ident_MM,'ident_protein':ident_protein,'ident_query':ident_query,
+                    'ident_MM':ident_MM,'ident_protein':ident_protein,
                     'alen':alen, 'r_aln_frac':aln_frac,'strand':strand,
                     'numBP_aligned_noGaps':numBP_aligned_noGaps,'numBP_gaps':numBP_gaps,
                     'r_numBP_gaps':r_numBP_gaps,'q_numBP_gaps':q_numBP_gaps,
@@ -932,20 +863,12 @@ def main(argv=None):
 
     ### Per contig, find best assigned organism (one winner) or if there are multiple organisms (secondary candidates exist).
     ## pre: compute overall (1) identity and (2) numBP across all contigs (will be used e.g. sorting variable below to discriminate between highly similar sequences at each contig)
-    taxids_ident_tot = defaultdict(list)
+    # only the genome-wide bp total is read (get_winner's third sort key); the
+    # per-contig and identity variants were accumulated and never used, and the
+    # per-contig identity list held one float per alignment hit
     taxids_numBP_mapped_tot = defaultdict(int)
-    taxids_numBP_mapped_per_ctg = defaultdict(lambda: defaultdict(int))
-    taxids_ident_tot_per_ctg = defaultdict(lambda: defaultdict(list))
     for diamond_entry in diamond_idx_hits.values():
-        taxid = diamond_entry['taxid']
-        ident = diamond_entry[identity_key_to_use]
-        numBP_mapped = diamond_entry['numBP_aligned_noGaps']
-        ctg = diamond_entry['qname']
-
-        taxids_ident_tot[taxid].append(ident)
-        taxids_numBP_mapped_tot[taxid] += numBP_mapped
-        taxids_numBP_mapped_per_ctg[taxid][ctg] += numBP_mapped
-        taxids_ident_tot_per_ctg[taxid][ctg].append(ident)
+        taxids_numBP_mapped_tot[diamond_entry['taxid']] += diamond_entry['numBP_aligned_noGaps']
 
     ctgs_organisms_assignments_data = {}
     # Per-contig assignment is parallelised with fork-based multiprocessing so workers
@@ -1000,16 +923,19 @@ def main(argv=None):
     ### (1) "Scan" winner diamond-idxs for deletions/insertions. For insertions, mark "small" ones and for "large" ones, get the coordinates fo the insertion and check if there is blast hits within those coordinates
     large_INS_DEL_threshold = min_ins_del_size # numBP to classify "large" INS/DEL
 
-    INFO_small_dels_called = [] # str(ctg||del_enum)
-    INFO_large_dels_called = [] # str(ctg||del_enum)
-    INFO_small_ins_called = [] # str(ctg||ins_enum)
-    INFO_large_ins_called = [] # str(ctg||ins_enum)
-    INFO_large_ins_called_identified = [] # str(ctg||ins_enum) # save large inses where the inserted sequence "identified", i.e. mapped to a protein
+    # counts only: these were lists of "ctg||enum" strings whose sole consumers
+    # were len(). The enum restarted per organism iteration, so the strings were
+    # not even unique -- they identified nothing they claimed to.
+    num_small_dels_called = 0
+    num_large_dels_called = 0
+    num_small_ins_called = 0
+    num_large_ins_called = 0
+    num_large_ins_called_identified = 0
 
     ## Function to call INS/DEL given alignment between two sequences (now in global_functions for testability)
     get_seq2_content_ranges_in_seq1_gaps = global_functions.get_seq2_content_ranges_in_seq1_gaps
 
-    for ctg,assignment_data in ctgs_organisms_assignments_data.items():
+    for assignment_data in ctgs_organisms_assignments_data.values():
         ##
         ## Init placeholders for INS/DEL calls
         assignment_data['INS_short'] = []
@@ -1189,16 +1115,11 @@ def main(argv=None):
             assignment_data['INS_large'] += INS_large
             assignment_data['INS_large_identified'] += INS_large_identified
             ## Save some INFO
-            for enum,_INS in enumerate(DEL_short):
-                INFO_small_dels_called.append(ctg+'||'+str(enum))
-            for enum,_INS in enumerate(DEL_large):
-                INFO_large_dels_called.append(ctg+'||'+str(enum))
-            for enum,_INS in enumerate(INS_short):
-                INFO_small_ins_called.append(ctg+'||'+str(enum))
-            for enum,_INS in enumerate(INS_large):
-                INFO_large_ins_called.append(ctg+'||'+str(enum))
-            for enum,_INS in enumerate(INS_large_identified):
-                INFO_large_ins_called_identified.append(ctg+'||'+str(enum))
+            num_small_dels_called += len(DEL_short)
+            num_large_dels_called += len(DEL_large)
+            num_small_ins_called += len(INS_short)
+            num_large_ins_called += len(INS_large)
+            num_large_ins_called_identified += len(INS_large_identified)
 
     ## Free gapped sequences from memory (no longer needed after insertion detection)
     for _entry in diamond_idx_hits.values():
@@ -1221,11 +1142,11 @@ def main(argv=None):
 
     # Print some stats
     print('Number of calls:')
-    print('Short deletions:                         '+str(len(INFO_small_dels_called)))
-    print('Large deletions:                         '+str(len(INFO_large_dels_called)))
-    print('Short insertions:                        '+str(len(INFO_small_ins_called)))
-    print('Large insertions:                        '+str(len(INFO_large_ins_called)))
-    print('Large insertions (identified sequence):  '+str(len(INFO_large_ins_called_identified)))
+    print('Short deletions:                         '+str(num_small_dels_called))
+    print('Large deletions:                         '+str(num_large_dels_called))
+    print('Short insertions:                        '+str(num_small_ins_called))
+    print('Large insertions:                        '+str(num_large_ins_called))
+    print('Large insertions (identified sequence):  '+str(num_large_ins_called_identified))
 
 
     ### Write output
@@ -1236,11 +1157,11 @@ def main(argv=None):
     with open(output_path+'/'+output_basename+'.calls_overview.tsv','w') as nf:
         writeArr = []
         writeArr.append('Number of calls:')
-        writeArr.append('Short deletions:\t'+str(len(INFO_small_dels_called)))
-        writeArr.append('Large deletions:\t'+str(len(INFO_large_dels_called)))
-        writeArr.append('Short insertions:\t'+str(len(INFO_small_ins_called)))
-        writeArr.append('Large insertions:\t'+str(len(INFO_large_ins_called)))
-        writeArr.append('Large insertions (identified sequence):\t'+str(len(INFO_large_ins_called_identified)))
+        writeArr.append('Short deletions:\t'+str(num_small_dels_called))
+        writeArr.append('Large deletions:\t'+str(num_large_dels_called))
+        writeArr.append('Short insertions:\t'+str(num_small_ins_called))
+        writeArr.append('Large insertions:\t'+str(num_large_ins_called))
+        writeArr.append('Large insertions (identified sequence):\t'+str(num_large_ins_called_identified))
 
         nf.write('\n'.join(map(str,writeArr))+'\n')
 
@@ -1860,11 +1781,11 @@ def main(argv=None):
             'stat_params': dict(global_functions.STAT_PARAMS),
             'counts': {
                 'contigs': num_contigs,
-                'short_insertions': len(INFO_small_ins_called),
-                'large_insertions': len(INFO_large_ins_called),
-                'large_insertions_identified': len(INFO_large_ins_called_identified),
-                'short_deletions': len(INFO_small_dels_called),
-                'large_deletions': len(INFO_large_dels_called),
+                'short_insertions': num_small_ins_called,
+                'large_insertions': num_large_ins_called,
+                'large_insertions_identified': num_large_ins_called_identified,
+                'short_deletions': num_small_dels_called,
+                'large_deletions': num_large_dels_called,
                 'conflict_contigs': summary_num_conflict_contigs,
                 'foreign_regions': len(summary_foreign_regions),
                 'foreign_regions_called': sum(1 for r in summary_foreign_regions if r['call'] in ('high','medium')),

@@ -194,7 +194,7 @@ def test_intergenic_composition_island_becomes_a_foreign_region(tmp_path):
     out = tmp_path / 'out'
     assert parse.main(['-i', str(blast), '-s', str(meta), '-o', str(out), '-b', 'x',
                        '--metadata_format', 'tsv', '--query', str(genome),
-                       '--composition_scan', '--composition_window', '500',
+                       '--composition_window', '500',
                        '--composition_step', '250', '--region_merge_gap', '500']) == 0
     fr = _read(str(out / 'x.foreign_regions.tsv'))
     # a protein-free anomalous region is labelled 'unassigned' (reference-bias signal)
