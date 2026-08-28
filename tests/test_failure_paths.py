@@ -231,15 +231,18 @@ def test_parse_survives_taxdump_genus_absent_from_metadata_lineages(tmp_path):
     assert 'Novelgenus' in (out / 'x.query.tsv').read_text()
 
 
-def test_parse_rejects_experimental_ident_query(tmp_path):
-    blast = tmp_path / 'aln.blast'
-    blast.write_text('\n'.join(_host_rows()) + '\n')
-    meta = tmp_path / 'meta.tsv'
-    meta.write_text('\n'.join([META_HEADER, f'HOSTP\t100\tHost\t{ECO}\t80',
-                               f'FOREIGNP\t200\tForeign\t{BAC}\t40']) + '\n')
-    rc = parse.main(['-i', str(blast), '-s', str(meta), '-o', str(tmp_path / 'out'),
-                     '-b', 'x', '--metadata_format', 'tsv', '--identity_key', 'ident_query'])
-    assert rc == 1
+def test_parse_rejects_the_removed_ident_query_strategy():
+    """The ident_query strategy was never implemented.
+
+    It required a query-length map that the assembly workflow never populates, so
+    every identity it computed was negative. It used to be an accepted argparse
+    choice guarded by a runtime error; the choice itself is now gone, so argparse
+    rejects it before any work happens.
+    """
+    import alienist.parse as parse_mod
+    with pytest.raises(SystemExit):
+        parse_mod.build_parser().parse_args(
+            ['-i', 'x.blast', '-s', 'm.tsv', '-o', 'out', '--identity_key', 'ident_query'])
 
 
 def test_parse_caps_missing_id_warnings(tmp_path, capsys):

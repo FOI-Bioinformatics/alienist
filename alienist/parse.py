@@ -371,7 +371,7 @@ def build_parser():
 
     argparser.add_argument('--metadata_format',required=False,default='auto',choices=('auto','uniprot_dat','uniprot_sql','tsv'),help='Format of the metadata database file. "auto" detects by file extension: .sql=uniprot_sql, .dat/.dat.gz=uniprot_dat, .tsv/.txt=tsv (default: "auto")')
 
-    argparser.add_argument('--identity_key',required=False,default='ident_protein',choices=('ident_query','ident_protein'),help='[DO NOT USE: Experimental for read-input] Identity strategy to use (default: "ident_protein")')
+    argparser.add_argument('--identity_key',required=False,default='ident_protein',choices=('ident_protein',),help='Identity strategy to use (default: "ident_protein")')
 
     argparser.add_argument('--expected_ident',required=False,default=90,type=float,help='Minimum identity threshold for organism assignment (default: 90)')
     argparser.add_argument('--min_donor_identity',required=False,default=None,type=float,help='Minimum identity for SECONDARY (non-host) organism candidates during the iterative per-contig assignment. Lower than --expected_ident, this lets a divergent foreign organism (from a species not in the reference database, matched only to a distant relative) still win its own range and be reported as a foreign region. Default: same as --expected_ident')
@@ -414,11 +414,6 @@ def main(argv=None):
     metadata_format = args.metadata_format
 
     identity_key_to_use = args.identity_key
-    if identity_key_to_use == 'ident_query':
-        # the query-length map this strategy needs (qlens) is not populated in the
-        # assembly workflow, so the computed identities would be negative garbage
-        print('ERROR: --identity_key ident_query is reserved for a read-input strategy that is not implemented; use ident_protein')
-        return 1
     expected_ident = args.expected_ident
     min_donor_ident = args.min_donor_identity if args.min_donor_identity is not None else expected_ident
     lca_margin = args.lca_margin
@@ -738,9 +733,6 @@ def main(argv=None):
                       'only the last occurrence of each is used')
             print(f'Loaded {len(query_sequences)} sequences from query FASTA')
 
-    ### qlens placeholder (not currently used; reserved for read-input strategy)
-    qlens = {}
-
     ### Parse DIAMOND output (second streaming pass over the file)
     print('Parsing DIAMOND output (pass 2)')
     diamond_idx_hits = {} # idx -> diamond entry
@@ -819,12 +811,6 @@ def main(argv=None):
         ident_MM = ((alen - num_MM) / alen ) * 100
         # compute identity to overall protein, i.e. partial matches will recieve great punishment for not covering the full protien
         ident_protein = min(aln_frac,1) * ident_MM  # use "min" to never give bonuses to inserted sequences (it will increase the rcoords span and thus the "r_aln_frac" becomes >1)
-        # compute identity to overall query (will try to see if this works in a read-input strategy)
-        qlen = -1
-        if qname in qlens:
-            qlen = qlens[qname]
-        q_aln_frac = (alen*3)/qlen # multiply by 3 to convert alen from AA (rlen) to nucleotide (qlen)
-        ident_query = min(q_aln_frac,1) * ident_MM
         # compute number of base pairs excluding gaps (insertion/deletion)
         q_numBP_gaps = qseq.count('-')
         r_numBP_gaps = rseq.count('-')
@@ -834,7 +820,7 @@ def main(argv=None):
         tmp_save = {'qname':qname,'qcoords':[qstart,qend],
                     'sID':sID,'rname':rname,'rcoords':[rstart,rend],
                     'perc_ident':perc_ident,'num_MM':num_MM,'num_GO':num_GO,
-                    'ident_MM':ident_MM,'ident_protein':ident_protein,'ident_query':ident_query,
+                    'ident_MM':ident_MM,'ident_protein':ident_protein,
                     'alen':alen, 'r_aln_frac':aln_frac,'strand':strand,
                     'numBP_aligned_noGaps':numBP_aligned_noGaps,'numBP_gaps':numBP_gaps,
                     'r_numBP_gaps':r_numBP_gaps,'q_numBP_gaps':q_numBP_gaps,
