@@ -493,13 +493,24 @@ def test_z_secondary_is_an_additional_requirement():
 
 # ---- insertion confidence: missing coverage is dropped, not imputed --------
 
-def test_insertion_confidence_missing_coverage_not_imputed_as_zero():
-    with_cov, _, _, _ = gf.insertion_confidence(100.0, 1.0, None, None, None)
-    no_cov, _, _, _ = gf.insertion_confidence(100.0, None, None, None, None)
-    half_cov, _, _, _ = gf.insertion_confidence(100.0, 0.0, None, None, None)
-    # unknown coverage equals full-identity quality, not zero-coverage quality
-    assert no_cov == with_cov
-    assert no_cov > half_cov
+def test_insertion_confidence_missing_coverage_is_dropped_not_imputed():
+    # Using coverage=1.0 as the reference cannot distinguish "dropped from the
+    # sub-average" from "imputed as 1.0"; both give the same number. Compare
+    # against a coverage that is neither 0 nor 1 so only the drop behaviour fits.
+    ident = 80.0
+    no_cov, _, n_no, ev_no = gf.insertion_confidence(ident, None, None, None, None)
+    cov_half, _, _, _ = gf.insertion_confidence(ident, 0.5, None, None, None)
+    cov_zero, _, _, _ = gf.insertion_confidence(ident, 0.0, None, None, None)
+    cov_full, _, _, _ = gf.insertion_confidence(ident, 1.0, None, None, None)
+
+    # dropped -> the quality component is the identity alone (0.8)
+    assert no_cov == round(0.8, 4)
+    # not imputed as 0, not imputed as 0.5, not imputed as 1
+    assert no_cov > cov_zero
+    assert no_cov > cov_half
+    assert no_cov < cov_full
+    # and the signal accounting is unchanged by the missing input
+    assert n_no == 1 and ev_no == 'quality'
 
 
 # ---- calibration overlay ----------------------------------------------------

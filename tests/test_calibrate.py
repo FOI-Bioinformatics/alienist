@@ -25,6 +25,16 @@ def test_precision_recall_perfect_separation():
 def test_roc_auc_perfect_and_random():
     perfect = [(0.9, True), (0.8, True), (0.2, False), (0.1, False)]
     assert cal.roc_points(perfect)['auc'] == 1.0
+    # the "random" half the name promised. AUC is P(a positive outranks a
+    # negative): with positives at 0.9/0.1 and negatives at 0.8/0.2, two of the
+    # four pairs are ordered correctly, so chance = 0.5. Without this case, _auc
+    # was only ever checked against perfectly separable input, where almost any
+    # implementation scores 1.
+    chance = [(0.9, True), (0.8, False), (0.2, False), (0.1, True)]
+    assert cal.roc_points(chance)['auc'] == 0.5
+    # and a perfectly inverted ranking is the opposite extreme
+    inverted = [(0.9, False), (0.8, False), (0.2, True), (0.1, True)]
+    assert cal.roc_points(inverted)['auc'] == 0.0
 
 
 def test_choose_thresholds_orders_medium_below_high():
@@ -185,22 +195,74 @@ from alienist import calibrate
 from alienist import global_functions as gf
 
 
-def test_score_labelled_matches_parse_scoring_for_tsd_row():
-    # calibrate previously re-scored regions WITHOUT the tsd flag, fitting a
-    # different model than the one production applies
+def test_score_region_matches_a_hand_derived_value():
+    """An independent oracle, not the function under test.
+
+    The previous version of this test derived its expected value by calling the
+    same two functions _score_labelled calls internally, so it could only detect
+    the tsd= keyword being dropped -- not a change to the model. The arithmetic
+    below is written out from the documented weights so that changing one forces
+    an explicit acknowledgement here.
+
+        taxonomy    0.8 * host-confidence factor 1.0  weight 0.6
+        composition min(|gc_z| / tetra_z_saturate, 1) = min(3.0/3.0, 1) = 1.0
+                                                        weight 0.4
+        blend       (0.6*0.8 + 0.4*1.0) / (0.6 + 0.4)  = 0.88
+        tsd bonus   + 0.10                             = 0.98
+    """
     from alienist import regions
-    row = {'evidence_types': 'insertion', 'taxonomic_distance': '0.8',
-           'host_confidence': 'high', 'gc_z': '3.0', 'tetra_z': '',
-           'mobility': '', 'nucleotide_relation': '', 'tsd': 'yes',
-           'contig': 'c1', 'start': '100', 'end': '200'}
-    sig = regions.signals_from_row(row)
-    expected, _c, _n, _e = regions.score_region(
-        sig['tax_distance'], sig['host_confidence'], sig['gc_z'], sig['tetra_z'],
-        sig['mobility'], sig['nucleotide_relation'], tsd=sig['tsd'])
-    labelled = [{'signals': sig, 'composition_only': sig.pop('composition_only'),
-                 'label': True}]
-    scored = calibrate._score_labelled(labelled, gf.STAT_PARAMS)
-    assert scored[0][0] == expected
+    from alienist import global_functions as gf
+    assert gf.STAT_PARAMS['region_weight_taxonomy'] == 0.6
+    assert gf.STAT_PARAMS['region_weight_composition'] == 0.4
+    assert gf.STAT_PARAMS['tetra_z_saturate'] == 3.0
+    assert gf.STAT_PARAMS['region_tsd_bonus'] == 0.10
+
+    score, call, n_sig, evidence = regions.score_region(
+        0.8, 'high', 3.0, None, '', '', tsd=True)
+    assert score == 0.98
+    assert call == 'high'
+    assert n_sig == 3 and evidence == 'taxonomy,composition,tsd'
+
+
+def test_calibrate_scores_the_same_model_parse_wrote(tmp_path):
+    """The parse<->calibrate coherence contract, end to end.
+
+    This is what fix/calibration-coherence was about and what nothing guarded:
+    parse scores regions with its own inline score_region call, calibrate
+    re-scores them from the TSV, and the two must agree. A test that only
+    compares calibrate against regions.score_region cannot see parse drifting.
+    """
+    import csv
+    from _synth import InsertionCase, Organism
+    from alienist import global_functions as gf
+
+    eco = Organism('Escherichia coli', 100,
+                   ['Bacteria', 'Proteobacteria', 'Gammaproteobacteria',
+                    'Enterobacterales', 'Enterobacteriaceae', 'Escherichia'])
+    bac = Organism('Bacillus subtilis', 200,
+                   ['Bacteria', 'Firmicutes', 'Bacilli', 'Bacillales',
+                    'Bacillaceae', 'Bacillus'])
+    case = InsertionCase()
+    # plant a TSD so the tsd signal is actually exercised through both paths
+    case.add_insertion('ctg1', 'HOSTP', eco, 'DONORP', bac,
+                       ins_gc=0.62, plant_tsd='GTCAGC')
+    out = case.run(str(tmp_path))
+
+    rows = list(csv.DictReader(
+        open(f'{out.dir}/{out.base}.foreign_regions.tsv'), delimiter='\t'))
+    assert rows, 'expected at least one foreign region'
+
+    for row in rows:
+        parse_confidence = float(row['confidence'])
+        signals = calibrate.region_signals_from_row(row)
+        labelled = [{'signals': signals,
+                     'composition_only': signals.pop('composition_only'),
+                     'label': True}]
+        recomputed = calibrate._score_labelled(labelled, gf.STAT_PARAMS)[0][0]
+        assert recomputed == parse_confidence, (
+            f"calibrate re-scores {row['contig']}:{row['start']}-{row['end']} as "
+            f'{recomputed} but parse wrote {parse_confidence}; the two are fitting '
+            f'different models')
 
 
 def test_region_tsd_bonus_is_calibratable():
@@ -214,7 +276,11 @@ def test_threshold_grid_is_float_safe():
     scored = [(0.35, True), (0.34, False), (0.1, False), (0.36, True),
               (0.05, False), (0.4, True)]
     chosen = calibrate.choose_thresholds(scored)
-    assert chosen['confidence_high'] <= 0.35
+    # a bare `<= 0.35` is satisfied by 0.0 and so cannot detect the float-safety
+    # fix: 35*0.01 is 0.35000000000000003 un-rounded, which would make an exact
+    # 0.35 score unreachable and push the chosen threshold DOWN past it
+    assert chosen['confidence_high'] == 0.35, chosen
+    assert calibrate.precision_recall_at(chosen['confidence_high'], scored)['f1'] == 1.0
 
 
 def test_calibration_out_writes_to_custom_path(tmp_path):

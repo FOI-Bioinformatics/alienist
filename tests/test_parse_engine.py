@@ -278,3 +278,23 @@ def test_summary_total_matches_the_sum_of_query_rows(tmp_path):
     line = [ln for ln in out.summary.splitlines() if 'Total assigned bp' in ln]
     assert line, 'summary must report a total assigned bp'
     assert int(line[0].split()[-1]) == expected
+
+
+def test_hit_exactly_at_expected_ident_is_assigned(monkeypatch):
+    # the boundary is inclusive (>=). A silent revert to > would drop every hit
+    # sitting exactly on the threshold, which is the common case when a caller
+    # sets --expected_ident to a round number.
+    entries = {
+        'd0': _entry('d0', 1, 1, 100, 90.0),      # exactly at the threshold
+        'd1': _entry('d1', 1, 200, 300, 90.0),
+    }
+    monkeypatch.setattr(parse, 'diamond_idx_hits', entries, raising=False)
+    monkeypatch.setattr(parse, 'identity_key_to_use', 'ident_protein', raising=False)
+    monkeypatch.setattr(parse, 'lca_margin', 2.0, raising=False)
+    monkeypatch.setattr(parse, 'taxids_sID_entry',
+                        {1: {'organism_classification': ['Bacteria', 'Fam', 'Gen']}},
+                        raising=False)
+    monkeypatch.setattr(parse, 'taxids_numBP_mapped_tot', {1: 600}, raising=False)
+    winner = parse.get_winner(set(entries), expected_ident=90)
+    assert winner is not False, 'a hit exactly at --expected_ident must be assigned'
+    assert winner['winner'] == 1

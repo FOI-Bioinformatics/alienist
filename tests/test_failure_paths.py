@@ -9,6 +9,7 @@ taxdump-resolved genus names absent from every metadata lineage), and
 run-to-run determinism. No DIAMOND required.
 """
 
+import csv
 import os
 import subprocess
 import sys
@@ -200,8 +201,11 @@ def test_parse_skips_zero_alen_and_malformed_metadata_rows(tmp_path):
     rc = parse.main(['-i', str(blast), '-s', str(meta), '-o', str(out), '-b', 'x',
                      '--metadata_format', 'tsv'])
     assert rc == 0
-    ins = (out / 'x.ins.tsv').read_text()
-    assert 'FOREIGNP' in ins   # the valid insertion is still detected
+    # column-scoped: 'FOREIGNP' also appears in ins_site/target_name, so a whole
+    # file substring would pass even if the donor were recorded in the wrong column
+    ins = list(csv.DictReader(open(out / 'x.ins.tsv'), delimiter='\t'))
+    assert any(r['ins_name'] == 'FOREIGNP' for r in ins), \
+        'the valid insertion should still be detected'
 
 
 def test_parse_survives_taxdump_genus_absent_from_metadata_lineages(tmp_path):
@@ -289,12 +293,28 @@ def test_parse_outputs_identical_across_hash_seeds(tmp_path):
 
 def test_file_provenance_skips_checksum_above_size_cap(tmp_path, monkeypatch):
     from alienist import provenance
+    # pin the constant itself: it could be set to 5 MB (silently dropping
+    # checksums from every real forensic run) or 500 GB (hours of hashing) and a
+    # test that only monkeypatches a size would not notice either
+    assert provenance.MAX_CHECKSUM_BYTES == 5 * 1024 ** 3
+
     big = tmp_path / 'big.sql'; big.write_text('x')
     monkeypatch.setattr(provenance.os.path, 'getsize', lambda p: 10 * 1024 ** 3)
     info = provenance.file_provenance(str(big))
     assert info['sha256'] is None
     assert 'size limit' in info['sha256_skipped_reason']
     assert info['size_bytes'] == 10 * 1024 ** 3
+
+
+def test_file_provenance_cap_boundary(tmp_path, monkeypatch):
+    # exactly at the cap is hashed; one byte over is not
+    from alienist import provenance
+    f = tmp_path / 'f.sql'; f.write_text('x')
+    cap = provenance.MAX_CHECKSUM_BYTES
+    monkeypatch.setattr(provenance.os.path, 'getsize', lambda p: cap)
+    assert provenance.file_provenance(str(f))['sha256'] is not None
+    monkeypatch.setattr(provenance.os.path, 'getsize', lambda p: cap + 1)
+    assert provenance.file_provenance(str(f))['sha256'] is None
 
 
 def test_file_provenance_hashes_small_files(tmp_path):
