@@ -546,3 +546,37 @@ def test_parse_diamond_hits_raises_on_a_malformed_line(tmp_path):
     p = tmp_path / 'aln.blast'; p.write_text('bad\tline\n')
     with pytest.raises(parse.DiamondFormatError):
         parse.parse_diamond_hits(str(p), _META)
+
+
+# ---- run summary rendering (extracted from main) ---------------------------
+
+def test_render_run_summary_reports_the_headline_counts():
+    text = parse.render_run_summary(
+        output_basename='sample', num_contigs=3,
+        summary_organism_numBP={'Escherichia coli': 5000, 'Bacillus subtilis': 200},
+        summary_organism_contigs={'Escherichia coli': {'c1', 'c2'},
+                                  'Bacillus subtilis': {'c3'}},
+        summary_num_conflict_contigs=1,
+        summary_assignment_confidence=[(5000, 'Escherichia coli', 'genus', 'high')],
+        summary_insertions=[], summary_foreign_regions=[])
+    assert 'Alienist summary for "sample"' in text
+    assert 'Contigs analysed:        3' in text
+    assert 'Total assigned bp:       5200' in text
+    assert '1 contig(s) with >1 family/genus' in text
+    # the dominant organism leads, with its confidence and resolved rank
+    assert 'Escherichia coli' in text and 'high confidence' in text
+
+
+def test_render_run_summary_ranks_insertions_by_confidence():
+    text = parse.render_run_summary(
+        output_basename='s', num_contigs=1, summary_organism_numBP={'E': 100},
+        summary_organism_contigs={'E': {'c1'}}, summary_num_conflict_contigs=0,
+        summary_assignment_confidence=[(100, 'E', 'genus', 'high')],
+        summary_insertions=[
+            {'contig': 'c1', 'ins_name': 'WEAK', 'ins_site': 'H', 'coords': (1, 10),
+             'confidence': 0.3, 'call': 'low', 'foreign': True, 'mobility': ''},
+            {'contig': 'c1', 'ins_name': 'STRONG', 'ins_site': 'H', 'coords': (20, 30),
+             'confidence': 0.9, 'call': 'high', 'foreign': True, 'mobility': ''},
+        ],
+        summary_foreign_regions=[])
+    assert text.index('STRONG') < text.index('WEAK'), 'insertions must rank by confidence'

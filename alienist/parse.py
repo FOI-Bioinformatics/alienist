@@ -883,6 +883,60 @@ def parse_diamond_hits(alignment_path, swissprot_data, do_not_split_id=False, wa
     return diamond_idx_hits
 
 
+def render_run_summary(output_basename, num_contigs, summary_organism_numBP,
+                       summary_organism_contigs, summary_num_conflict_contigs,
+                       summary_assignment_confidence, summary_insertions,
+                       summary_foreign_regions, emit_foreign_regions=True):
+    """The human-readable run summary, as a string.
+
+    Rendering and writing were one block in main(), so the wording and the
+    ranking could not be checked without running a parse and reading a file.
+    """
+    out = []
+    total_bp = sum(summary_organism_numBP.values())
+    out.append(f'Alienist summary for "{output_basename}"\n')
+    out.append('='*50+'\n')
+    out.append(f'Contigs analysed:        {num_contigs}\n')
+    out.append(f'Total assigned bp:       {total_bp}\n')
+    out.append(f'Organism conflicts:      {summary_num_conflict_contigs} contig(s) with >1 family/genus\n')
+    # per organism, the confidence/resolved rank of its largest assignment
+    org_conf = {}
+    for bp, organism, rrank, conf in summary_assignment_confidence:
+        if organism not in org_conf or bp > org_conf[organism][0]:
+            org_conf[organism] = (bp, rrank, conf)
+    out.append('\nDominant organism(s) (by assigned bp):\n')
+    dominant_ranked = sorted(summary_organism_numBP.items(),key=lambda x: x[1],reverse=True)
+    for organism,bp in dominant_ranked[:5]:
+        ncontigs = len(summary_organism_contigs[organism])
+        _, rrank, conf = org_conf.get(organism, (0, 'unresolved', 'low'))
+        out.append(f'  {organism}\t{bp} bp\t{ncontigs} contig(s)\t[{conf} confidence, reliable to {rrank}]\n')
+    # reference-bias caveat when the dominant organism is not confidently resolved to genus
+    if dominant_ranked:
+        top_org = dominant_ranked[0][0]
+        _, top_rank, top_conf = org_conf.get(top_org, (0, 'unresolved', 'low'))
+        if top_conf != 'high':
+            out.append(f'\nNote: the dominant organism call is {top_conf} confidence (reliable to '
+                     f'{top_rank}). The genus shown is the nearest relative in the reference '
+                     f'database; a broader database (UniRef/TrEMBL) may resolve it more finely.\n')
+    # foreign insertions ranked by confidence
+    foreign = sorted([i for i in summary_insertions if i['foreign']],key=lambda x: x['confidence'],reverse=True)
+    out.append(f'\nForeign insertions detected: {len(foreign)}\n')
+    for ins in foreign:
+        out.append(f"  [{ins['call']}] {ins['ins_name']} in {ins['ins_site']} on {ins['contig']} "
+                 f"(confidence {ins['confidence']})\n")
+    # unified foreign regions ranked by fused confidence (medium/high only in the summary)
+    if emit_foreign_regions:
+        called = sorted([r for r in summary_foreign_regions if r['call'] in ('high','medium')],
+                        key=lambda x: x['confidence'], reverse=True)
+        out.append(f'\nForeign regions (fused, medium+): {len(called)} '
+                 f'of {len(summary_foreign_regions)} candidate(s)\n')
+        for r in called:
+            donor = f" donor {r['donor']}" if r['donor'] else ''
+            out.append(f"  [{r['call']}] {r['contig']}:{r['start']}-{r['end']} "
+                     f"({'+'.join(r['etypes'])}{donor}, confidence {r['confidence']})\n")
+    return ''.join(out)
+
+
 def main(argv=None):
     argparser = build_parser()
     args = argparser.parse_args(argv)
@@ -1823,47 +1877,11 @@ def main(argv=None):
 
     ## Write a human-readable run summary
     with open(output_path+'/'+output_basename+'.summary.txt','w') as nf:
-        total_bp = sum(summary_organism_numBP.values())
-        nf.write(f'Alienist summary for "{output_basename}"\n')
-        nf.write('='*50+'\n')
-        nf.write(f'Contigs analysed:        {num_contigs}\n')
-        nf.write(f'Total assigned bp:       {total_bp}\n')
-        nf.write(f'Organism conflicts:      {summary_num_conflict_contigs} contig(s) with >1 family/genus\n')
-        # per organism, the confidence/resolved rank of its largest assignment
-        org_conf = {}
-        for bp, organism, rrank, conf in summary_assignment_confidence:
-            if organism not in org_conf or bp > org_conf[organism][0]:
-                org_conf[organism] = (bp, rrank, conf)
-        nf.write('\nDominant organism(s) (by assigned bp):\n')
-        dominant_ranked = sorted(summary_organism_numBP.items(),key=lambda x: x[1],reverse=True)
-        for organism,bp in dominant_ranked[:5]:
-            ncontigs = len(summary_organism_contigs[organism])
-            _, rrank, conf = org_conf.get(organism, (0, 'unresolved', 'low'))
-            nf.write(f'  {organism}\t{bp} bp\t{ncontigs} contig(s)\t[{conf} confidence, reliable to {rrank}]\n')
-        # reference-bias caveat when the dominant organism is not confidently resolved to genus
-        if dominant_ranked:
-            top_org = dominant_ranked[0][0]
-            _, top_rank, top_conf = org_conf.get(top_org, (0, 'unresolved', 'low'))
-            if top_conf != 'high':
-                nf.write(f'\nNote: the dominant organism call is {top_conf} confidence (reliable to '
-                         f'{top_rank}). The genus shown is the nearest relative in the reference '
-                         f'database; a broader database (UniRef/TrEMBL) may resolve it more finely.\n')
-        # foreign insertions ranked by confidence
-        foreign = sorted([i for i in summary_insertions if i['foreign']],key=lambda x: x['confidence'],reverse=True)
-        nf.write(f'\nForeign insertions detected: {len(foreign)}\n')
-        for ins in foreign:
-            nf.write(f"  [{ins['call']}] {ins['ins_name']} in {ins['ins_site']} on {ins['contig']} "
-                     f"(confidence {ins['confidence']})\n")
-        # unified foreign regions ranked by fused confidence (medium/high only in the summary)
-        if emit_foreign_regions:
-            called = sorted([r for r in summary_foreign_regions if r['call'] in ('high','medium')],
-                            key=lambda x: x['confidence'], reverse=True)
-            nf.write(f'\nForeign regions (fused, medium+): {len(called)} '
-                     f'of {len(summary_foreign_regions)} candidate(s)\n')
-            for r in called:
-                donor = f" donor {r['donor']}" if r['donor'] else ''
-                nf.write(f"  [{r['call']}] {r['contig']}:{r['start']}-{r['end']} "
-                         f"({'+'.join(r['etypes'])}{donor}, confidence {r['confidence']})\n")
+        nf.write(render_run_summary(
+            output_basename, num_contigs, summary_organism_numBP,
+            summary_organism_contigs, summary_num_conflict_contigs,
+            summary_assignment_confidence, summary_insertions, summary_foreign_regions,
+            emit_foreign_regions=emit_foreign_regions))
 
     ## Write a provenance manifest
     with open(output_path+'/'+output_basename+'.run_info.json','w') as nf:
