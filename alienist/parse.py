@@ -974,8 +974,14 @@ def main(argv=None):
         execution_mode = f'fork x{num_threads}'
         with mp_context.Pool(processes=num_threads) as pool:
             results = pool.imap_unordered(_assign_winners_for_contig, ctg_diamond_idxs.items(), chunksize=1)
-            for ctg, data in results:
-                ctgs_organisms_assignments_data[ctg] = data
+            completed = {ctg: data for ctg, data in results}
+        # imap_unordered yields in COMPLETION order, but every downstream writer
+        # iterates this dict and Python preserves insertion order -- so inserting
+        # as results arrived made .ins.tsv and .summary.txt come out in a
+        # different (and scheduling-dependent) contig order than --threads 1.
+        # Re-insert in the input order to keep output independent of worker count.
+        for ctg in ctg_diamond_idxs:
+            ctgs_organisms_assignments_data[ctg] = completed[ctg]
     else:
         # Sequential (default, no overhead)
         execution_mode = 'sequential'

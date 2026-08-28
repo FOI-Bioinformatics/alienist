@@ -1,0 +1,2 @@
+contig	start	end	gc	gc_z	tetra_dev	tetra_z	score	p_value	q_value	anomalous	overlaps_foreign_ins	overlaps_mobility	tier	reason
+ctg1										False	False	False	untestable	too_short

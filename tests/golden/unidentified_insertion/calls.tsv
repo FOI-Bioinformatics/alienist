@@ -1,0 +1,2 @@
+contig	type	coord_system	start	end	length	within_protein
+ctg1	INS_large	query	121	240	120	HOSTP

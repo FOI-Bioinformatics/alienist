@@ -275,8 +275,13 @@ def test_parse_outputs_identical_across_hash_seeds(tmp_path):
                             '--metadata_format', 'tsv'],
                            capture_output=True, text=True, env=env)
         assert r.returncode == 0, r.stdout + r.stderr
-        outputs[seed] = {name: (outdir / name).read_bytes()
-                         for name in ('x.query.tsv', 'x.ins.tsv', 'x.calls.tsv')}
+        # compare every file produced, not a hand-picked few: .foreign_regions.tsv
+        # is the primary output and is sorted by a float with ties broken by
+        # insertion order, so it is the most likely to be seed-sensitive
+        outputs[seed] = {p.name: p.read_bytes()
+                         for p in sorted(outdir.iterdir()) if p.is_file()
+                         and p.name != 'x.run_info.json'}   # records paths/timing
+    assert set(outputs['0']) == set(outputs['4242']), 'different files produced'
     assert outputs['0'] == outputs['4242']
 
 
