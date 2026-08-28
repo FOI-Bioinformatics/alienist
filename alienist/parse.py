@@ -411,6 +411,7 @@ class Indices:
     ctg_diamond_idxs: dict      # contig -> set of alignment indices
     ctg_coord_index: dict       # contig -> [(qstart, qend, idx), ...] sorted by qstart
     ctg_coord_starts: dict      # contig -> [qstart, ...] for bisect
+    ctg_coord_max_end: dict     # contig -> running max qend, for the left bound
     taxids_numBP_tot: dict      # taxid -> total mapped bp, genome-wide
     num_organism_taxid_collisions: int
 
@@ -457,6 +458,18 @@ def build_indices(diamond_idx_hits, swissprot_data):
         ctg_coord_index[ctg_name] = entries
     ctg_coord_starts = {ctg_name: [e[0] for e in entries]
                         for ctg_name, entries in ctg_coord_index.items()}
+    # running maximum of qend over the start-sorted entries. A hit that STARTS
+    # before an insertion can still overlap it, so the left bound cannot be found
+    # by bisecting the starts -- that is why the intended bisect_left optimisation
+    # was never wired up. With this array the scan can stop as soon as no earlier
+    # entry can still reach the insertion.
+    ctg_coord_max_end = {}
+    for ctg_name, entries in ctg_coord_index.items():
+        running, best = [], 0
+        for _s, e, _idx in entries:
+            best = max(best, e)
+            running.append(best)
+        ctg_coord_max_end[ctg_name] = running
 
     # genome-wide mapped bp per taxid (get_winner's third sort key)
     taxids_numBP_tot = defaultdict(int)
@@ -466,6 +479,7 @@ def build_indices(diamond_idx_hits, swissprot_data):
     return Indices(taxid2organism=taxid2organism, taxids_sID_entry=taxids_sID_entry,
                    lineages_data=lineages_data, ctg_diamond_idxs=ctg_diamond_idxs,
                    ctg_coord_index=ctg_coord_index, ctg_coord_starts=ctg_coord_starts,
+                   ctg_coord_max_end=ctg_coord_max_end,
                    taxids_numBP_tot=taxids_numBP_tot,
                    num_organism_taxid_collisions=num_organism_taxid_collisions)
 
@@ -954,6 +968,7 @@ def main(argv=None):
     ctg_diamond_idxs = _indices.ctg_diamond_idxs
     ctg_coord_index = _indices.ctg_coord_index
     ctg_coord_starts = _indices.ctg_coord_starts
+    ctg_coord_max_end = _indices.ctg_coord_max_end
     taxids_numBP_mapped_tot = _indices.taxids_numBP_tot
     if _indices.num_organism_taxid_collisions:
         print(f'WARNING: {_indices.num_organism_taxid_collisions} organism name(s) map to more '
@@ -1097,6 +1112,7 @@ def main(argv=None):
                 ctg_qname = diamond_entry['qname']
                 coord_index = ctg_coord_index.get(ctg_qname, [])
                 coord_starts = ctg_coord_starts.get(ctg_qname, [])
+                coord_max_end = ctg_coord_max_end.get(ctg_qname, [])
                 for ins_range_enum,ins_range in enumerate(large_inses):
                     # Spatial filter uses the insertion's drift-free QUERY span (the
                     # content coordinates). The MSA-column frame (ins_range[0]..[-1])
@@ -1108,12 +1124,16 @@ def main(argv=None):
                     ins_qend = ins_range[1]['content_end']
                     ins_len = ins_qend - ins_qstart + 1
                     if ins_len <= 0: continue
-                    # find candidates using bisect: any hit whose qstart <= insertion end could overlap
+                    # candidates are the hits that can overlap [ins_qstart, ins_qend].
+                    # bisect bounds the right side; the left side is bounded by the
+                    # running max end -- scanning backwards, once no earlier entry
+                    # reaches ins_qstart, none of the remaining ones can either.
                     right_bound = bisect_right(coord_starts, ins_qend)
-                    # find candidates for insertion
                     best_insertion_candidate = None
                     best_insertion_candidate_ident = None
-                    for ci in range(right_bound):
+                    for ci in range(right_bound - 1, -1, -1):
+                        if coord_max_end[ci] < ins_qstart:
+                            break
                         cand_qstart, cand_qend, diamond_idx2 = coord_index[ci]
                         # skip the host alignment we are calling the insertion within: it spans the
                         # gap with reference gaps, so it would be a spurious 0%-identity "self" match
@@ -1645,11 +1665,16 @@ def main(argv=None):
                         row = [ctg,'','','','','','','','','',False,False,False,'untestable',reason]
                         nf_comp.write('\t'.join(map(str,row))+'\n')
                         continue
-                    loci = foreign_loci.get(ctg, [])
-                    mob_loci = mobility_loci.get(ctg, [])
+                    # merge once per contig, then bisect per window. These were
+                    # linear scans inside the window loop, and ctg_protein_ranges
+                    # holds one entry PER HIT -- so on a 5 Mb genome the coverage
+                    # test alone was thousands of windows x ~1e5 ranges.
+                    loci = global_functions.merge_intervals(foreign_loci.get(ctg, []))
+                    mob_loci = global_functions.merge_intervals(mobility_loci.get(ctg, []))
+                    protein_cov = global_functions.merge_intervals(ctg_protein_ranges.get(ctg, []))
                     for w in windows:
-                        overlaps = any(not (w['end'] < a or w['start'] > b) for (a,b) in loci)
-                        mob = any(not (w['end'] < a or w['start'] > b) for (a,b) in mob_loci)
+                        overlaps = global_functions.overlaps_any(loci, w['start'], w['end'])
+                        mob = global_functions.overlaps_any(mob_loci, w['start'], w['end'])
                         if not w['anomalous']:
                             tier = 'background'
                         elif overlaps or mob:
@@ -1663,8 +1688,7 @@ def main(argv=None):
                         # an anomalous window is a candidate-region feature (protein-independent);
                         # tag it 'unassigned' when no protein hit covers it (reference-bias signal)
                         if w['anomalous']:
-                            covered = any(not (w['end'] < a or w['start'] > b)
-                                          for (a, b) in ctg_protein_ranges.get(ctg, []))
+                            covered = global_functions.overlaps_any(protein_cov, w['start'], w['end'])
                             region_features.append({'contig': ctg, 'start': w['start'], 'end': w['end'],
                                                     'etype': 'composition' if covered else 'unassigned',
                                                     'gc_z': w['gc_z'], 'tetra_z': w['tetra_z']})

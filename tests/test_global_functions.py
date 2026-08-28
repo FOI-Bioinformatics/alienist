@@ -604,3 +604,25 @@ def test_union_bp_accepts_reversed_bounds():
 def test_union_bp_never_exceeds_the_covered_extent():
     ranges = [(1, 500), (400, 900), (890, 1000)]
     assert gf.union_bp(ranges) == 1000
+
+
+# ---- merged interval index -------------------------------------------------
+
+def test_merge_intervals_merges_overlapping_and_adjacent():
+    assert gf.merge_intervals([(1, 10), (5, 20)]) == [(1, 20)]
+    assert gf.merge_intervals([(1, 10), (11, 20)]) == [(1, 20)]      # adjacent
+    assert gf.merge_intervals([(1, 10), (100, 200)]) == [(1, 10), (100, 200)]
+    assert gf.merge_intervals([]) == []
+    assert gf.merge_intervals([(20, 10)]) == [(10, 20)]              # reversed bounds
+
+
+def test_overlaps_any_matches_a_linear_scan():
+    raw = [(100, 200), (500, 600), (1000, 1100)]
+    merged = gf.merge_intervals(raw)
+    for probe in [(150, 160), (99, 100), (200, 201), (201, 499), (0, 5000), (700, 800)]:
+        linear = any(not (probe[1] < s or probe[0] > e) for s, e in raw)
+        assert gf.overlaps_any(merged, *probe) == linear, probe
+
+
+def test_overlaps_any_on_an_empty_set():
+    assert gf.overlaps_any([], 1, 100) is False
