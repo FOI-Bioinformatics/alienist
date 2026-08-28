@@ -580,6 +580,195 @@ def collect_subject_ids(alignment_path, do_not_split_id=False):
     return ids
 
 
+class MetadataError(Exception):
+    """A metadata database that cannot be used (bad format, missing columns).
+
+    Raised by the loaders so they report a problem rather than returning a CLI
+    exit code from library depth; main() catches it once and returns 1.
+    """
+
+
+def load_metadata(path, database_format, wanted_ids):
+    """Load the metadata entries referenced by the alignment.
+
+    Dispatches on the resolved format and returns {entry_name: entry}. Raises
+    MetadataError when the file cannot be used at all.
+    """
+    if database_format == 'uniprot_sql':
+        return _load_metadata_sql(path, wanted_ids)
+    if database_format == 'uniprot_dat':
+        return _load_metadata_dat(path, wanted_ids)
+    if database_format == 'tsv':
+        return _load_metadata_tsv(path, wanted_ids)
+    raise MetadataError(f'unknown metadata format: {database_format}')
+
+
+def _load_metadata_sql(swissprot_db_file, swissprot_ids_to_import):
+    swissprot_data = {}
+    # open db handle
+    conn = sqlite3.connect(swissprot_db_file)
+    cursor = conn.cursor()
+
+    # SQL query using temp table + JOIN (avoids parameter count limits and batching overhead)
+    cursor.execute('CREATE TEMP TABLE tmp_ids (entry_name TEXT PRIMARY KEY)')
+    cursor.executemany('INSERT INTO tmp_ids VALUES (?)', [(sid,) for sid in swissprot_ids_to_import])
+    # 'description' (protein name) is optional: older databases were built without it.
+    has_description = any(row[1] == 'description' for row in cursor.execute('PRAGMA table_info(uniprot)').fetchall())
+    desc_col = 'u.description' if has_description else "'' AS description"
+    cursor.execute(f'''
+        SELECT u.entry_name, u.taxonomy_id, u.organism, u.organism_classification, u.sequence_length, {desc_col}
+        FROM uniprot u
+        INNER JOIN tmp_ids t ON u.entry_name = t.entry_name
+    ''')
+    results = cursor.fetchall()
+    num_malformed_rows = 0
+    for result in results:
+        entry_name, taxonomy_id, organism, organism_classification, sequence_length, description = result
+        # a row with a NULL taxonomy_id or organism_classification would otherwise
+        # crash the whole load; skip it (counted) rather than aborting the run
+        if taxonomy_id is None or not organism_classification:
+            num_malformed_rows += 1
+            continue
+        try:
+            lineage = (json.loads(organism_classification)
+                       if str(organism_classification).startswith('[')
+                       else ast.literal_eval(organism_classification))
+            taxid = int(taxonomy_id)
+        except (ValueError, SyntaxError):
+            num_malformed_rows += 1
+            continue
+        swissprot_data[entry_name] = {
+            'entry_name': entry_name,
+            'taxonomy_id': taxid,
+            'organism': organism,
+            'organism_classification': lineage,
+            'sequence_length': sequence_length,
+            'description': description or ''
+        }
+    if num_malformed_rows:
+        print(f'WARNING: skipped {num_malformed_rows} metadata row(s) with a missing/malformed '
+              f'taxonomy_id or organism_classification')
+    cursor.execute('DROP TABLE tmp_ids')
+
+    # close
+    conn.close()
+
+    return swissprot_data
+
+
+def _load_metadata_dat(swissprot_db_file, swissprot_ids_to_import):
+    swissprot_data = {}
+    ## Import Swissprot db (should be compiled to SQLite database later)
+    print('Parsing Uniprot DB-file')
+
+    # open file handle
+    swissdb_fo_raw = global_functions.open_maybe_gzip(swissprot_db_file)
+    # parse file
+    swissdb_fo = SwissProt.parse(swissdb_fo_raw)
+    swissprot_data = {} # swissprot_id -> data
+    swissprot_ids_not_imported = set() # for IDE stats
+    for entry in swissdb_fo:
+        sID = entry.entry_name
+
+        # check if this swissprot had an alignment to it
+        if not sID in swissprot_ids_to_import:
+            swissprot_ids_not_imported.add(sID)
+            continue
+
+        # check if this swissprot id was already added
+        if sID in swissprot_data:
+            print('WARNING: already had an entry for swissprot entry_name (ID) '+sID+'. This is not expected')
+            print('Terminating!')
+            return 1
+
+        # save only the fields used downstream
+        swissprot_data[sID] = {
+            'entry_name': entry.entry_name,
+            'taxonomy_id': int(entry.taxonomy_id[0]),
+            'organism': entry.organism,
+            'organism_classification': entry.organism_classification,
+            'sequence_length': entry.sequence_length,
+            'description': getattr(entry, 'description', '') or '',
+        }
+    # close file handle
+    swissdb_fo_raw.close()
+    print('... done!')
+    print('Imported '+str(len(swissprot_data))+' swissprot entries and skipped '+str(len(swissprot_ids_not_imported))+' that did not have an alignment')
+
+    return swissprot_data
+
+
+def _load_metadata_tsv(swissprot_db_file, swissprot_ids_to_import):
+    swissprot_data = {}
+    print('Parsing TSV metadata file')
+    # open file handle
+    tsv_fo = global_functions.open_maybe_gzip(swissprot_db_file)
+    # parse file
+    header_line = tsv_fo.readline().strip('\n').split('\t')
+    # validate required columns
+    required_columns = {'id','taxonomy_id','organism','organism_classification','sequence_length'}
+    missing_columns = required_columns - set(header_line)
+    if missing_columns:
+        print(f'ERROR: TSV metadata file is missing required columns: {missing_columns}')
+        print(f'Required columns: {required_columns}')
+        print(f'Found columns: {set(header_line)}')
+        print('Terminating!')
+        raise MetadataError(
+                f'TSV metadata file is missing required columns: {missing_columns}')
+    # get column indices
+    col_idx = {col: idx for idx, col in enumerate(header_line)}
+    # read data
+    num_ids_not_imported = 0
+    num_malformed_rows = 0
+    for line in tsv_fo:
+        fields = line.strip('\n').split('\t')
+        sID = fields[col_idx['id']]
+        # check if this ID had an alignment to it
+        if sID not in swissprot_ids_to_import:
+            num_ids_not_imported += 1
+            continue
+        # check for duplicates
+        if sID in swissprot_data:
+            print(f'WARNING: duplicate entry for ID {sID} in TSV metadata. Skipping.')
+            continue
+        # parse organism_classification from semicolon-separated to list
+        org_class_raw = fields[col_idx['organism_classification']]
+        org_class = [x.strip() for x in org_class_raw.split(';') if x.strip()]
+        # optional protein name/description (for mobility-element corroboration)
+        desc = ''
+        for desc_col in ('protein_name', 'description'):
+            if desc_col in col_idx and col_idx[desc_col] < len(fields):
+                desc = fields[col_idx[desc_col]]
+                break
+        # a row with a short field list or a non-integer taxonomy_id/sequence_length
+        # is skipped (counted) rather than aborting the whole load, mirroring the
+        # SQL loader's handling of malformed rows
+        try:
+            taxonomy_id = int(fields[col_idx['taxonomy_id']])
+            sequence_length = int(fields[col_idx['sequence_length']])
+            organism = fields[col_idx['organism']]
+        except (ValueError, IndexError):
+            num_malformed_rows += 1
+            continue
+        # save
+        swissprot_data[sID] = {
+            'entry_name': sID,
+            'taxonomy_id': taxonomy_id,
+            'organism': organism,
+            'organism_classification': org_class,
+            'sequence_length': sequence_length,
+            'description': desc
+        }
+    # close
+    tsv_fo.close()
+    print(f'Imported {len(swissprot_data)} entries from TSV metadata, skipped {num_ids_not_imported} without alignments')
+    if num_malformed_rows:
+        print(f'WARNING: skipped {num_malformed_rows} malformed TSV metadata row(s) '
+              '(short field list or non-integer taxonomy_id/sequence_length)')
+
+    return swissprot_data
+
+
 def main(argv=None):
     argparser = build_parser()
     args = argparser.parse_args(argv)
@@ -667,163 +856,13 @@ def main(argv=None):
         return 1
     print('Number of swissprot IDs to import determined at '+str(len(swissprot_ids_to_import)))
 
-    swissprot_data = {}
-
-    ## If database IS sql, parse .sql file
-    if database_format == 'uniprot_sql':
-        # open db handle
-        conn = sqlite3.connect(swissprot_db_file)
-        cursor = conn.cursor()
-
-        # SQL query using temp table + JOIN (avoids parameter count limits and batching overhead)
-        cursor.execute('CREATE TEMP TABLE tmp_ids (entry_name TEXT PRIMARY KEY)')
-        cursor.executemany('INSERT INTO tmp_ids VALUES (?)', [(sid,) for sid in swissprot_ids_to_import])
-        # 'description' (protein name) is optional: older databases were built without it.
-        has_description = any(row[1] == 'description' for row in cursor.execute('PRAGMA table_info(uniprot)').fetchall())
-        desc_col = 'u.description' if has_description else "'' AS description"
-        cursor.execute(f'''
-            SELECT u.entry_name, u.taxonomy_id, u.organism, u.organism_classification, u.sequence_length, {desc_col}
-            FROM uniprot u
-            INNER JOIN tmp_ids t ON u.entry_name = t.entry_name
-        ''')
-        results = cursor.fetchall()
-        num_malformed_rows = 0
-        for result in results:
-            entry_name, taxonomy_id, organism, organism_classification, sequence_length, description = result
-            # a row with a NULL taxonomy_id or organism_classification would otherwise
-            # crash the whole load; skip it (counted) rather than aborting the run
-            if taxonomy_id is None or not organism_classification:
-                num_malformed_rows += 1
-                continue
-            try:
-                lineage = (json.loads(organism_classification)
-                           if str(organism_classification).startswith('[')
-                           else ast.literal_eval(organism_classification))
-                taxid = int(taxonomy_id)
-            except (ValueError, SyntaxError):
-                num_malformed_rows += 1
-                continue
-            swissprot_data[entry_name] = {
-                'entry_name': entry_name,
-                'taxonomy_id': taxid,
-                'organism': organism,
-                'organism_classification': lineage,
-                'sequence_length': sequence_length,
-                'description': description or ''
-            }
-        if num_malformed_rows:
-            print(f'WARNING: skipped {num_malformed_rows} metadata row(s) with a missing/malformed '
-                  f'taxonomy_id or organism_classification')
-        cursor.execute('DROP TABLE tmp_ids')
-
-        # close
-        conn.close()
-
-    ## If database was NOT sql, parse .dat file
-    elif database_format == 'uniprot_dat':
-        ## Import Swissprot db (should be compiled to SQLite database later)
-        print('Parsing Uniprot DB-file')
-
-        # open file handle
-        swissdb_fo_raw = global_functions.open_maybe_gzip(swissprot_db_file)
-        # parse file
-        swissdb_fo = SwissProt.parse(swissdb_fo_raw)
-        swissprot_data = {} # swissprot_id -> data
-        swissprot_ids_not_imported = set() # for IDE stats
-        for entry in swissdb_fo:
-            sID = entry.entry_name
-
-            # check if this swissprot had an alignment to it
-            if not sID in swissprot_ids_to_import:
-                swissprot_ids_not_imported.add(sID)
-                continue
-
-            # check if this swissprot id was already added
-            if sID in swissprot_data:
-                print('WARNING: already had an entry for swissprot entry_name (ID) '+sID+'. This is not expected')
-                print('Terminating!')
-                return 1
-
-            # save only the fields used downstream
-            swissprot_data[sID] = {
-                'entry_name': entry.entry_name,
-                'taxonomy_id': int(entry.taxonomy_id[0]),
-                'organism': entry.organism,
-                'organism_classification': entry.organism_classification,
-                'sequence_length': entry.sequence_length,
-                'description': getattr(entry, 'description', '') or '',
-            }
-        # close file handle
-        swissdb_fo_raw.close()
-        print('... done!')
-        print('Imported '+str(len(swissprot_data))+' swissprot entries and skipped '+str(len(swissprot_ids_not_imported))+' that did not have an alignment')
-
-    ## If database is TSV format
-    elif database_format == 'tsv':
-        print('Parsing TSV metadata file')
-        # open file handle
-        tsv_fo = global_functions.open_maybe_gzip(swissprot_db_file)
-        # parse file
-        header_line = tsv_fo.readline().strip('\n').split('\t')
-        # validate required columns
-        required_columns = {'id','taxonomy_id','organism','organism_classification','sequence_length'}
-        missing_columns = required_columns - set(header_line)
-        if missing_columns:
-            print(f'ERROR: TSV metadata file is missing required columns: {missing_columns}')
-            print(f'Required columns: {required_columns}')
-            print(f'Found columns: {set(header_line)}')
-            print('Terminating!')
-            return 1
-        # get column indices
-        col_idx = {col: idx for idx, col in enumerate(header_line)}
-        # read data
-        num_ids_not_imported = 0
-        num_malformed_rows = 0
-        for line in tsv_fo:
-            fields = line.strip('\n').split('\t')
-            sID = fields[col_idx['id']]
-            # check if this ID had an alignment to it
-            if sID not in swissprot_ids_to_import:
-                num_ids_not_imported += 1
-                continue
-            # check for duplicates
-            if sID in swissprot_data:
-                print(f'WARNING: duplicate entry for ID {sID} in TSV metadata. Skipping.')
-                continue
-            # parse organism_classification from semicolon-separated to list
-            org_class_raw = fields[col_idx['organism_classification']]
-            org_class = [x.strip() for x in org_class_raw.split(';') if x.strip()]
-            # optional protein name/description (for mobility-element corroboration)
-            desc = ''
-            for desc_col in ('protein_name', 'description'):
-                if desc_col in col_idx and col_idx[desc_col] < len(fields):
-                    desc = fields[col_idx[desc_col]]
-                    break
-            # a row with a short field list or a non-integer taxonomy_id/sequence_length
-            # is skipped (counted) rather than aborting the whole load, mirroring the
-            # SQL loader's handling of malformed rows
-            try:
-                taxonomy_id = int(fields[col_idx['taxonomy_id']])
-                sequence_length = int(fields[col_idx['sequence_length']])
-                organism = fields[col_idx['organism']]
-            except (ValueError, IndexError):
-                num_malformed_rows += 1
-                continue
-            # save
-            swissprot_data[sID] = {
-                'entry_name': sID,
-                'taxonomy_id': taxonomy_id,
-                'organism': organism,
-                'organism_classification': org_class,
-                'sequence_length': sequence_length,
-                'description': desc
-            }
-        # close
-        tsv_fo.close()
-        print(f'Imported {len(swissprot_data)} entries from TSV metadata, skipped {num_ids_not_imported} without alignments')
-        if num_malformed_rows:
-            print(f'WARNING: skipped {num_malformed_rows} malformed TSV metadata row(s) '
-                  '(short field list or non-integer taxonomy_id/sequence_length)')
+    try:
+        swissprot_data = load_metadata(swissprot_db_file, database_format,
+                                       swissprot_ids_to_import)
+    except MetadataError as exc:
+        print(f'ERROR: {exc}')
+        print('Terminating!')
+        return 1
 
     # Check that number of ids to import equals to the number returned (i.e. does the SQL query truncate on very long "swissprot_ids_to_import" lists?).
     # This is not fatal: alignment hits to IDs absent from the metadata are skipped during

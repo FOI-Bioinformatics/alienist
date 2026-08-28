@@ -422,3 +422,69 @@ def test_collect_subject_ids_skips_blank_lines(tmp_path):
     p = tmp_path / 'aln.blast'
     p.write_text(_aln_line('sp|X|A_B') + '\n\n' + _aln_line('sp|Y|C_D') + '\n')
     assert parse.collect_subject_ids(str(p)) == {'A_B', 'C_D'}
+
+
+# ---- metadata loaders (extracted from main) --------------------------------
+#
+# All three formats now load through one dispatcher. The .dat path in particular
+# had no direct test: the suite only ever fed .dat to uniprot_to_sqlite and then
+# handed parse the resulting .sql.
+
+_ECO_LINEAGE = ['Bacteria', 'Proteobacteria', 'Gammaproteobacteria',
+                'Enterobacterales', 'Enterobacteriaceae', 'Escherichia']
+
+
+def _write_tsv_metadata(path, rows):
+    header = 'id\ttaxonomy_id\torganism\torganism_classification\tsequence_length'
+    path.write_text('\n'.join([header] + rows) + '\n')
+
+
+def test_load_metadata_tsv_loads_only_the_requested_ids(tmp_path):
+    p = tmp_path / 'meta.tsv'
+    _write_tsv_metadata(p, [
+        f'WANTED\t100\tE. coli\t{";".join(_ECO_LINEAGE)}\t80',
+        'IGNORED\t200\tB. subtilis\tBacteria;Firmicutes;Bacillus\t40',
+    ])
+    data = parse.load_metadata(str(p), 'tsv', {'WANTED'})
+    assert set(data) == {'WANTED'}
+    assert data['WANTED']['taxonomy_id'] == 100
+    assert data['WANTED']['organism_classification'] == _ECO_LINEAGE
+
+
+def test_load_metadata_tsv_missing_columns_raises(tmp_path):
+    # previously a `return 1` from inside the loader -- a CLI exit code produced
+    # by library-depth logic
+    p = tmp_path / 'bad.tsv'
+    p.write_text('id\torganism\n' 'X\tE. coli\n')
+    with pytest.raises(parse.MetadataError, match='missing required columns'):
+        parse.load_metadata(str(p), 'tsv', {'X'})
+
+
+def test_load_metadata_dat_reads_the_native_uniprot_format(tmp_path):
+    from test_uniprot_to_sqlite import _write_dat
+    p = tmp_path / 'meta.dat'
+    _write_dat(p)
+    data = parse.load_metadata(str(p), 'uniprot_dat', {'HOSTP'})
+    assert set(data) == {'HOSTP'}
+    assert data['HOSTP']['taxonomy_id'] == 562
+    assert data['HOSTP']['organism_classification'][-1] == 'Escherichia'
+    assert data['HOSTP']['sequence_length'] == 80
+
+
+def test_load_metadata_sql_reads_a_built_database(tmp_path):
+    import subprocess
+    import sys as _sys
+    from test_uniprot_to_sqlite import _write_dat
+    dat = tmp_path / 'meta.dat'; _write_dat(dat)
+    sql = tmp_path / 'meta.sql'
+    r = subprocess.run([_sys.executable, '-m', 'alienist.uniprot_to_sqlite',
+                        '-i', str(dat), '-o', str(sql)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout[-2000:]
+    data = parse.load_metadata(str(sql), 'uniprot_sql', {'HOSTP', 'FOREIGNP'})
+    assert set(data) == {'HOSTP', 'FOREIGNP'}
+    assert data['FOREIGNP']['organism_classification'][-1] == 'Bacillus'
+
+
+def test_load_metadata_rejects_an_unknown_format(tmp_path):
+    with pytest.raises(parse.MetadataError, match='unknown metadata format'):
+        parse.load_metadata(str(tmp_path / 'x'), 'parquet', set())
