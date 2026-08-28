@@ -79,12 +79,12 @@ def computeOvlpRanges_wIdxs(hit_ranges):
     return ranges
 
 ### get overlap between two input ranges
-def getRangeOvlp(range1,range2):
+def getRangeOvlp(range1: list, range2: list) -> int:
     num_bp_ovlp =-( ( max([range1[-1],range2[-1]]) - min(range1[0],range2[0]) ) - ( (range1[-1]-range1[0]) + (range2[-1]-range2[0]) ) )
     return num_bp_ovlp #Return: positive vals = numBPovlp. Neg vals: Distance ranges are apart
 
 ### Inclusive base-pair length of a set of possibly-overlapping ranges
-def union_bp(ranges):
+def union_bp(ranges) -> int:
     """Total bp covered by `ranges`, counting shared positions once.
 
     Ranges are 1-based inclusive `(start, end)` pairs (any iterable whose first
@@ -109,10 +109,10 @@ def union_bp(ranges):
 
 
 ### Merged, searchable interval sets
-def merge_intervals(ranges):
+def merge_intervals(ranges) -> list[tuple[int, int]]:
     """Merge (start, end) pairs into a sorted list of non-overlapping intervals."""
     spans = sorted((min(r[0], r[-1]), max(r[0], r[-1])) for r in ranges)
-    merged = []
+    merged: list[tuple[int, int]] = []
     for start, end in spans:
         if merged and start <= merged[-1][1] + 1:
             merged[-1] = (merged[-1][0], max(merged[-1][1], end))
@@ -121,7 +121,7 @@ def merge_intervals(ranges):
     return merged
 
 
-def overlaps_any(merged, start, end):
+def overlaps_any(merged: list[tuple[int, int]], start: int, end: int) -> bool:
     """Whether [start, end] overlaps any interval in a merged, sorted list.
 
     O(log n) via bisect, against the O(n) linear scan it replaces. Callers that
@@ -344,7 +344,7 @@ def _two_sided_p(z):
     return _math.erfc(abs(z) / _math.sqrt(2.0))
 
 
-def benjamini_hochberg(pvalues):
+def benjamini_hochberg(pvalues: list[float]) -> list[float]:
     """Benjamini-Hochberg FDR q-values for a list of p-values (input order preserved).
 
     Standard step-up procedure with monotone enforcement; q-values are clamped to
@@ -450,7 +450,7 @@ _CODON_TABLE = {
     'AGT': 'S', 'AGC': 'S', 'AGA': 'R', 'AGG': 'R', 'GGT': 'G', 'GGC': 'G', 'GGA': 'G', 'GGG': 'G',
 }
 # amino acid -> its synonymous sense codons (families with >1 codon carry the usage signal)
-_SYNONYMOUS = {}
+_SYNONYMOUS: dict[str, list[str]] = {}
 for _c, _aa in _CODON_TABLE.items():
     if _aa != '*':
         _SYNONYMOUS.setdefault(_aa, []).append(_c)
@@ -810,7 +810,7 @@ def lca_of_lineages(lineages):
     return prefix
 
 
-def taxonomic_distance(lineage_a, lineage_b):
+def taxonomic_distance(lineage_a, lineage_b) -> float | None:
     """Distance in [0, 1] between two root->leaf lineages based on shared depth.
     0 = identical lineage, ~1 = diverge at the root. Empty input -> 1.0."""
     if not lineage_a or not lineage_b:

@@ -80,6 +80,29 @@ jobs:
       - name: Lint
         run: ruff check alienist/ tests/
 
+  types:
+    # ADVISORY, never gating: continue-on-error is deliberate. The data model is
+    # dict-of-dict, so a full clean bill of health is not the goal and chasing
+    # one would mean annotating 189 functions. The job exists to surface a
+    # misspelled key in the typed shapes (alienist/types.py) before a user finds
+    # it as a blank TSV column. Read the log; do not let it block a merge.
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install mypy
+        run: pip install mypy
+
+      - name: Type check (advisory)
+        run: mypy alienist/ || true
+
   package:
     # Builds a wheel and smoke-tests the INSTALLED package (not an editable
     # install). This is the only job that can catch missing package data:

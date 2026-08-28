@@ -16,6 +16,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   run over all five benchmark cases. (An earlier note in the source predicted this
   change would move the numbers; that was wrong.)
 
+### Added
+- `alienist/types.py` declares the three dict shapes that cross module
+  boundaries (`DiamondHit`, `RegionFeature`, `MergedRegion`). The data model is
+  dict-of-dict, where a misspelled key does not raise but produces a blank TSV
+  column. These are annotations only -- nothing constructs or validates them at
+  run time -- and the pure layer (`regions.py`, the interval and statistics
+  helpers) carries signatures.
+- An advisory `types` CI job runs mypy. It is `continue-on-error` by design: a
+  clean bill of health across 189 largely untyped functions was explicitly out
+  of scope, and the job exists to surface a misspelled key, not to gate merges.
+  The package currently type-checks clean, so any new finding is signal.
+
 ### Tests
 - `classify.main()` is covered. Every previous `classify` test called
   `classify_regions`/`backfill_foreign_regions` directly, leaving the ROI

@@ -24,12 +24,13 @@ host-vs-donor family mismatch is unreliable when the host itself is only a
 nearest-relative (reference-bias) guess.
 """
 
+from alienist.types import MergedRegion, RegionFeature
 from alienist import global_functions
 
 
 # ---- feature merging -------------------------------------------------------
 
-def merge_feature_regions(features, gap=0):
+def merge_feature_regions(features: list[RegionFeature], gap: int = 0) -> list[MergedRegion]:
     """Merge overlapping/adjacent candidate features into regions, per contig.
 
     `features` is a list of dicts, each at least {'contig', 'start', 'end', 'etype'}
@@ -43,7 +44,7 @@ def merge_feature_regions(features, gap=0):
          'features': [the contributing feature dicts]}
     Callers extract what they need (donor, window z, ...) from `features`.
     """
-    by_contig = {}
+    by_contig: dict[str, list] = {}
     for f in features:
         s, e = int(f['start']), int(f['end'])
         by_contig.setdefault(f['contig'], []).append((min(s, e), max(s, e), f))
@@ -63,7 +64,7 @@ def merge_feature_regions(features, gap=0):
     return regions
 
 
-def _finalise_region(contig, start, end, members):
+def _finalise_region(contig: str, start: int, end: int, members: list) -> MergedRegion:
     etypes = sorted({m['etype'] for m in members})
     return {'contig': contig, 'start': start, 'end': end,
             'etypes': etypes, 'features': list(members)}
@@ -71,7 +72,7 @@ def _finalise_region(contig, start, end, members):
 
 # ---- scoring ---------------------------------------------------------------
 
-def _host_confidence_factor(host_confidence):
+def _host_confidence_factor(host_confidence: str) -> float:
     """Reliability multiplier for the taxonomy signal from the host assignment
     confidence. A family mismatch means little when the host is only a
     nearest-relative guess. Unknown/absent -> a middling 0.6."""
@@ -153,7 +154,7 @@ def score_region(tax_distance, host_confidence, gc_z, tetra_z, mobility,
     return score, call, len(contributing), ','.join(contributing)
 
 
-def _parse_float(value):
+def _parse_float(value: object) -> float | None:
     """Parse a possibly-blank TSV cell to float, or None."""
     try:
         s = str(value).strip()
@@ -162,7 +163,7 @@ def _parse_float(value):
         return None
 
 
-def signals_from_row(row):
+def signals_from_row(row: dict) -> dict:
     """Extract score_region's signal arguments from a .foreign_regions.tsv row.
 
     The single shared reader of the region-TSV scoring columns, so `calibrate`

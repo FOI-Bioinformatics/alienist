@@ -101,3 +101,16 @@ sigterm = true
 # coverage >= 7.10: automatically measure python subprocesses (the `python -m
 # alienist.X` calls) without a manual .pth/process_startup arrangement
 patch = ["subprocess"]
+
+[tool.mypy]
+# Advisory only -- the CI job that runs this is continue-on-error. The data
+# model is dict-of-dict and a full sweep was explicitly out of scope, so the
+# settings are deliberately permissive: the point is to catch a misspelled key
+# against the shapes in alienist/types.py, not to enforce whole-package typing.
+python_version = "3.10"
+ignore_missing_imports = true
+follow_imports = "silent"
+# nothing below is an error the author must fix before merging
+check_untyped_defs = false
+disallow_untyped_defs = false
+warn_unused_ignores = false
