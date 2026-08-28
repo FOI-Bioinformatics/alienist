@@ -18,6 +18,7 @@ pytestmark = [pytest.mark.diamond, pytest.mark.skipif(shutil.which('diamond') is
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+import _synth
 from _synth import make_protein as _make_protein, back_translate as _back_translate
 
 
@@ -62,11 +63,11 @@ def test_full_cli_pipeline(tmp_path):
 
     # --- metadata (TSV, since UniProt .dat is not synthesised here) -------
     meta = os.path.join(work, 'meta.tsv')
-    fra = 'Bacteria;Proteobacteria;Gammaproteobacteria;Thiotrichales;Francisellaceae;Francisella'
-    eco = 'Bacteria;Proteobacteria;Gammaproteobacteria;Enterobacterales;Enterobacteriaceae;Escherichia'
+    fra = _synth.FRANCISELLA_LINEAGE
+    eco = _synth.ECOLI_LINEAGE
     with open(meta, 'w') as f:
         f.write('\n'.join([
-            'id\ttaxonomy_id\torganism\torganism_classification\tsequence_length',
+            _synth.META_HEADER,
             f'HOSTP\t665\tFrancisella tularensis subsp. novicida\t{fra}\t{len(host)}',
             f'FOREIGNP\t562\tEscherichia coli K12\t{eco}\t{len(foreign)}',
         ]) + '\n')
@@ -76,8 +77,12 @@ def test_full_cli_pipeline(tmp_path):
     r = _alienist(work, 'parse', '-i', aln, '-s', meta, '-o', out, '-b', 'g',
                 '--metadata_format', 'tsv', '--query', genome)
     assert r.returncode == 0, f'parse failed:\n{r.stderr}'
-    ins = (open(os.path.join(out, 'g.ins.tsv')).read())
-    assert 'FOREIGNP' in ins, f'foreign insertion not detected end-to-end:\n{ins}'
+    # column-scoped: the donor must be the INSERTED protein, not merely a string
+    # somewhere in the file (it also appears in target/lineage columns)
+    ins = _synth.read_tsv(os.path.join(out, 'g.ins.tsv'))
+    assert [r['ins_name'] for r in ins] == ['FOREIGNP'], \
+        f'foreign insertion not detected end-to-end: {ins}'
+    assert ins[0]['foreign_insertion'] == 'True'
     # parse ingests the align sidecar so the manifest reproduces the DIAMOND step
     ri = json.loads(open(os.path.join(out, 'g.run_info.json')).read())
     assert ri['alignment_provenance'] is not None
@@ -121,6 +126,21 @@ def test_full_cli_pipeline(tmp_path):
     qs, qe = int(foreign_rows[0][6]), int(foreign_rows[0][7])
     assert min(qs, qe) < 700 and max(qs, qe) > 300, \
         f'de-duplicated FOREIGNP locus {qs}-{qe} does not cover the planted gene'
+
+    # The untiled run is the reference answer for the same genome, so compare the
+    # tiled coordinates against IT rather than against hand-written bounds: a
+    # remap that is off by the tile offset, or by the overlap, still satisfies a
+    # loose 300..700 window but not this.
+    untiled = [ln.split('\t') for ln in open(aln).read().splitlines()
+               if ln.split('\t')[1] == 'FOREIGNP']
+    assert untiled, 'FOREIGNP absent from the untiled reference alignment'
+    ref_s = min(min(int(row[6]), int(row[7])) for row in untiled)
+    ref_e = max(max(int(row[6]), int(row[7])) for row in untiled)
+    # tiles are cut at fixed offsets, so a boundary-straddling hit may be trimmed
+    # at one end; the tolerance covers trimming, not a mis-added tile offset (500)
+    # or overlap (200)
+    assert abs(min(qs, qe) - ref_s) < 100 and abs(max(qs, qe) - ref_e) < 100, \
+        f'tiled FOREIGNP {min(qs, qe)}-{max(qs, qe)} disagrees with untiled {ref_s}-{ref_e}'
 
     # --- --tile auto: this small genome has no contig longer than a tile, so auto
     #     skips tiling and aligns whole; the foreign gene is still detected ---------

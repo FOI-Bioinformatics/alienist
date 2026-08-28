@@ -210,3 +210,108 @@ def test_backfill_reports_an_old_schema_file(tmp_path, caplog):
         assert backfill_foreign_regions(str(p), [], set()) == 0
     assert any('nucleotide_relation' in r.message for r in caplog.records), \
         'skipping an old-schema file must say so rather than silently doing nothing'
+
+
+# ---- classify.main() -------------------------------------------------------
+#
+# Every other test here calls the pieces directly. main() -- the ROI assembly,
+# the host-token derivation, the write and the back-population wiring -- had no
+# coverage at all, so a mis-wired step would surface only in a real run.
+
+def _classify_inputs(tmp_path, with_regions=True):
+    """A parse output directory of the shape classify expects."""
+    base = tmp_path / 'x'
+    (tmp_path / 'x.query.tsv').write_text(
+        'query\tfamily\tgenus\tname\tnumBP_uniq\n'
+        'ctg1\tEnterobacteriaceae\tEscherichia\tEscherichia coli\t50000\n')
+    if with_regions:
+        (tmp_path / 'x.ins_regions.tsv').write_text('contig\tstart\tend\nctg1\t1000\t6000\n')
+    genome = tmp_path / 'g.fasta'
+    genome.write_text('>ctg1\n' + 'ACGT' * 5000 + '\n')
+    return str(tmp_path), str(genome), base
+
+
+def test_classify_main_reports_no_regions_and_exits_zero(tmp_path, monkeypatch):
+    # no ROIs at all is a legitimate outcome, not an error
+    import logging
+    indir, genome, _ = _classify_inputs(tmp_path, with_regions=False)
+    db = tmp_path / 'db.zip'; db.write_text('x')
+    monkeypatch.setattr(classify, 'sourmash_available', lambda: True)
+    with caplog_records(logging.WARNING) as records:
+        rc = classify.main(['-i', indir, '-b', 'x', '-q', genome, '--sourmash_db', str(db)])
+    assert rc == 0
+    assert any('No regions of interest' in r for r in records)
+
+
+def test_classify_main_writes_results_and_backfills(tmp_path, monkeypatch):
+    indir, genome, _ = _classify_inputs(tmp_path)
+    db = tmp_path / 'db.zip'; db.write_text('x')
+
+    # a foreign_regions file for the back-population step to update
+    from alienist import regions as regions_module
+    score, call, n_ev, _ = regions_module.score_region(None, 'high', 3.0, None, '', '', tsd=False)
+    (tmp_path / 'x.foreign_regions.tsv').write_text(
+        '\t'.join(_FR_HEADER) + '\n' +
+        '\t'.join(['ctg1', '1000', '6000', '5001', 'composition', str(n_ev), '', '',
+                   'Enterobacteriaceae', 'high', '3.0', '', '', '', '', '', '',
+                   str(score), call]) + '\n')
+
+    monkeypatch.setattr(classify, 'sourmash_available', lambda: True)
+    monkeypatch.setattr(classify, 'classify_regions',
+                        lambda *a, **k: [{'contig': 'ctg1', 'start': 1000, 'end': 6000,
+                                          'sources': 'ins', 'length': 5001,
+                                          'assigned_taxon': 'Bacillus phage SPP1',
+                                          'f_match': 0.9, 'reason': 'ok'}])
+    rc = classify.main(['-i', indir, '-b', 'x', '-q', genome, '--sourmash_db', str(db)])
+    assert rc == 0
+
+    import csv
+    out = list(csv.DictReader(open(tmp_path / 'x.region_taxonomy.tsv'), delimiter='\t'))
+    assert out and out[0]['assigned_taxon'] == 'Bacillus phage SPP1'
+    # the host is Escherichia, so a Bacillus phage is foreign to it
+    assert out[0]['host_relation'] == 'foreign'
+
+    # and the region file was back-populated and re-scored
+    fr = list(csv.DictReader(open(tmp_path / 'x.foreign_regions.tsv'), delimiter='\t'))
+    assert fr[0]['nucleotide_taxon'] == 'Bacillus phage SPP1'
+    assert fr[0]['nucleotide_relation'] == 'foreign'
+    assert float(fr[0]['confidence']) > score
+
+
+def test_classify_main_errors_when_sourmash_is_missing(tmp_path, monkeypatch):
+    indir, genome, _ = _classify_inputs(tmp_path)
+    db = tmp_path / 'db.zip'; db.write_text('x')
+    monkeypatch.setattr(classify, 'sourmash_available', lambda: False)
+    assert classify.main(['-i', indir, '-b', 'x', '-q', genome,
+                              '--sourmash_db', str(db)]) == 1
+
+
+def test_classify_main_errors_on_a_missing_database(tmp_path, monkeypatch):
+    indir, genome, _ = _classify_inputs(tmp_path)
+    monkeypatch.setattr(classify, 'sourmash_available', lambda: True)
+    assert classify.main(['-i', indir, '-b', 'x', '-q', genome,
+                              '--sourmash_db', str(tmp_path / 'absent.zip')]) == 1
+
+
+class caplog_records:
+    """Capture messages from the classify logger (it logs, it does not print)."""
+
+    def __init__(self, level):
+        self.level = level
+        self.records = []
+
+    def __enter__(self):
+        import logging
+        outer = self
+
+        class _H(logging.Handler):
+            def emit(self, record):
+                outer.records.append(record.getMessage())
+
+        self.handler = _H(self.level)
+        logging.getLogger('alienist.classify').addHandler(self.handler)
+        return self.records
+
+    def __exit__(self, *exc):
+        import logging
+        logging.getLogger('alienist.classify').removeHandler(self.handler)

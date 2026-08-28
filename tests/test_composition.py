@@ -69,6 +69,7 @@ def test_short_contig_is_untestable():
 # ---- Track A: SigHunt/Alien_hunter-inspired options -------------------------
 
 import random
+import _synth
 
 
 def _block(n, gc, seed):
@@ -148,13 +149,13 @@ def _composition_case(tmp_path, extra_args):
     genome = tmp_path / 'g.fasta'
     genome.write_text('>ctg1\n' + ''.join(contig) + '\n')
 
-    eco = 'Bacteria;Proteobacteria;Gammaproteobacteria;Enterobacterales;Enterobacteriaceae;Escherichia'
+    eco = _synth.ECOLI_LINEAGE
     blast = tmp_path / 'aln.blast'
     blast.write_text('\t'.join(map(str, [
         'ctg1', 'HOSTP', 99.0, 120, 0, 0, 1, 360, 1, 120, 1e-50, 200.0, '+',
         'M' * 120, 'M' * 120])) + '\n')
     meta = tmp_path / 'meta.tsv'
-    meta.write_text('id\ttaxonomy_id\torganism\torganism_classification\tsequence_length\n'
+    meta.write_text(_synth.META_HEADER + '\n'
                     f'HOSTP\t100\tHost\t{eco}\t120\n')
     out = tmp_path / ('out' + ''.join(extra_args).replace('-', '').replace('.', ''))
     r = subprocess.run([_sys.executable, '-m', 'alienist.parse', '-i', str(blast),

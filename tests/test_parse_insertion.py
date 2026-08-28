@@ -11,6 +11,7 @@ This is the regression guard for the core scientific behavior of the tool.
 
 import subprocess
 import sys
+import _synth
 
 
 # DIAMOND outfmt-6 columns parse.py expects:
@@ -49,9 +50,9 @@ def _write_fixture(tmp_path):
     meta_rows = [
         '\t'.join(header),
         '\t'.join(['HOSTP', '100', 'Host organism',
-                   'Bacteria;Proteobacteria;Gammaproteobacteria;Enterobacterales;Enterobacteriaceae;Escherichia', '80']),
+                   _synth.ECOLI_LINEAGE, '80']),
         '\t'.join(['FOREIGNP', '200', 'Foreign organism',
-                   'Bacteria;Firmicutes;Bacilli;Bacillales;Bacillaceae;Bacillus', '40']),
+                   _synth.BACILLUS_LINEAGE, '40']),
     ]
     meta.write_text('\n'.join(meta_rows) + '\n')
     return blast, meta
@@ -149,8 +150,19 @@ def test_run_summary_and_provenance(tmp_path):
 
     # summary.txt names the foreign insertion and the dominant organism
     summary = (outdir / 'synthetic.summary.txt').read_text()
-    assert 'Foreign insertions detected: 1' in summary
-    assert 'FOREIGNP' in summary and 'Host organism' in summary
+    lines = summary.splitlines()
+    assert 'Foreign insertions detected: 1' in lines
+    # line-scoped: the donor must appear on the ranked-insertion line under that
+    # heading, not merely anywhere in the file (it is also a host-organism label
+    # elsewhere in the summary)
+    ranked = lines[lines.index('Foreign insertions detected: 1') + 1]
+    assert ranked.lstrip().startswith('['), f'no ranked insertion line: {ranked!r}'
+    assert 'FOREIGNP' in ranked and 'HOSTP' in ranked
+    # 'Host organism' is this fixture's organism NAME, so it must appear under the
+    # dominant-organism heading -- a whole-file substring could not tell that from
+    # it appearing as a donor or in a lineage
+    dom = lines.index('Dominant organism(s) (by assigned bp):')
+    assert any('Host organism' in ln for ln in lines[dom + 1:dom + 5])
 
     # run_info.json is valid and carries provenance
     info = json.loads((outdir / 'synthetic.run_info.json').read_text())
@@ -186,7 +198,7 @@ def _write_host_only_fixture(tmp_path):
          1e-50, 200.0, '+', HOST_QSEQ, HOST_RSEQ]) + '\n')
     meta = tmp_path / 'metadata.tsv'
     meta.write_text(
-        'id\ttaxonomy_id\torganism\torganism_classification\tsequence_length\n'
+        _synth.META_HEADER + '\n'
         'HOSTP\t100\tHost organism\tBacteria;Proteobacteria;Gammaproteobacteria;Enterobacterales;Enterobacteriaceae;Escherichia\t80\n')
     return blast, meta
 
@@ -234,12 +246,12 @@ def _write_donor_selection_fixture(tmp_path):
     blast = tmp_path / 'donor.blast'
     blast.write_text('\n'.join(rows) + '\n')
 
-    fra = 'Bacteria;Proteobacteria;Gammaproteobacteria;Thiotrichales;Francisellaceae;Francisella'
-    bac = 'Bacteria;Firmicutes;Bacilli;Bacillales;Bacillaceae;Bacillus'
-    eco = 'Bacteria;Proteobacteria;Gammaproteobacteria;Enterobacterales;Enterobacteriaceae;Escherichia'
+    fra = _synth.FRANCISELLA_LINEAGE
+    bac = _synth.BACILLUS_LINEAGE
+    eco = _synth.ECOLI_LINEAGE
     meta = tmp_path / 'metadata.tsv'
     meta.write_text('\n'.join([
-        'id\ttaxonomy_id\torganism\torganism_classification\tsequence_length',
+        _synth.META_HEADER,
         f'HOSTP\t665\tFrancisella tularensis subsp. novicida\t{fra}\t80',
         f'DECOYP\t1428\tBacillus thuringiensis\t{bac}\t67',
         f'DONORP\t562\tEscherichia coli K12\t{eco}\t39',
@@ -283,11 +295,11 @@ def _write_conflict_fixture(tmp_path):
     blast = tmp_path / 'conflict.blast'
     blast.write_text('\n'.join(rows) + '\n')
 
-    fra = 'Bacteria;Proteobacteria;Gammaproteobacteria;Thiotrichales;Francisellaceae;Francisella'
-    bac = 'Bacteria;Firmicutes;Bacilli;Bacillales;Bacillaceae;Bacillus'
+    fra = _synth.FRANCISELLA_LINEAGE
+    bac = _synth.BACILLUS_LINEAGE
     meta = tmp_path / 'metadata.tsv'
     meta.write_text('\n'.join([
-        'id\ttaxonomy_id\torganism\torganism_classification\tsequence_length',
+        _synth.META_HEADER,
         f'SECA_FRATN\t665\tFrancisella tularensis subsp. novicida\t{fra}\t100',
         f'DNAA_FRATN\t665\tFrancisella tularensis subsp. novicida\t{fra}\t100',
         f'CRYA_BACTU\t1428\tBacillus thuringiensis\t{bac}\t100',

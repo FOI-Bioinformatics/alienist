@@ -132,10 +132,11 @@ def test_score_is_clamped_to_one():
 
 
 import alienist.parse as parse
+import _synth
 from _synth import random_dna
 
-FRA = 'Bacteria;Proteobacteria;Gammaproteobacteria;Thiotrichales;Francisellaceae;Francisella'
-BAC = 'Bacteria;Firmicutes;Bacilli;Bacillales;Bacillaceae;Bacillus'
+FRA = _synth.FRANCISELLA_LINEAGE
+BAC = _synth.BACILLUS_LINEAGE
 M100 = 'M' * 100
 
 
@@ -160,7 +161,7 @@ def test_multigene_island_becomes_a_scored_foreign_region(tmp_path):
         _row(['ctg', 'CRYB_BAC', 97.0, 100, 0, 0, 1301, 1600, 1, 100, 1e-45, 190.0, '+', M100, M100]),
     ]) + '\n')
     meta = tmp_path / 'm.tsv'
-    meta.write_text('id\ttaxonomy_id\torganism\torganism_classification\tsequence_length\n'
+    meta.write_text(_synth.META_HEADER + '\n'
                     f'SECA_FRA\t665\tFrancisella\t{FRA}\t100\n'
                     f'DNAA_FRA\t665\tFrancisella\t{FRA}\t100\n'
                     f'GYRA_FRA\t665\tFrancisella\t{FRA}\t100\n'
@@ -189,7 +190,7 @@ def test_intergenic_composition_island_becomes_a_foreign_region(tmp_path):
     blast.write_text(_row(['ctg', 'HOSTP', 99.0, 400, 0, 0, 1, 1200, 1, 400,
                            1e-50, 200.0, '+', 'M' * 400, 'M' * 400]) + '\n')
     meta = tmp_path / 'm.tsv'
-    meta.write_text('id\ttaxonomy_id\torganism\torganism_classification\tsequence_length\n'
+    meta.write_text(_synth.META_HEADER + '\n'
                     f'HOSTP\t665\tFrancisella\t{FRA}\t400\n')
     out = tmp_path / 'out'
     assert parse.main(['-i', str(blast), '-s', str(meta), '-o', str(out), '-b', 'x',
@@ -219,7 +220,7 @@ def test_min_donor_identity_surfaces_a_divergent_foreign_block(tmp_path):
         _row(['ctg', 'CRYB_BAC', 80.0, 100, 20, 0, 1301, 1600, 1, 100, 1e-30, 150.0, '+', M100, M100]),
     ]) + '\n')
     meta = tmp_path / 'm.tsv'
-    meta.write_text('id\ttaxonomy_id\torganism\torganism_classification\tsequence_length\n'
+    meta.write_text(_synth.META_HEADER + '\n'
                     f'SECA_FRA\t665\tFrancisella\t{FRA}\t100\n'
                     f'DNAA_FRA\t665\tFrancisella\t{FRA}\t100\n'
                     f'GYRA_FRA\t665\tFrancisella\t{FRA}\t100\n'
@@ -252,7 +253,7 @@ def test_same_family_paralog_yields_no_foreign_region(tmp_path):
         _row(['ctg', 'PARALOG_FRA', 100.0, 40, 0, 0, 121, 240, 1, 40, 1e-40, 150.0, '+', 'F' * 40, 'F' * 40]),
     ]) + '\n')
     meta = tmp_path / 'm.tsv'
-    meta.write_text('id\ttaxonomy_id\torganism\torganism_classification\tsequence_length\n'
+    meta.write_text(_synth.META_HEADER + '\n'
                     f'GENE_FRA\t665\tFrancisella\t{FRA}\t80\n'
                     f'PARALOG_FRA\t665\tFrancisella2\t{FRA}\t40\n')
     out = tmp_path / 'out'

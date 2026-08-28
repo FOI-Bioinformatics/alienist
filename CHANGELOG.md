@@ -6,6 +6,32 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Tests
+- `classify.main()` is covered. Every previous `classify` test called
+  `classify_regions`/`backfill_foreign_regions` directly, leaving the ROI
+  assembly, host-token derivation, result writing and backfill wiring
+  unexercised.
+- `screen`'s second alignment pass is reachable from a test.
+  `--sensitive_sensitivity` and `--sensitive_max_target_seqs` were built inline
+  in `main()` and had no coverage; the command line now comes from a pure
+  `pass2_align_args`, mirroring `pass1_align_args`.
+- Six assertions that searched a whole output file or HTML page for a bare
+  string now assert on a named column or section. One of them was matching the
+  fixture's organism, which is literally called "Host organism", so it could not
+  distinguish the donor field from the target field. Converting the first of
+  them immediately falsified an assumption about the `foreign_insertion` value.
+- The tiled-alignment test compares its de-duplicated coordinates against the
+  untiled run for the same genome instead of against a hand-written window, so a
+  remap off by a tile offset or overlap now fails.
+- `calibrate`'s `chosen_thresholds` assertion checks that the thresholds
+  separate the labelled foreign row from the labelled negative, rather than that
+  the field is not `None`.
+- The TSV metadata header and three lineages, previously hand-written at about
+  twenty sites in seven modules, are defined once in `tests/_synth.py`.
+- The terminal summary reports which optional gates (DIAMOND, sourmash, plotly,
+  real Swiss-Prot, fork) were present, so a green run no longer hides that a
+  capability was never exercised.
+
 ## [1.7.2] - 2026-08-28
 
 Completes the `parse.main()` decomposition. `main()` is now 574 lines at

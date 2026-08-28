@@ -230,3 +230,40 @@ def test_documented_forwarding_list_matches_the_code():
     section = usage[usage.index('forwards an explicit subset'):][:1500]
     for name in cli_args.PASSTHROUGH_PARSE_OPTIONS:
         assert f'`--{name}`' in section, f'--{name} is forwarded but undocumented in usage.md'
+
+
+# ---- the sensitive pass ----------------------------------------------------
+#
+# --sensitive_sensitivity, --sensitive_max_target_seqs and --region_padding were
+# consumed inline in main(), so none of them had any coverage.
+
+def test_pass2_uses_the_full_database_and_sensitive_settings(tmp_path):
+    args = _args(database='full.dmnd', fast_database='reduced.dmnd',
+                 sensitive_sensitivity='ultra-sensitive', sensitive_max_target_seqs=50)
+    cmd = screen_mod.pass2_align_args(args, 'regions.fasta', 'p2.blast')
+    # the sensitive pass must search the FULL database, not the reduced one the
+    # fast pass uses -- that is the whole point of the two-pass design
+    assert cmd[cmd.index('-d') + 1] == 'full.dmnd'
+    assert cmd[cmd.index('--sensitivity') + 1] == 'ultra-sensitive'
+    assert cmd[cmd.index('--max_target_seqs') + 1] == '50'
+    assert cmd[cmd.index('-q') + 1] == 'regions.fasta'
+
+
+def test_pass2_forwards_diamond_threads_but_not_parse_threads():
+    cmd = screen_mod.pass2_align_args(_args(threads=8, parse_threads=2), 'r.fasta', 'p2.blast')
+    assert cmd[cmd.index('--threads') + 1] == '8'
+
+
+def test_pass2_omits_threads_when_unset():
+    assert '--threads' not in screen_mod.pass2_align_args(_args(threads=None), 'r.fa', 'p2')
+
+
+def test_region_padding_widens_the_extracted_regions():
+    # --region_padding decides how much flanking sequence the sensitive pass sees;
+    # it reaches extract_regions rather than a command line, so check it there
+    from alienist import global_functions as gf
+    seqs = {'ctg1': 'ACGT' * 100}
+    plain, _ = gf.extract_regions(seqs, [('ctg1', 100, 200)], padding=0)
+    padded, _ = gf.extract_regions(seqs, [('ctg1', 100, 200)], padding=50)
+    assert len(padded[0][1]) > len(plain[0][1])
+    assert len(padded[0][1]) == len(plain[0][1]) + 100    # 50 either side

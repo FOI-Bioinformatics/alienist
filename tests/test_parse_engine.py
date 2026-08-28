@@ -11,6 +11,7 @@ No DIAMOND, no network; fully deterministic.
 import pytest
 import alienist.parse as parse
 from alienist import global_functions as gf
+import _synth
 
 
 # DIAMOND outfmt-6 columns parse.py expects:
@@ -18,8 +19,8 @@ from alienist import global_functions as gf
 # evalue bitscore qstrand qseq_gapped sseq_gapped
 HOST_QSEQ = 'M' * 40 + 'I' * 40 + 'M' * 40
 HOST_RSEQ = 'M' * 40 + '-' * 40 + 'M' * 40
-ECO = 'Bacteria;Proteobacteria;Gammaproteobacteria;Enterobacterales;Enterobacteriaceae;Escherichia'
-BAC = 'Bacteria;Firmicutes;Bacilli;Bacillales;Bacillaceae;Bacillus'
+ECO = _synth.ECOLI_LINEAGE
+BAC = _synth.BACILLUS_LINEAGE
 
 
 def _row(fields):
@@ -36,7 +37,7 @@ def _write_fixture(tmp_path):
     ]) + '\n')
     meta = tmp_path / 'metadata.tsv'
     meta.write_text('\n'.join([
-        'id\ttaxonomy_id\torganism\torganism_classification\tsequence_length',
+        _synth.META_HEADER,
         f'HOSTP\t100\tHost organism\t{ECO}\t80',
         f'FOREIGNP\t200\tForeign organism\t{BAC}\t40',
     ]) + '\n')
@@ -195,7 +196,7 @@ def test_main_reports_clean_error_on_malformed_alignment(tmp_path):
     # 12-column default outfmt-6 (missing qstrand/qseq_gapped/sseq_gapped)
     blast.write_text('ctg1\tHOSTP\t70.0\t120\t0\t1\t1\t360\t1\t80\t1e-50\t200.0\n')
     meta = tmp_path / 'metadata.tsv'
-    meta.write_text('id\ttaxonomy_id\torganism\torganism_classification\tsequence_length\n'
+    meta.write_text(_synth.META_HEADER + '\n'
                     f'HOSTP\t100\tHost\t{ECO}\t80\n')
     out = tmp_path / 'out'
     rc = parse.main(['-i', str(blast), '-s', str(meta), '-o', str(out), '-b', 'x',
@@ -435,7 +436,7 @@ _ECO_LINEAGE = ['Bacteria', 'Proteobacteria', 'Gammaproteobacteria',
 
 
 def _write_tsv_metadata(path, rows):
-    header = 'id\ttaxonomy_id\torganism\torganism_classification\tsequence_length'
+    header = _synth.META_HEADER
     path.write_text('\n'.join([header] + rows) + '\n')
 
 
@@ -662,8 +663,8 @@ def test_donor_tie_is_broken_deterministically(tmp_path):
     no test noticing, because no fixture had a tie.
     """
     import csv
-    eco = 'Bacteria;Proteobacteria;Gammaproteobacteria;Enterobacterales;Enterobacteriaceae;Escherichia'
-    bac = 'Bacteria;Firmicutes;Bacilli;Bacillales;Bacillaceae;Bacillus'
+    eco = _synth.ECOLI_LINEAGE
+    bac = _synth.BACILLUS_LINEAGE
     hq = 'M' * 40 + 'I' * 40 + 'M' * 40
     hr = 'M' * 40 + '-' * 40 + 'M' * 40
     host = '\t'.join(map(str, ['ctg1', 'HOSTP', 99.0, 120, 0, 1, 1, 360, 1, 80,
@@ -673,7 +674,7 @@ def test_donor_tie_is_broken_deterministically(tmp_path):
                             1e-40, 150.0, '+', 'F' * 40, 'F' * 40]))
         for d in ('DONOR_B', 'DONOR_A')          # deliberately not alphabetical
     ]
-    meta_rows = ['id\ttaxonomy_id\torganism\torganism_classification\tsequence_length',
+    meta_rows = [_synth.META_HEADER,
                  f'HOSTP\t100\tHost\t{eco}\t80',
                  f'DONOR_A\t200\tForeign A\t{bac}\t40',
                  f'DONOR_B\t201\tForeign B\t{bac}\t40']

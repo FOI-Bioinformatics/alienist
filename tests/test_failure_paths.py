@@ -23,12 +23,13 @@ from alienist import align as align_mod
 from alienist import global_functions as gf
 import alienist.parse as parse
 
+import _synth
 from _synth import write_taxdump
 
-ECO = 'Bacteria;Proteobacteria;Gammaproteobacteria;Enterobacterales;Enterobacteriaceae;Escherichia'
-BAC = 'Bacteria;Firmicutes;Bacilli;Bacillales;Bacillaceae;Bacillus'
+ECO = _synth.ECOLI_LINEAGE
+BAC = _synth.BACILLUS_LINEAGE
 
-META_HEADER = 'id\ttaxonomy_id\torganism\torganism_classification\tsequence_length'
+META_HEADER = _synth.META_HEADER
 
 
 def _host_rows():

@@ -23,6 +23,7 @@ pytestmark = [pytest.mark.diamond, pytest.mark.skipif(shutil.which('diamond') is
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+import _synth
 from _synth import make_protein as _make_protein, back_translate as _back_translate, mutate as _mutate
 
 
@@ -41,7 +42,7 @@ def _build_db_and_meta(work):
 
     meta = os.path.join(work, 'meta.tsv')
     rows = [
-        'id\ttaxonomy_id\torganism\torganism_classification\tsequence_length',
+        _synth.META_HEADER,
         f'HOSTP\t100\tHost organism\tBacteria;Proteobacteria;Gammaproteobacteria;Enterobacterales;Enterobacteriaceae;Escherichia\t{len(host)}',
         f'FOREIGNP\t200\tForeign organism\tBacteria;Firmicutes;Bacilli;Bacillales;Bacillaceae;Bacillus\t{len(foreign)}',
     ]

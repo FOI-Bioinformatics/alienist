@@ -317,6 +317,45 @@ def test_report_missing_basename_errors_instead_of_empty_report(tmp_path):
     assert not (tmp_path / 'nosuchbasename.report.html').exists()
 
 
+def _table_cells(html):
+    """(headers, first-data-row cells as text) from the first <table> in `html`.
+
+    Lets a report test assert that a value is in the RIGHT COLUMN. `'foreign' in
+    html` also passes on the "Foreign regions" heading, and `'TSD' in html`
+    passes on the header alone while the cell is empty -- neither distinguishes
+    a rendered column from an absent one.
+    """
+    from html.parser import HTMLParser
+
+    class _P(HTMLParser):
+        def __init__(self):
+            super().__init__(convert_charrefs=True)
+            self.head, self.body, self.cur, self.cell = [], [], None, None
+
+        def handle_starttag(self, tag, attrs):
+            if tag in ('th', 'td'):
+                self.cell = []
+            elif tag == 'tr':
+                self.cur = []
+
+        def handle_endtag(self, tag):
+            if tag in ('th', 'td') and self.cell is not None:
+                (self.cur if self.cur is not None else []).append(
+                    ''.join(self.cell).strip())
+                self.cell = None
+            elif tag == 'tr' and self.cur is not None:
+                (self.head if not self.head else self.body).append(self.cur)
+                self.cur = None
+
+        def handle_data(self, data):
+            if self.cell is not None:
+                self.cell.append(data)
+
+    p = _P()
+    p.feed(html)
+    return (p.head[0] if p.head else []), (p.body[0] if p.body else [])
+
+
 def test_foreign_regions_table_shows_tsd_and_nucleotide_columns():
     rows = [{'call': 'high', 'contig': 'c1', 'start': '100', 'end': '900',
              'length': '801', 'evidence_types': 'insertion', 'top_donor_organism': 'Bacillus',
@@ -324,8 +363,21 @@ def test_foreign_regions_table_shows_tsd_and_nucleotide_columns():
              'mobility': '', 'tsd': 'yes', 'nucleotide_taxon': 'Bacillus phage SPP1',
              'nucleotide_relation': 'foreign', 'confidence': '0.8'}]
     html = report._foreign_regions_table(rows)
-    assert 'TSD' in html and 'nucleotide' in html
-    assert 'Bacillus phage SPP1' in html and 'foreign' in html
+    headers, cells = _table_cells(html)
+    assert 'TSD' in headers and 'nucleotide' in headers
+    by_col = dict(zip(headers, cells))
+    # the values land in their own columns, not merely somewhere on the page
+    assert by_col['TSD'] == 'yes'
+    assert by_col['nucleotide'] == 'Bacillus phage SPP1 (foreign)'
+    assert by_col['donor'] == 'Bacillus'
+
+    # negative control: with no TSD and no nucleotide call the columns render
+    # empty rather than carrying the previous row's values
+    blank = dict(rows[0], tsd='', nucleotide_taxon='', nucleotide_relation='')
+    _h, blank_cells = _table_cells(report._foreign_regions_table([blank]))
+    blank_by_col = dict(zip(_h, blank_cells))
+    assert 'yes' not in blank_by_col['TSD']
+    assert 'SPP1' not in blank_by_col['nucleotide']
 
 
 def test_foreign_table_shows_tsd_and_codon_bias():
@@ -335,7 +387,13 @@ def test_foreign_table_shows_tsd_and_codon_bias():
              'n_signals': '1', 'mobility_evidence': '', 'flank_direct_repeat': '6',
              'gc_deviation': '0.1', 'codon_bias': '0.42', 'taxonomic_distance': '0.8'}]
     html = report._foreign_table(rows)
-    assert '6 bp' in html and '0.42' in html
+    headers, cells = _table_cells(html)
+    by_col = dict(zip(headers, cells))
+    tsd_col = [h for h in headers if 'TSD' in h or 'repeat' in h.lower()]
+    codon_col = [h for h in headers if 'codon' in h.lower()]
+    assert tsd_col and codon_col, headers
+    assert '6' in by_col[tsd_col[0]]
+    assert '0.42' in by_col[codon_col[0]]
 
 
 def test_provenance_row_explains_a_skipped_checksum():
