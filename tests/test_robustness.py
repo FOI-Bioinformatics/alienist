@@ -103,8 +103,8 @@ def test_parse_continues_when_some_subject_ids_missing_from_metadata(tmp_path):
 
 def test_parse_threads_gt_one_runs(tmp_path):
     # --threads>1 must complete cleanly AND take the branch the platform expects.
-    # Accepting either branch (as this test used to) means a fork-pool bug on
-    # Linux is invisible, since macOS legitimately falls back to sequential.
+    # Accepting either branch (as this test used to) means a pool bug on one
+    # platform is invisible because the other legitimately differs.
     import json
     import sys as _sys
     import alienist.parse as parse
@@ -127,20 +127,20 @@ def test_parse_threads_gt_one_runs(tmp_path):
     assert rc == 0
     ri = json.loads((out / 'x.run_info.json').read_text())
     if _sys.platform == 'darwin':
-        # fork after BioPython/sqlite is unreliable here, so parse deliberately
-        # falls back; pin that rather than accepting whatever happened
-        assert ri['execution_mode'] == 'sequential'
+        # fork after BioPython/sqlite is unreliable here, so macOS uses spawn --
+        # viable since the worker takes an explicit ParseContext rather than
+        # inheriting module globals. Pin the branch rather than accepting either.
+        assert ri['execution_mode'] == 'spawn x2', ri['execution_mode']
     else:
-        assert ri['execution_mode'].startswith('fork'), ri['execution_mode']
+        assert ri['execution_mode'] == 'fork x2', ri['execution_mode']
 
 
-@pytest.mark.linux_only
-@pytest.mark.skipif(sys.platform == 'darwin',
-                    reason='parse falls back to sequential on macOS, so there is no '
-                           'fork path to compare against')
 def test_parse_output_is_identical_with_and_without_workers(tmp_path):
-    # the fork path had no output-equivalence test at all: a worker that dropped a
-    # contig, lost an insertion or reordered a file would ship undetected
+    # Runs everywhere now: fork on Linux, spawn on macOS. It used to be skipped on
+    # macOS because parse ignored --threads there, so a worker that dropped a
+    # contig, lost an insertion or reordered a file would ship undetected on the
+    # platform this is most often developed on. It also exercises the in-process
+    # spawn path, where the child re-imports the parent's __main__ (pytest).
     import alienist.parse as parse
     eco = _synth.ECOLI_LINEAGE
     bac = _synth.BACILLUS_LINEAGE

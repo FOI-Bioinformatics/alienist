@@ -251,6 +251,26 @@ def get_winner(ctx,input_diamond_idxs,expected_ident=90,ident_ignore_thresh=0,ex
 
 
 ## Assign contigs with winner organisms (find best organism, mark regions as "taken", repeat until no new organisms are assigned)
+#: Set inside POOL WORKERS ONLY, by _init_worker. The parent never reads it --
+#: main() stays reentrant and passes its ParseContext explicitly. This exists
+#: because Pool pickles every task's arguments: with the context in the argument
+#: tuple and chunksize=1, it was serialised once PER CONTIG (52.7 MB per task on
+#: the Francisella benchmark case, so over a gigabyte across its 22 contigs).
+#: An initializer sends it once per worker instead.
+_WORKER_CTX = None
+
+
+def _init_worker(ctx):
+    global _WORKER_CTX
+    _WORKER_CTX = ctx
+
+
+def _assign_winners_task(args_tuple):
+    """Pool entry point: the task carries only the contig, not the context."""
+    ctg, diamond_idxs = args_tuple
+    return _assign_winners_for_contig((_WORKER_CTX, ctg, diamond_idxs))
+
+
 def _assign_winners_for_contig(args_tuple):
     """Worker function for per-contig winner assignment. Compatible with multiprocessing.Pool."""
     ctx, ctg, diamond_idxs = args_tuple
@@ -1669,34 +1689,37 @@ def main(argv=None):
                        lca_margin=lca_margin, taxids_sID_entry=taxids_sID_entry,
                        taxids_numBP_tot=taxids_numBP_mapped_tot,
                        taxid2organism=taxid2organism, taxonomy_db=taxonomy_db)
-    # Per-contig assignment is parallelised with fork-based multiprocessing so workers
-    # inherit the large shared lookups (diamond_idx_hits etc.) via copy-on-write. fork is
-    # the default start method on Linux; it is not available on Windows and is unreliable
-    # on macOS. Where fork is unavailable we fall back to sequential processing rather than
-    # fail, since the spawn start method would re-execute this module in each worker.
+    # Per-contig assignment is parallelised. fork is preferred where it is safe:
+    # workers inherit the large shared lookups via copy-on-write, so the context
+    # costs nothing to hand over. It is the default on Linux, absent on Windows,
+    # and unsafe on macOS -- forking after BioPython/sqlite have initialised
+    # Objective-C / Foundation state deadlocks, which is why Python itself
+    # defaults macOS to spawn.
+    #
+    # macOS used to fall back to sequential because spawn workers could not see
+    # parse's module globals. Those globals are gone: the worker receives an
+    # explicit ParseContext, which pickles (52.7 MB on the Francisella benchmark
+    # case, 0.3 s), so spawn now works and macOS gets its threads back.
     mp_context = None
+    start_method = None
     if num_threads > 1:
-        # On macOS get_context('fork') succeeds but forking after BioPython/sqlite have
-        # initialised Objective-C / Foundation state is unsafe (deadlocks/crashes), so
-        # Python defaults macOS to 'spawn'. spawn would re-execute this module per worker
-        # and lose the shared in-memory lookups, so on macOS we run sequentially instead.
-        if sys.platform == 'darwin':
-            print('[WARNING] fork-based multiprocessing is unsafe on macOS; '
-                  'running per-contig analysis sequentially (--threads ignored). '
-                  'Use Linux for multi-threaded parsing.')
-        else:
-            try:
-                mp_context = multiprocessing.get_context('fork')
-            except ValueError:
-                print('[WARNING] fork-based multiprocessing is unavailable on this platform; '
-                      'running per-contig analysis sequentially (--threads ignored)')
-                mp_context = None
+        try:
+            if sys.platform == 'darwin':
+                start_method = 'spawn'
+            else:
+                start_method = 'fork'
+            mp_context = multiprocessing.get_context(start_method)
+        except ValueError:
+            print('[WARNING] multiprocessing is unavailable on this platform; '
+                  'running per-contig analysis sequentially (--threads ignored)')
+            mp_context, start_method = None, None
 
     if mp_context is not None:
-        execution_mode = f'fork x{num_threads}'
-        with mp_context.Pool(processes=num_threads) as pool:
-            results = pool.imap_unordered(_assign_winners_for_contig,
-                                          ((ctx, c, idxs) for c, idxs in ctg_diamond_idxs.items()),
+        execution_mode = f'{start_method} x{num_threads}'
+        with mp_context.Pool(processes=num_threads,
+                             initializer=_init_worker, initargs=(ctx,)) as pool:
+            results = pool.imap_unordered(_assign_winners_task,
+                                          ((c, idxs) for c, idxs in ctg_diamond_idxs.items()),
                                           chunksize=1)
             completed = {ctg: data for ctg, data in results}
         # imap_unordered yields in COMPLETION order, but every downstream writer
