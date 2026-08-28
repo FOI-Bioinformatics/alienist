@@ -87,6 +87,21 @@ def pass1_align_args(args, fast_database, pass1_blast):
     return cmd
 
 
+def pass2_align_args(args, regions_fasta, pass2_blast):
+    """Command line for the sensitive second pass over the extracted regions.
+
+    A pure helper mirroring pass1_align_args, so --sensitive_sensitivity and
+    --sensitive_max_target_seqs are reachable by a test. They were built inline
+    in main() and so had no coverage at all.
+    """
+    cmd = ['-q', regions_fasta, '-d', args.database, '-o', pass2_blast,
+           '--sensitivity', args.sensitive_sensitivity,
+           '--max_target_seqs', str(args.sensitive_max_target_seqs)]
+    if args.threads is not None:
+        cmd += ['--threads', str(args.threads)]
+    return cmd
+
+
 def final_parse_args(args, merged_blast):
     """Command line for the final parse over the merged alignments, forwarding every
     supported pass-through option that was given. Pure/testable."""
@@ -261,9 +276,7 @@ def main(argv=None):
         records, origin_map = global_functions.extract_regions(sequences, regions, padding=args.region_padding)
         if records:
             _write_fasta(records, regions_fasta)
-            rc = _run_module('align', ['-q', regions_fasta, '-d', args.database, '-o', pass2_blast,
-                                       '--sensitivity', args.sensitive_sensitivity,
-                                       '--max_target_seqs', str(args.sensitive_max_target_seqs)] + threads_args).returncode
+            rc = _run_module('align', pass2_align_args(args, regions_fasta, pass2_blast)).returncode
             if rc != 0:
                 # do not continue silently with fast-pass-only results labelled as
                 # a completed two-pass screen

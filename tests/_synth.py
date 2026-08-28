@@ -219,11 +219,21 @@ class ParsedOutputs:
         return {r.get('name') for r in self.query}
 
 
-def _read_tsv(path):
+def read_tsv(path):
+    """Rows of a TSV output as dicts. Missing file -> no rows.
+
+    Public so tests can assert on a NAMED COLUMN rather than searching the whole
+    file for a substring: `'DONORP' in open(f).read()` also passes when the donor
+    lands in the target column, or in a lineage, which is the opposite finding.
+    """
     if not os.path.exists(path):
         return []
     with open(path) as f:
         return list(csv.DictReader(f, delimiter='\t'))
+
+
+#: kept for the in-module callers below
+_read_tsv = read_tsv
 
 
 def diamond_available():

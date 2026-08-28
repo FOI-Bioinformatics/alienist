@@ -149,8 +149,19 @@ def test_run_summary_and_provenance(tmp_path):
 
     # summary.txt names the foreign insertion and the dominant organism
     summary = (outdir / 'synthetic.summary.txt').read_text()
-    assert 'Foreign insertions detected: 1' in summary
-    assert 'FOREIGNP' in summary and 'Host organism' in summary
+    lines = summary.splitlines()
+    assert 'Foreign insertions detected: 1' in lines
+    # line-scoped: the donor must appear on the ranked-insertion line under that
+    # heading, not merely anywhere in the file (it is also a host-organism label
+    # elsewhere in the summary)
+    ranked = lines[lines.index('Foreign insertions detected: 1') + 1]
+    assert ranked.lstrip().startswith('['), f'no ranked insertion line: {ranked!r}'
+    assert 'FOREIGNP' in ranked and 'HOSTP' in ranked
+    # 'Host organism' is this fixture's organism NAME, so it must appear under the
+    # dominant-organism heading -- a whole-file substring could not tell that from
+    # it appearing as a donor or in a lineage
+    dom = lines.index('Dominant organism(s) (by assigned bp):')
+    assert any('Host organism' in ln for ln in lines[dom + 1:dom + 5])
 
     # run_info.json is valid and carries provenance
     info = json.loads((outdir / 'synthetic.run_info.json').read_text())

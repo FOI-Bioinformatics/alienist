@@ -130,7 +130,13 @@ def test_evaluate_end_to_end(tmp_path):
     result = cal.evaluate(cases)
     assert result['n_labelled_insertions'] == 2
     assert result['n_true_foreign'] == 1
-    assert result['chosen_thresholds'] is not None
+    # the chosen thresholds must actually SEPARATE the two labelled rows: above
+    # the true foreign one's 0.9 and above the negative's 0.2. `is not None` was
+    # satisfied by any pair of numbers, including a pair that calls both foreign.
+    chosen = result['chosen_thresholds']
+    assert set(chosen) == {'confidence_high', 'confidence_medium'}
+    assert chosen['confidence_medium'] <= chosen['confidence_high']
+    assert 0.2 < chosen['confidence_high'] <= 0.9, chosen
     # the report renders without error and mentions the headline counts
     report = cal.render_markdown(result)
     assert 'Labelled insertions: 2' in report

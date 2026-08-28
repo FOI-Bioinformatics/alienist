@@ -6,6 +6,7 @@ No DIAMOND: the alignment is a hand-built gapped fixture (as in test_parse_engin
 
 import sqlite3
 
+import _synth
 import alienist.uniprot_to_sqlite as u2s
 import alienist.parse as parse
 
@@ -84,8 +85,12 @@ def test_parse_consumes_sqlite_metadata_end_to_end(tmp_path):
     out = tmp_path / 'out'
     rc = parse.main(['-i', str(blast), '-s', str(db), '-o', str(out), '-b', 'x'])
     assert rc == 0
-    ins = list(open(out / 'x.ins.tsv'))
-    assert any('FOREIGNP' in ln for ln in ins), f'foreign insertion not detected via SQL metadata: {ins}'
+    # column-scoped: FOREIGNP must be the donor, not an incidental substring
+    ins = _synth.read_tsv(out / 'x.ins.tsv')
+    assert [r['ins_name'] for r in ins] == ['FOREIGNP'], \
+        f'foreign insertion not detected via SQL metadata: {ins}'
+    # and the lineage really came out of the SQLite loader, which is the point
+    assert ins[0]['ins_organism'] and ins[0]['ins_lineage']
 
 
 # ---- metadata.py wrapper ---------------------------------------------------
