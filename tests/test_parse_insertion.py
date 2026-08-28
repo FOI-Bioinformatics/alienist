@@ -11,6 +11,7 @@ This is the regression guard for the core scientific behavior of the tool.
 
 import subprocess
 import sys
+import _synth
 
 
 # DIAMOND outfmt-6 columns parse.py expects:
@@ -49,9 +50,9 @@ def _write_fixture(tmp_path):
     meta_rows = [
         '\t'.join(header),
         '\t'.join(['HOSTP', '100', 'Host organism',
-                   'Bacteria;Proteobacteria;Gammaproteobacteria;Enterobacterales;Enterobacteriaceae;Escherichia', '80']),
+                   _synth.ECOLI_LINEAGE, '80']),
         '\t'.join(['FOREIGNP', '200', 'Foreign organism',
-                   'Bacteria;Firmicutes;Bacilli;Bacillales;Bacillaceae;Bacillus', '40']),
+                   _synth.BACILLUS_LINEAGE, '40']),
     ]
     meta.write_text('\n'.join(meta_rows) + '\n')
     return blast, meta
@@ -197,7 +198,7 @@ def _write_host_only_fixture(tmp_path):
          1e-50, 200.0, '+', HOST_QSEQ, HOST_RSEQ]) + '\n')
     meta = tmp_path / 'metadata.tsv'
     meta.write_text(
-        'id\ttaxonomy_id\torganism\torganism_classification\tsequence_length\n'
+        _synth.META_HEADER + '\n'
         'HOSTP\t100\tHost organism\tBacteria;Proteobacteria;Gammaproteobacteria;Enterobacterales;Enterobacteriaceae;Escherichia\t80\n')
     return blast, meta
 
@@ -245,12 +246,12 @@ def _write_donor_selection_fixture(tmp_path):
     blast = tmp_path / 'donor.blast'
     blast.write_text('\n'.join(rows) + '\n')
 
-    fra = 'Bacteria;Proteobacteria;Gammaproteobacteria;Thiotrichales;Francisellaceae;Francisella'
-    bac = 'Bacteria;Firmicutes;Bacilli;Bacillales;Bacillaceae;Bacillus'
-    eco = 'Bacteria;Proteobacteria;Gammaproteobacteria;Enterobacterales;Enterobacteriaceae;Escherichia'
+    fra = _synth.FRANCISELLA_LINEAGE
+    bac = _synth.BACILLUS_LINEAGE
+    eco = _synth.ECOLI_LINEAGE
     meta = tmp_path / 'metadata.tsv'
     meta.write_text('\n'.join([
-        'id\ttaxonomy_id\torganism\torganism_classification\tsequence_length',
+        _synth.META_HEADER,
         f'HOSTP\t665\tFrancisella tularensis subsp. novicida\t{fra}\t80',
         f'DECOYP\t1428\tBacillus thuringiensis\t{bac}\t67',
         f'DONORP\t562\tEscherichia coli K12\t{eco}\t39',
@@ -294,11 +295,11 @@ def _write_conflict_fixture(tmp_path):
     blast = tmp_path / 'conflict.blast'
     blast.write_text('\n'.join(rows) + '\n')
 
-    fra = 'Bacteria;Proteobacteria;Gammaproteobacteria;Thiotrichales;Francisellaceae;Francisella'
-    bac = 'Bacteria;Firmicutes;Bacilli;Bacillales;Bacillaceae;Bacillus'
+    fra = _synth.FRANCISELLA_LINEAGE
+    bac = _synth.BACILLUS_LINEAGE
     meta = tmp_path / 'metadata.tsv'
     meta.write_text('\n'.join([
-        'id\ttaxonomy_id\torganism\torganism_classification\tsequence_length',
+        _synth.META_HEADER,
         f'SECA_FRATN\t665\tFrancisella tularensis subsp. novicida\t{fra}\t100',
         f'DNAA_FRATN\t665\tFrancisella tularensis subsp. novicida\t{fra}\t100',
         f'CRYA_BACTU\t1428\tBacillus thuringiensis\t{bac}\t100',

@@ -220,7 +220,6 @@ def main(argv=None):
             log.error(f'sourmash database(s) not found: {missing_dbs}')
             return 1
 
-    threads_args = ['--threads', str(args.threads)] if args.threads is not None else []
     parse_threads_args = (['--threads', str(args.parse_threads)]
                           if args.parse_threads is not None else [])
     common_parse_format = ['--metadata_format', args.metadata_format]

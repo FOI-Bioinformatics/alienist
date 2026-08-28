@@ -219,6 +219,37 @@ class ParsedOutputs:
         return {r.get('name') for r in self.query}
 
 
+# ---- shared metadata fixtures ---------------------------------------------
+#
+# These three lineages and the TSV metadata header were hand-written at ~20 sites
+# across seven test modules. Duplicated fixture text drifts: a rank inserted in
+# one copy and not the others makes two tests disagree about what "same family"
+# means, silently and without either failing. Defining them once means a change
+# is a change everywhere.
+
+#: header line of the `--metadata_format tsv` metadata file `parse` reads
+META_HEADER = 'id\ttaxonomy_id\torganism\torganism_classification\tsequence_length'
+
+#: semicolon-separated lineages, in the shape the TSV loader expects
+ECOLI_LINEAGE = ('Bacteria;Proteobacteria;Gammaproteobacteria;'
+                 'Enterobacterales;Enterobacteriaceae;Escherichia')
+BACILLUS_LINEAGE = 'Bacteria;Firmicutes;Bacilli;Bacillales;Bacillaceae;Bacillus'
+FRANCISELLA_LINEAGE = ('Bacteria;Proteobacteria;Gammaproteobacteria;'
+                       'Thiotrichales;Francisellaceae;Francisella')
+
+
+def meta_row(entry, taxid, organism, lineage, length):
+    """One row of the TSV metadata file."""
+    return '\t'.join([entry, str(taxid), organism, lineage, str(length)])
+
+
+def write_metadata(path, rows):
+    """Write a TSV metadata file with the standard header. Returns `path`."""
+    with open(path, 'w') as f:
+        f.write('\n'.join([META_HEADER] + list(rows)) + '\n')
+    return path
+
+
 def read_tsv(path):
     """Rows of a TSV output as dicts. Missing file -> no rows.
 

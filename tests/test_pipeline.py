@@ -63,11 +63,11 @@ def test_full_cli_pipeline(tmp_path):
 
     # --- metadata (TSV, since UniProt .dat is not synthesised here) -------
     meta = os.path.join(work, 'meta.tsv')
-    fra = 'Bacteria;Proteobacteria;Gammaproteobacteria;Thiotrichales;Francisellaceae;Francisella'
-    eco = 'Bacteria;Proteobacteria;Gammaproteobacteria;Enterobacterales;Enterobacteriaceae;Escherichia'
+    fra = _synth.FRANCISELLA_LINEAGE
+    eco = _synth.ECOLI_LINEAGE
     with open(meta, 'w') as f:
         f.write('\n'.join([
-            'id\ttaxonomy_id\torganism\torganism_classification\tsequence_length',
+            _synth.META_HEADER,
             f'HOSTP\t665\tFrancisella tularensis subsp. novicida\t{fra}\t{len(host)}',
             f'FOREIGNP\t562\tEscherichia coli K12\t{eco}\t{len(foreign)}',
         ]) + '\n')

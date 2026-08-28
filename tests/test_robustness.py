@@ -9,6 +9,7 @@ import sys
 import pytest
 
 from alienist import align as align_mod
+import _synth
 
 
 # ---- align query FASTA validation -----------------------------------------
@@ -71,8 +72,8 @@ def test_cluster_missing_diamond_returns_nonzero(tmp_path):
 
 def test_parse_continues_when_some_subject_ids_missing_from_metadata(tmp_path):
     import alienist.parse as parse
-    eco = 'Bacteria;Proteobacteria;Gammaproteobacteria;Enterobacterales;Enterobacteriaceae;Escherichia'
-    bac = 'Bacteria;Firmicutes;Bacilli;Bacillales;Bacillaceae;Bacillus'
+    eco = _synth.ECOLI_LINEAGE
+    bac = _synth.BACILLUS_LINEAGE
     hq = 'M' * 40 + 'I' * 40 + 'M' * 40
     hr = 'M' * 40 + '-' * 40 + 'M' * 40
     blast = tmp_path / 'aln.blast'
@@ -85,7 +86,7 @@ def test_parse_continues_when_some_subject_ids_missing_from_metadata(tmp_path):
     blast.write_text('\n'.join(rows) + '\n')
     meta = tmp_path / 'metadata.tsv'
     meta.write_text('\n'.join([
-        'id\ttaxonomy_id\torganism\torganism_classification\tsequence_length',
+        _synth.META_HEADER,
         f'HOSTP\t100\tHost\t{eco}\t80',
         f'FOREIGNP\t200\tForeign\t{bac}\t40',
     ]) + '\n')
@@ -107,8 +108,8 @@ def test_parse_threads_gt_one_runs(tmp_path):
     import json
     import sys as _sys
     import alienist.parse as parse
-    eco = 'Bacteria;Proteobacteria;Gammaproteobacteria;Enterobacterales;Enterobacteriaceae;Escherichia'
-    bac = 'Bacteria;Firmicutes;Bacilli;Bacillales;Bacillaceae;Bacillus'
+    eco = _synth.ECOLI_LINEAGE
+    bac = _synth.BACILLUS_LINEAGE
     hq = 'M' * 40 + 'I' * 40 + 'M' * 40
     hr = 'M' * 40 + '-' * 40 + 'M' * 40
     blast = tmp_path / 'aln.blast'
@@ -118,7 +119,7 @@ def test_parse_threads_gt_one_runs(tmp_path):
     ]) + '\n')
     meta = tmp_path / 'metadata.tsv'
     meta.write_text('\n'.join([
-        'id\ttaxonomy_id\torganism\torganism_classification\tsequence_length',
+        _synth.META_HEADER,
         f'HOSTP\t100\tHost\t{eco}\t80', f'FOREIGNP\t200\tForeign\t{bac}\t40']) + '\n')
     out = tmp_path / 'out'
     rc = parse.main(['-i', str(blast), '-s', str(meta), '-o', str(out), '-b', 'x',
@@ -141,8 +142,8 @@ def test_parse_output_is_identical_with_and_without_workers(tmp_path):
     # the fork path had no output-equivalence test at all: a worker that dropped a
     # contig, lost an insertion or reordered a file would ship undetected
     import alienist.parse as parse
-    eco = 'Bacteria;Proteobacteria;Gammaproteobacteria;Enterobacterales;Enterobacteriaceae;Escherichia'
-    bac = 'Bacteria;Firmicutes;Bacilli;Bacillales;Bacillaceae;Bacillus'
+    eco = _synth.ECOLI_LINEAGE
+    bac = _synth.BACILLUS_LINEAGE
     hq = 'M' * 40 + 'I' * 40 + 'M' * 40
     hr = 'M' * 40 + '-' * 40 + 'M' * 40
     rows = []
@@ -154,7 +155,7 @@ def test_parse_output_is_identical_with_and_without_workers(tmp_path):
     blast = tmp_path / 'aln.blast'; blast.write_text('\n'.join(rows) + '\n')
     meta = tmp_path / 'metadata.tsv'
     meta.write_text('\n'.join([
-        'id\ttaxonomy_id\torganism\torganism_classification\tsequence_length',
+        _synth.META_HEADER,
         f'HOSTP\t100\tHost\t{eco}\t80', f'FOREIGNP\t200\tForeign\t{bac}\t40']) + '\n')
 
     produced = {}
@@ -196,8 +197,8 @@ def test_tiling_guard_large_overlap_only_states_guarantee():
 def test_ins_tsv_reports_flanking_direct_repeat(tmp_path):
     import alienist.parse as parse
     from alienist import global_functions as gf
-    eco = 'Bacteria;Proteobacteria;Gammaproteobacteria;Enterobacterales;Enterobacteriaceae;Escherichia'
-    bac = 'Bacteria;Firmicutes;Bacilli;Bacillales;Bacillaceae;Bacillus'
+    eco = _synth.ECOLI_LINEAGE
+    bac = _synth.BACILLUS_LINEAGE
     hq = 'M' * 40 + 'I' * 40 + 'M' * 40
     hr = 'M' * 40 + '-' * 40 + 'M' * 40
     blast = tmp_path / 'aln.blast'
@@ -208,7 +209,7 @@ def test_ins_tsv_reports_flanking_direct_repeat(tmp_path):
     ]) + '\n')
     meta = tmp_path / 'metadata.tsv'
     meta.write_text('\n'.join([
-        'id\ttaxonomy_id\torganism\torganism_classification\tsequence_length',
+        _synth.META_HEADER,
         f'HOSTP\t100\tHost\t{eco}\t80', f'FOREIGNP\t200\tForeign\t{bac}\t40']) + '\n')
     # query FASTA with a 5 bp target-site duplication flanking the element [121, 240].
     # Use non-periodic DNA (a periodic background would be correctly rejected as a
@@ -256,8 +257,8 @@ def test_align_rejects_bad_tile_value(tmp_path):
 def test_ins_tsv_reports_codon_bias(tmp_path):
     import alienist.parse as parse
     from alienist import global_functions as gf
-    eco = 'Bacteria;Proteobacteria;Gammaproteobacteria;Enterobacterales;Enterobacteriaceae;Escherichia'
-    bac = 'Bacteria;Firmicutes;Bacilli;Bacillales;Bacillaceae;Bacillus'
+    eco = _synth.ECOLI_LINEAGE
+    bac = _synth.BACILLUS_LINEAGE
     # host gene with an 80-codon reference gap (a 240 bp insert -> >= min_codons)
     hq = 'M' * 40 + 'L' * 80 + 'M' * 40
     hr = 'M' * 40 + '-' * 80 + 'M' * 40
@@ -268,7 +269,7 @@ def test_ins_tsv_reports_codon_bias(tmp_path):
     ]) + '\n')
     meta = tmp_path / 'metadata.tsv'
     meta.write_text('\n'.join([
-        'id\ttaxonomy_id\torganism\torganism_classification\tsequence_length',
+        _synth.META_HEADER,
         f'HOSTP\t100\tHost\t{eco}\t160', f'FOREIGNP\t200\tForeign\t{bac}\t80']) + '\n')
     # host regions use Leu codon CTG, the insert uses Leu codon TTA -> a codon-usage
     # difference the metric must pick up (same amino acid, different synonymous codon)
