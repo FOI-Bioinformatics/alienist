@@ -107,7 +107,31 @@ def _entry(idx, taxid, qstart, qend, ident):
             'rname': f'r{idx}', 'ident_protein': ident}
 
 
-def test_get_winner_selects_organism_with_more_proteins(monkeypatch):
+def _ctx(entries, numbp=None, lineages=None, identity_key='ident_protein'):
+    """A ParseContext for the assignment functions.
+
+    These used to be five monkeypatch.setattr calls per test against parse's
+    module globals, with raising=False -- so renaming a global would silently
+    create a new attribute and the tests would keep passing against stale
+    defaults. Passing a real context makes the dependency explicit and a rename
+    a hard failure.
+    """
+    return parse.ParseContext(
+        hits=entries,
+        identity_key=identity_key,
+        expected_ident=90,
+        min_donor_ident=90,
+        lca_margin=2.0,
+        taxids_sID_entry=lineages or {
+            1: {'organism_classification': ['Bacteria', 'Proteobacteria', 'Escherichia']},
+            2: {'organism_classification': ['Bacteria', 'Firmicutes', 'Bacillus']},
+        },
+        taxids_numBP_tot=numbp or {1: 200, 2: 100},
+        taxid2organism={1: 'Escherichia coli', 2: 'Bacillus subtilis'},
+    )
+
+
+def test_get_winner_selects_organism_with_more_proteins():
     # taxid 1 has two non-overlapping high-identity hits, taxid 2 has one.
     # get_winner sorts by (#proteins, mean identity, total mapped bp), so taxid 1 wins.
     entries = {
@@ -115,21 +139,14 @@ def test_get_winner_selects_organism_with_more_proteins(monkeypatch):
         'd1': _entry('d1', 1, 200, 300, 95.0),
         'd2': _entry('d2', 2, 400, 500, 95.0),
     }
-    monkeypatch.setattr(parse, 'diamond_idx_hits', entries, raising=False)
-    monkeypatch.setattr(parse, 'identity_key_to_use', 'ident_protein', raising=False)
-    monkeypatch.setattr(parse, 'lca_margin', 2.0, raising=False)
-    monkeypatch.setattr(parse, 'taxids_sID_entry', {
-        1: {'organism_classification': ['Bacteria', 'Proteobacteria', 'Escherichia']},
-        2: {'organism_classification': ['Bacteria', 'Firmicutes', 'Bacillus']},
-    }, raising=False)
-    monkeypatch.setattr(parse, 'taxids_numBP_mapped_tot', {1: 200, 2: 100}, raising=False)
+    ctx = _ctx(entries, numbp={1: 200, 2: 100})
 
-    result = parse.get_winner(set(entries), expected_ident=90)
+    result = parse.get_winner(ctx, set(entries), expected_ident=90)
     assert result and result['winner'] == 1
     assert result['diamond_idxs'] == {'d0', 'd1'}
 
 
-def test_get_winner_excludes_previous_winner(monkeypatch):
+def test_get_winner_excludes_previous_winner():
     # taxid 1 (two hits) and taxid 2 (one hit) at disjoint ranges on one contig.
     # A first pass wins taxid 1; re-running with taxid 1 excluded (the iterative
     # assignment mechanism) must surface taxid 2 from the remaining ranges.
@@ -138,32 +155,20 @@ def test_get_winner_excludes_previous_winner(monkeypatch):
         'd1': _entry('d1', 1, 200, 300, 95.0),
         'd2': _entry('d2', 2, 400, 500, 95.0),
     }
-    monkeypatch.setattr(parse, 'diamond_idx_hits', entries, raising=False)
-    monkeypatch.setattr(parse, 'identity_key_to_use', 'ident_protein', raising=False)
-    monkeypatch.setattr(parse, 'lca_margin', 2.0, raising=False)
-    monkeypatch.setattr(parse, 'taxids_sID_entry', {
-        1: {'organism_classification': ['Bacteria', 'Proteobacteria', 'Escherichia']},
-        2: {'organism_classification': ['Bacteria', 'Firmicutes', 'Bacillus']},
-    }, raising=False)
-    monkeypatch.setattr(parse, 'taxids_numBP_mapped_tot', {1: 200, 2: 100}, raising=False)
+    ctx = _ctx(entries, numbp={1: 200, 2: 100})
 
-    first = parse.get_winner(set(entries), expected_ident=90)
+    first = parse.get_winner(ctx, set(entries), expected_ident=90)
     assert first['winner'] == 1
-    second = parse.get_winner(set(entries), expected_ident=90,
+    second = parse.get_winner(ctx, set(entries), expected_ident=90,
                               exclude_ranges_with_taxids={1})
     assert second and second['winner'] == 2
     assert second['diamond_idxs'] == {'d2'}
 
 
-def test_get_winner_returns_false_when_all_below_threshold(monkeypatch):
+def test_get_winner_returns_false_when_all_below_threshold():
     entries = {'d0': _entry('d0', 1, 1, 100, 50.0)}   # below expected_ident
-    monkeypatch.setattr(parse, 'diamond_idx_hits', entries, raising=False)
-    monkeypatch.setattr(parse, 'identity_key_to_use', 'ident_protein', raising=False)
-    monkeypatch.setattr(parse, 'lca_margin', 2.0, raising=False)
-    monkeypatch.setattr(parse, 'taxids_sID_entry',
-                        {1: {'organism_classification': ['Bacteria']}}, raising=False)
-    monkeypatch.setattr(parse, 'taxids_numBP_mapped_tot', {1: 100}, raising=False)
-    assert parse.get_winner(set(entries), expected_ident=90) is False
+    ctx = _ctx(entries, numbp={1: 100})
+    assert parse.get_winner(ctx, set(entries), expected_ident=90) is False
 
 
 # ---- guarded DIAMOND parsing (malformed input) -----------------------------
@@ -280,7 +285,7 @@ def test_summary_total_matches_the_sum_of_query_rows(tmp_path):
     assert int(line[0].split()[-1]) == expected
 
 
-def test_hit_exactly_at_expected_ident_is_assigned(monkeypatch):
+def test_hit_exactly_at_expected_ident_is_assigned():
     # the boundary is inclusive (>=). A silent revert to > would drop every hit
     # sitting exactly on the threshold, which is the common case when a caller
     # sets --expected_ident to a round number.
@@ -288,13 +293,7 @@ def test_hit_exactly_at_expected_ident_is_assigned(monkeypatch):
         'd0': _entry('d0', 1, 1, 100, 90.0),      # exactly at the threshold
         'd1': _entry('d1', 1, 200, 300, 90.0),
     }
-    monkeypatch.setattr(parse, 'diamond_idx_hits', entries, raising=False)
-    monkeypatch.setattr(parse, 'identity_key_to_use', 'ident_protein', raising=False)
-    monkeypatch.setattr(parse, 'lca_margin', 2.0, raising=False)
-    monkeypatch.setattr(parse, 'taxids_sID_entry',
-                        {1: {'organism_classification': ['Bacteria', 'Fam', 'Gen']}},
-                        raising=False)
-    monkeypatch.setattr(parse, 'taxids_numBP_mapped_tot', {1: 600}, raising=False)
-    winner = parse.get_winner(set(entries), expected_ident=90)
+    ctx = _ctx(entries, numbp={1: 600})
+    winner = parse.get_winner(ctx, set(entries), expected_ident=90)
     assert winner is not False, 'a hit exactly at --expected_ident must be assigned'
     assert winner['winner'] == 1

@@ -10,6 +10,7 @@ from Bio import SwissProt
 from Bio import SeqIO
 from bisect import bisect_right
 from collections import defaultdict
+from dataclasses import dataclass
 import multiprocessing
 from statistics import mean,median
 
@@ -68,17 +69,39 @@ software_description = '''
 
 
 ## Function to execute strategy
-def _collect_candidate_hits(input_diamond_idxs, ident_ignore_thresh, exclude_ranges_with_taxids):
+@dataclass(frozen=True)
+class ParseContext:
+    """Read-only lookups and thresholds shared by the assignment functions.
+
+    These were ten module-level globals assigned inside main(). That made parse
+    non-reentrant (two runs in one process silently shared state, with no error),
+    forced the tests to monkeypatch module attributes, and tied the worker pool to
+    the fork start method -- workers inherited the globals by copy-on-write, which
+    is why macOS, where fork after BioPython/sqlite is unreliable, falls back to
+    sequential and --threads is a no-op there.
+    """
+    hits: dict                  # diamond idx -> alignment entry
+    identity_key: str
+    expected_ident: float
+    min_donor_ident: float
+    lca_margin: float
+    taxids_sID_entry: dict      # taxid -> metadata entry (lineage etc.)
+    taxids_numBP_tot: dict      # taxid -> total mapped bp, genome-wide
+    taxid2organism: dict
+    taxonomy_db: object = None  # taxonomy.Taxonomy, or None without --taxdump
+
+
+def _collect_candidate_hits(ctx, input_diamond_idxs, ident_ignore_thresh, exclude_ranges_with_taxids):
     """First overlap-range pass. Over the query-coordinate overlap ranges of the
     input alignments, collect the candidate hit ranges and identities per taxid
     (the best alignment per taxid within each range; each diamond hit counted once).
     Ranges whose members include an excluded taxid (a previous winner) are skipped.
-    Reads the module-level diamond_idx_hits / identity_key_to_use.
+    Reads its lookups from the ParseContext.
     Returns (taxids_hits_ranges, taxids_hits_idents)."""
     qname_qRanges = {}
     for diamond_idx in input_diamond_idxs:
-        diamond_entry = diamond_idx_hits[diamond_idx]
-        if diamond_entry[identity_key_to_use] < ident_ignore_thresh:
+        diamond_entry = ctx.hits[diamond_idx]
+        if diamond_entry[ctx.identity_key] < ident_ignore_thresh:
             continue
         qname = diamond_entry['qname']
         qcoords = diamond_entry['qcoords']
@@ -92,7 +115,7 @@ def _collect_candidate_hits(input_diamond_idxs, ident_ignore_thresh, exclude_ran
         for rangee in global_functions.computeOvlpRanges_wIdxs(qRanges):
             taxid_diamond_idxs = {}
             for diamond_idx in rangee[1]:
-                taxid = diamond_idx_hits[diamond_idx]['taxid']
+                taxid = ctx.hits[diamond_idx]['taxid']
                 global_functions.init(taxid_diamond_idxs, taxid, set())
                 taxid_diamond_idxs[taxid].add(diamond_idx)
             # skip a range owned by a previous winner (excluded taxid)
@@ -102,25 +125,25 @@ def _collect_candidate_hits(input_diamond_idxs, ident_ignore_thresh, exclude_ran
                 # best alignment for this taxid within this range. Iterate in sorted
                 # index order so exact identity ties resolve identically between runs
                 # (set iteration order varies with hash randomisation).
-                best = max((diamond_idx_hits[i] for i in sorted(diamond_idxs)),
-                           key=lambda x: x[identity_key_to_use])
+                best = max((ctx.hits[i] for i in sorted(diamond_idxs)),
+                           key=lambda x: x[ctx.identity_key])
                 if best['idx'] not in diamond_idxs_data_saved:
                     global_functions.init(taxids_hits_ranges, taxid, [])
                     taxids_hits_ranges[taxid].append([rangee[0], qname, rangee[-1]])
                     global_functions.init(taxids_hits_idents, taxid, [])
-                    taxids_hits_idents[taxid].append(best[identity_key_to_use])
+                    taxids_hits_idents[taxid].append(best[ctx.identity_key])
                     diamond_idxs_data_saved.add(best['idx'])
     return taxids_hits_ranges, taxids_hits_idents
 
 
-def _winner_ranges(input_diamond_idxs, candidate_winner, exclude_ranges_with_taxids):
+def _winner_ranges(ctx, input_diamond_idxs, candidate_winner, exclude_ranges_with_taxids):
     """Second overlap-range pass. Restricted to the winning taxid (and any excluded
     previous winners), compute the winner's merged query ranges and the set of its
     diamond indices, skipping ranges that contain an excluded taxid. Reads the
-    module-level diamond_idx_hits. Returns (qRanges_winner, diamond_idxs_winner)."""
+    ParseContext. Returns (qRanges_winner, diamond_idxs_winner)."""
     qname_qRanges = {}
     for diamond_idx in input_diamond_idxs:
-        diamond_entry = diamond_idx_hits[diamond_idx]
+        diamond_entry = ctx.hits[diamond_idx]
         taxid = diamond_entry['taxid']
         if taxid != candidate_winner and taxid not in exclude_ranges_with_taxids:
             continue
@@ -135,7 +158,7 @@ def _winner_ranges(input_diamond_idxs, candidate_winner, exclude_ranges_with_tax
         for rangee in global_functions.computeOvlpRanges_wIdxs(qRanges):
             taxid_diamond_idxs = {}
             for diamond_idx in rangee[1]:
-                taxid = diamond_idx_hits[diamond_idx]['taxid']
+                taxid = ctx.hits[diamond_idx]['taxid']
                 global_functions.init(taxid_diamond_idxs, taxid, set())
                 taxid_diamond_idxs[taxid].add(diamond_idx)
             if set(taxid_diamond_idxs).intersection(exclude_ranges_with_taxids):
@@ -159,7 +182,7 @@ def _winner_ranges(input_diamond_idxs, candidate_winner, exclude_ranges_with_tax
     return qRanges_winner, diamond_idxs_winner
 
 
-def get_winner(input_diamond_idxs,expected_ident=90,ident_ignore_thresh=0,exclude_ranges_with_taxids=None):
+def get_winner(ctx,input_diamond_idxs,expected_ident=90,ident_ignore_thresh=0,exclude_ranges_with_taxids=None):
     """
     Arguments:
         input_diamond_idxs: The input alignment indexes to assign "winner organism"
@@ -178,12 +201,12 @@ def get_winner(input_diamond_idxs,expected_ident=90,ident_ignore_thresh=0,exclud
         # parameter was never passed -- so the branch was unreachable while the
         # docstring advertised it as an option.
         precomputed = {taxid: mean(idents) for taxid, idents in items.items()}
-        return lambda entry: (len(entry[1]), precomputed[entry[0]], taxids_numBP_mapped_tot[entry[0]])
+        return lambda entry: (len(entry[1]), precomputed[entry[0]], ctx.taxids_numBP_tot[entry[0]])
 
     # First pass: candidate hit ranges/identities per taxid (secondary candidates too),
     # excluding ranges owned by a previous winner.
     _taxids_hits_ranges, taxids_hits_idents = _collect_candidate_hits(
-        input_diamond_idxs, ident_ignore_thresh, exclude_ranges_with_taxids)
+        ctx, input_diamond_idxs, ident_ignore_thresh, exclude_ranges_with_taxids)
 
     # keep only taxids with at least one hit above the assignment identity threshold
     taxids_hits_idents_filt = {}
@@ -207,14 +230,14 @@ def get_winner(input_diamond_idxs,expected_ident=90,ident_ignore_thresh=0,exclud
     # (not mean) for consistency with assignment_confidence and robustness to outliers.
     winner_median_ident = median(taxids_hits_idents_filt[candidate_winner])
     tied_taxids = [taxid for taxid,idents in taxids_hits_idents_filt.items()
-                   if median(idents) >= winner_median_ident - lca_margin]
-    tied_lineages = [taxids_sID_entry[taxid]['organism_classification'] for taxid in tied_taxids
-                     if taxid in taxids_sID_entry]
+                   if median(idents) >= winner_median_ident - ctx.lca_margin]
+    tied_lineages = [ctx.taxids_sID_entry[taxid]['organism_classification'] for taxid in tied_taxids
+                     if taxid in ctx.taxids_sID_entry]
     lca_lineage = global_functions.lca_of_lineages(tied_lineages)
 
     # Second pass: the winner's merged query ranges and its diamond indices.
     qRanges_winner, diamond_idxs_winner = _winner_ranges(
-        input_diamond_idxs, candidate_winner, exclude_ranges_with_taxids)
+        ctx, input_diamond_idxs, candidate_winner, exclude_ranges_with_taxids)
     # union, not a per-segment sum: the merged ranges are boundary-to-boundary
     # segments that share endpoints, so summing each segment's inclusive length
     # counts every join twice
@@ -229,7 +252,7 @@ def get_winner(input_diamond_idxs,expected_ident=90,ident_ignore_thresh=0,exclud
 ## Assign contigs with winner organisms (find best organism, mark regions as "taken", repeat until no new organisms are assigned)
 def _assign_winners_for_contig(args_tuple):
     """Worker function for per-contig winner assignment. Compatible with multiprocessing.Pool."""
-    ctg, diamond_idxs = args_tuple
+    ctx, ctg, diamond_idxs = args_tuple
     organisms_winners = {}
     organisms_winner_data = {}
     iterations_organisms = {}
@@ -238,8 +261,8 @@ def _assign_winners_for_contig(args_tuple):
         # the first winner is the host (needs the full --expected_ident); later winners
         # are candidate foreign organisms and may be admitted at the lower
         # --min_donor_identity so a divergent foreign block still wins its own range.
-        ident_thresh = expected_ident if iteration == 0 else min_donor_ident
-        winner_data = get_winner(diamond_idxs,expected_ident=ident_thresh,exclude_ranges_with_taxids=organisms_winners)
+        ident_thresh = ctx.expected_ident if iteration == 0 else ctx.min_donor_ident
+        winner_data = get_winner(ctx,diamond_idxs,expected_ident=ident_thresh,exclude_ranges_with_taxids=organisms_winners)
         if not winner_data:
             break
         organism_winner = winner_data['winner']
@@ -251,7 +274,7 @@ def _assign_winners_for_contig(args_tuple):
 
 
 ##### Functions to get family/genus from a taxid (single) or taxids (dict/array)
-def get_family_genus_from_taxids_input(input_taxids,return_dict_keys=False,input_is_single=False):
+def get_family_genus_from_taxids_input(ctx,input_taxids,return_dict_keys=False,input_is_single=False):
     #
     # Input: a list/set/dict of taxids. If a dictionary is supplied with "return_dict_keys" then the output will have the "value" from the input output in the return as "value"
     # Return: families/genuses of the input
@@ -267,7 +290,7 @@ def get_family_genus_from_taxids_input(input_taxids,return_dict_keys=False,input
     for taxid in input_taxids:
         # copy: the stored lineage is shared via taxids_sID_entry, and appending
         # the placeholder in place would corrupt it for every later reader
-        lineage = list(taxids_sID_entry[taxid]['organism_classification'])
+        lineage = list(ctx.taxids_sID_entry[taxid]['organism_classification'])
         if len(lineage) < 1: lineage = ['no_fam','no_genus']
         if len(lineage) < 2: lineage.append('no_genus')
         # positional default (last two lineage entries)
@@ -275,9 +298,9 @@ def get_family_genus_from_taxids_input(input_taxids,return_dict_keys=False,input
         family = lineage[-2]
         # rank-aware override when a taxdump is loaded: resolve the true family/genus
         # by rank, falling back to the positional value if the rank is undefined.
-        if taxonomy_db is not None:
-            rank_family = taxonomy_db.name_at_rank(taxid, 'family')
-            rank_genus = taxonomy_db.name_at_rank(taxid, 'genus')
+        if ctx.taxonomy_db is not None:
+            rank_family = ctx.taxonomy_db.name_at_rank(taxid, 'family')
+            rank_genus = ctx.taxonomy_db.name_at_rank(taxid, 'genus')
             if rank_family is not None: family = rank_family
             if rank_genus is not None: genus = rank_genus
         
@@ -302,15 +325,15 @@ def get_family_genus_from_taxids_input(input_taxids,return_dict_keys=False,input
     return families_found,genuses_found
 
 
-def resolve_assignment_rank(winner_taxid, tied_taxids, winner_family, winner_genus, lca_lineage):
+def resolve_assignment_rank(ctx, winner_taxid, tied_taxids, winner_family, winner_genus, lca_lineage):
     """The finest taxonomic rank an organism assignment is reliable to.
 
     With a taxdump this is the rank all tied candidates share (the LCA rank).
     Without one it is approximated positionally from the tied-candidate LCA
     lineage: 'genus' if the genus is shared, else 'family', else 'above_family'.
     """
-    if taxonomy_db is not None:
-        return taxonomy_db.common_rank(tied_taxids or [winner_taxid]) or 'unresolved'
+    if ctx.taxonomy_db is not None:
+        return ctx.taxonomy_db.common_rank(tied_taxids or [winner_taxid]) or 'unresolved'
     # positional fallback
     if not tied_taxids or len(tied_taxids) <= 1:
         return 'genus'
@@ -380,7 +403,6 @@ def build_parser():
 
 
 def main(argv=None):
-    global ctgs_organisms_assignments_data, diamond_idx_hits, expected_ident, identity_key_to_use, lca_margin, min_donor_ident, taxid2organism, taxids_numBP_mapped_tot, taxids_sID_entry, taxonomy_db
     argparser = build_parser()
     args = argparser.parse_args(argv)
 
@@ -859,6 +881,14 @@ def main(argv=None):
         taxids_numBP_mapped_tot[diamond_entry['taxid']] += diamond_entry['numBP_aligned_noGaps']
 
     ctgs_organisms_assignments_data = {}
+    # One immutable bundle of the shared lookups, passed explicitly instead of
+    # reaching for module globals: parse.main() is now reentrant, and the worker
+    # pool receives the context as part of its argument tuple.
+    ctx = ParseContext(hits=diamond_idx_hits, identity_key=identity_key_to_use,
+                       expected_ident=expected_ident, min_donor_ident=min_donor_ident,
+                       lca_margin=lca_margin, taxids_sID_entry=taxids_sID_entry,
+                       taxids_numBP_tot=taxids_numBP_mapped_tot,
+                       taxid2organism=taxid2organism, taxonomy_db=taxonomy_db)
     # Per-contig assignment is parallelised with fork-based multiprocessing so workers
     # inherit the large shared lookups (diamond_idx_hits etc.) via copy-on-write. fork is
     # the default start method on Linux; it is not available on Windows and is unreliable
@@ -885,7 +915,9 @@ def main(argv=None):
     if mp_context is not None:
         execution_mode = f'fork x{num_threads}'
         with mp_context.Pool(processes=num_threads) as pool:
-            results = pool.imap_unordered(_assign_winners_for_contig, ctg_diamond_idxs.items(), chunksize=1)
+            results = pool.imap_unordered(_assign_winners_for_contig,
+                                          ((ctx, c, idxs) for c, idxs in ctg_diamond_idxs.items()),
+                                          chunksize=1)
             completed = {ctg: data for ctg, data in results}
         # imap_unordered yields in COMPLETION order, but every downstream writer
         # iterates this dict and Python preserves insertion order -- so inserting
@@ -898,7 +930,7 @@ def main(argv=None):
         # Sequential (default, no overhead)
         execution_mode = 'sequential'
         for ctg,diamond_idxs in ctg_diamond_idxs.items():
-            _, data = _assign_winners_for_contig((ctg, diamond_idxs))
+            _, data = _assign_winners_for_contig((ctx, ctg, diamond_idxs))
             ctgs_organisms_assignments_data[ctg] = data
 
     ### (1) Setup strategy to identify intra-protein insertions/deletions
@@ -1243,7 +1275,7 @@ def main(argv=None):
                 assigned_in_iteration = assignment_data['winners'][taxid]
                 # get winner genus/family
                 taxid_name = taxid2organism[taxid]
-                family,genus = get_family_genus_from_taxids_input( taxid, input_is_single=True )
+                family,genus = get_family_genus_from_taxids_input( ctx, taxid, input_is_single=True )
                 # get lineage ('' when the genus is a placeholder or, with a taxdump,
                 # a rank-resolved name absent from every metadata lineage)
                 lineage = lineages_data.get(genus, '')
@@ -1266,7 +1298,7 @@ def main(argv=None):
                 lca_str = ', '.join(winner_data.get('lca_lineage') or []) or 'unresolved'
                 num_tied = winner_data.get('num_tied_candidates', 1)
                 # reference-bias signalling: the rank the call is reliable to, and a confidence
-                resolved_rank = resolve_assignment_rank(taxid, winner_data.get('tied_taxids'),
+                resolved_rank = resolve_assignment_rank(ctx, taxid, winner_data.get('tied_taxids'),
                                                         family, genus, winner_data.get('lca_lineage'))
                 assign_conf = assignment_confidence(idents_median)
                 # track the dominant winner (host) and a representative lineage per family
@@ -1357,10 +1389,10 @@ def main(argv=None):
                     target_taxid = called_within_entry['taxid']
                     target_taxid_name = taxid2organism[target_taxid]
                     # get INS genus/family/lineage
-                    ins_family,ins_genus = get_family_genus_from_taxids_input( called_from_entry['taxid'], input_is_single=True )
+                    ins_family,ins_genus = get_family_genus_from_taxids_input( ctx, called_from_entry['taxid'], input_is_single=True )
                     ins_lineage = lineages_data.get(ins_genus, '')
                     # get target genus/family/lineage
-                    target_family,target_genus = get_family_genus_from_taxids_input( called_within_entry['taxid'], input_is_single=True )
+                    target_family,target_genus = get_family_genus_from_taxids_input( ctx, called_within_entry['taxid'], input_is_single=True )
                     target_lineage = lineages_data.get(target_genus, '')
                     # add a check if insertion and target have same family ("foreign insertion")
                     # Default: positional family mismatch. With a taxdump, grade by how far the
