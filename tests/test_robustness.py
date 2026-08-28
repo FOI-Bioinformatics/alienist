@@ -93,8 +93,11 @@ def test_parse_continues_when_some_subject_ids_missing_from_metadata(tmp_path):
     rc = parse.main(['-i', str(blast), '-s', str(meta), '-o', str(out), '-b', 'x',
                      '--metadata_format', 'tsv'])
     assert rc == 0                      # missing ID is skipped, not fatal
-    ins = list(open(out / 'x.ins.tsv'))
-    assert any('FOREIGNP' in ln for ln in ins)   # the valid insertion still detected
+    import csv as _csv
+    ins = list(_csv.DictReader(open(out / 'x.ins.tsv'), delimiter='\t'))
+    # checked in the ins_name column, not anywhere in the file: FOREIGNP also
+    # appears as a target name, so a substring search cannot tell them apart
+    assert any(r['ins_name'] == 'FOREIGNP' for r in ins)
 
 
 def test_parse_threads_gt_one_runs(tmp_path):

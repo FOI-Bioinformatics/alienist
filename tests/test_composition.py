@@ -6,6 +6,8 @@ anomalous decision is FDR-based (Benjamini-Hochberg q-values over the pooled
 windows). No DIAMOND, no network; fully deterministic.
 """
 
+import csv
+
 from alienist import global_functions as gf
 
 
@@ -128,3 +130,53 @@ def test_n_rich_window_is_not_flagged():
     # a pure-background window keeps a low N-fraction and is testable
     bg = [w for w in res['windows'] if w['n_frac'] == 0.0]
     assert bg and all('reason' not in w or w['reason'] != 'too_many_n' for w in bg)
+
+
+# ---- the secondary |z| gate, end to end ------------------------------------
+#
+# --composition_zthreshold is the user-facing control on the FDR gate that
+# v1.6.0 changed from an OR-bypass to an AND-requirement, and it had no test at
+# all: a rename or a rewiring would have gone unnoticed.
+
+def _composition_case(tmp_path, extra_args):
+    """A genome with a compositionally distinct island, parsed with/without the gate."""
+    import subprocess
+    import sys as _sys
+    from _synth import random_dna
+    contig = list(random_dna(31, 60000, gc=0.35))
+    contig[20000:26000] = list(random_dna(77, 6000, gc=0.70))    # the island
+    genome = tmp_path / 'g.fasta'
+    genome.write_text('>ctg1\n' + ''.join(contig) + '\n')
+
+    eco = 'Bacteria;Proteobacteria;Gammaproteobacteria;Enterobacterales;Enterobacteriaceae;Escherichia'
+    blast = tmp_path / 'aln.blast'
+    blast.write_text('\t'.join(map(str, [
+        'ctg1', 'HOSTP', 99.0, 120, 0, 0, 1, 360, 1, 120, 1e-50, 200.0, '+',
+        'M' * 120, 'M' * 120])) + '\n')
+    meta = tmp_path / 'meta.tsv'
+    meta.write_text('id\ttaxonomy_id\torganism\torganism_classification\tsequence_length\n'
+                    f'HOSTP\t100\tHost\t{eco}\t120\n')
+    out = tmp_path / ('out' + ''.join(extra_args).replace('-', '').replace('.', ''))
+    r = subprocess.run([_sys.executable, '-m', 'alienist.parse', '-i', str(blast),
+                        '-s', str(meta), '-o', str(out), '-b', 'c',
+                        '--metadata_format', 'tsv', '--query', str(genome)] + extra_args,
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
+    rows = list(csv.DictReader(open(out / 'c.composition.tsv'), delimiter='\t'))
+    return [r for r in rows if r.get('anomalous') == 'True']
+
+
+def test_composition_zthreshold_only_narrows_the_fdr_result(tmp_path):
+    without = _composition_case(tmp_path, [])
+    with_gate = _composition_case(tmp_path, ['--composition_zthreshold', '3.0'])
+
+    keyed = {(r['contig'], r['start']) for r in without}
+    keyed_gated = {(r['contig'], r['start']) for r in with_gate}
+
+    assert without, 'expected the planted island to be flagged at FDR'
+    # the gate is an ADDITIONAL requirement, never a bypass: it can only remove
+    # windows the FDR already accepted, never admit one it rejected
+    assert keyed_gated <= keyed, (
+        'a window passed the |z| gate that the FDR gate had rejected -- the '
+        'secondary threshold must refine the FDR result, not bypass it')
+    assert len(keyed_gated) <= len(keyed)
