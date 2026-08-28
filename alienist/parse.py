@@ -40,15 +40,7 @@ except ImportError:
     ALIENIST_VERSION = 'unknown'
 
 
-"""
-#Expected DIAMOND columns:
-
-# Using outfmt 6:
-qseqid sseqid pident length mismatch gapopen qstart qend sstart send evalue bitscore qstrand qseq_gapped sseq_gapped
-
-# Example DIAMOND command:
-diamond blastx --db ../DIAMOND_DB/uniprot_sprot.dmnd --query GCF_016604535.1_wInsert.fasta --max-target-seqs 999999999 --outfmt 6 qseqid sseqid pident length mismatch gapopen qstart qend sstart send evalue bitscore qstrand qseq_gapped sseq_gapped  --out GCF_016604535.1_wInsert.diamond.out
-"""
+# The DIAMOND outfmt-6 spec and an example command are in docs/input-formats.md.
 
 # The 15 tab-separated columns Alienist requires from DIAMOND (the outfmt-6 spec above).
 DIAMOND_COLUMNS = ('qseqid', 'sseqid', 'pident', 'length', 'mismatch', 'gapopen',
@@ -468,35 +460,6 @@ def main(argv=None):
         return 1
 
 
-    """ SWISSDB ENTRIES (entries on rows)
-    Line code	Content	Occurrence in an entry
-    ID	Identification	Once; starts the entry
-    AC	Accession number(s)	Once or more
-    DT	Date	Three times
-    DE	Description	Once or more
-    GN	Gene name(s)	Optional
-    OS	Organism species	Once or more
-    OG	Organelle	Optional
-    OC	Organism classification	Once or more
-    OX	Taxonomy cross-reference	Once
-    OH	Organism host	Optional
-    RN	Reference number	Once or more
-    RP	Reference position	Once or more
-    RC	Reference comment(s)	Optional
-    RX	Reference cross-reference(s)	Optional
-    RG	Reference group	Once or more (Optional if RA line)
-    RA	Reference authors	Once or more (Optional if RG line)
-    RT	Reference title	Optional
-    RL	Reference location	Once or more
-    CC	Comments or notes	Optional
-    DR	Database cross-references	Optional
-    PE	Protein existence	Once
-    KW	Keywords	Optional
-    FT	Feature table data	Once or more in Swiss-Prot, optional in TrEMBL
-    SQ	Sequence header	Once
-    (blanks)	Sequence data	Once or more
-    //	Termination line	Once; ends the entry
-    """
 
     ### Determine database format
     database_format = metadata_format # 'auto', 'uniprot_dat', 'uniprot_sql', 'tsv'
