@@ -360,3 +360,65 @@ def test_build_indices_counts_organism_taxid_collisions():
     meta = {'P1': _meta(['Bacteria', 'F', 'G']), 'P2': _meta(['Bacteria', 'F', 'G'])}
     idx = parse.build_indices(hits, meta)
     assert idx.num_organism_taxid_collisions == 1
+
+
+# ---- metadata format detection (extracted from main) -----------------------
+
+def test_detect_metadata_format_honours_an_explicit_choice(tmp_path):
+    # an explicit --metadata_format is never overridden by sniffing
+    p = tmp_path / 'db.sql'; p.write_text('not really sqlite')
+    assert parse.detect_metadata_format(str(p), 'tsv') == 'tsv'
+
+
+def test_detect_metadata_format_by_extension(tmp_path):
+    assert parse.detect_metadata_format(str(tmp_path / 'x.sql')) == 'uniprot_sql'
+    assert parse.detect_metadata_format(str(tmp_path / 'x.tsv')) == 'tsv'
+    assert parse.detect_metadata_format(str(tmp_path / 'x.txt')) == 'tsv'
+
+
+def test_detect_metadata_format_sniffs_a_real_sqlite_file(tmp_path):
+    import sqlite3
+    p = tmp_path / 'meta.dat'          # deliberately the wrong extension
+    conn = sqlite3.connect(str(p)); conn.execute('CREATE TABLE uniprot (entry_name TEXT)')
+    conn.commit(); conn.close()
+    assert parse.detect_metadata_format(str(p)) == 'uniprot_sql'
+
+
+def test_detect_metadata_format_falls_back_to_dat(tmp_path):
+    p = tmp_path / 'meta.dat'; p.write_text('ID   TEST_ENTRY   Reviewed;  100 AA.\n//\n')
+    assert parse.detect_metadata_format(str(p)) == 'uniprot_dat'
+
+
+# ---- subject-ID collection (extracted from main) ---------------------------
+
+def _aln_line(rname):
+    return '\t'.join(map(str, ['ctg1', rname, 99.0, 10, 0, 0, 1, 30, 1, 10,
+                               1e-9, 50.0, '+', 'M' * 10, 'M' * 10]))
+
+
+def test_collect_subject_ids_splits_uniprot_style_headers(tmp_path):
+    p = tmp_path / 'aln.blast'
+    p.write_text('\n'.join([_aln_line('sp|Q9HI70|NDRZ_THEAC'),
+                            _aln_line('sp|P00811|AMPC_ECOLI')]) + '\n')
+    assert parse.collect_subject_ids(str(p)) == {'NDRZ_THEAC', 'AMPC_ECOLI'}
+
+
+def test_collect_subject_ids_keeps_whole_header_when_asked(tmp_path):
+    # --do_not_split_id, for custom databases whose headers contain '|'
+    p = tmp_path / 'aln.blast'
+    p.write_text(_aln_line('my|custom|id') + '\n')
+    assert parse.collect_subject_ids(str(p), do_not_split_id=True) == {'my|custom|id'}
+
+
+def test_collect_subject_ids_raises_on_a_malformed_line(tmp_path):
+    # it raises rather than returning a CLI exit code from library depth
+    p = tmp_path / 'aln.blast'
+    p.write_text('too\tfew\tcolumns\n')
+    with pytest.raises(parse.DiamondFormatError):
+        parse.collect_subject_ids(str(p))
+
+
+def test_collect_subject_ids_skips_blank_lines(tmp_path):
+    p = tmp_path / 'aln.blast'
+    p.write_text(_aln_line('sp|X|A_B') + '\n\n' + _aln_line('sp|Y|C_D') + '\n')
+    assert parse.collect_subject_ids(str(p)) == {'A_B', 'C_D'}

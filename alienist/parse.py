@@ -532,6 +532,54 @@ def call_foreign_regions(region_features, ctg_host_info, region_merge_gap=0):
     return rows, summary
 
 
+def detect_metadata_format(path, requested='auto'):
+    """Resolve the metadata format, sniffing the file when 'auto'.
+
+    Extension first (.sql / .tsv / .txt), then an sqlite probe for .dat or an
+    unknown extension, falling back to the native UniProt .dat format. Extracted
+    from main() so the detection can be exercised without a full run.
+    """
+    if requested != 'auto':
+        return requested
+    if path.endswith('.sql'):
+        return 'uniprot_sql'
+    if path.endswith('.tsv') or path.endswith('.txt'):
+        return 'tsv'
+    try:
+        print('Checking if database is SQL formatted')
+        conn = sqlite3.connect(path)
+        cursor = conn.cursor()
+        cursor.execute("SELECT name FROM sqlite_master WHERE type='table';")
+        conn.close()
+        print('SQL format detected')
+        return 'uniprot_sql'
+    except sqlite3.Error:
+        print('Database does not seem to be SQL formatted, will proceed assuming it is '
+              'the native uniprot .dat file format')
+        return 'uniprot_dat'
+
+
+def collect_subject_ids(alignment_path, do_not_split_id=False):
+    """Subject IDs referenced by the alignment (first of two streaming passes).
+
+    The file is streamed twice -- here and during the parse -- rather than
+    buffered, so the large gapped sequences are never held in two copies.
+    Raises DiamondFormatError on a malformed line; main() turns that into an
+    exit code, rather than this returning one from library depth.
+    """
+    ids = set()
+    fo = global_functions.open_maybe_gzip(alignment_path)
+    try:
+        for ln, line in enumerate(fo):
+            if not line.strip():
+                continue
+            rname = split_diamond_line(line, line_number=ln + 1)[1]
+            ids.add(rname if do_not_split_id else rname.split('|')[-1])
+    finally:
+        fo.close()
+    return ids
+
+
 def main(argv=None):
     argparser = build_parser()
     args = argparser.parse_args(argv)
@@ -607,47 +655,16 @@ def main(argv=None):
 
 
     ### Determine database format
-    database_format = metadata_format # 'auto', 'uniprot_dat', 'uniprot_sql', 'tsv'
-    if database_format == 'auto':
-        if swissprot_db_file.endswith('.sql'):
-            database_format = 'uniprot_sql'
-        elif swissprot_db_file.endswith('.tsv') or swissprot_db_file.endswith('.txt'):
-            database_format = 'tsv'
-        else:
-            # try SQL detection for .dat/.dat.gz or unknown extensions
-            try:
-                print('Checking if database is SQL formatted')
-                conn = sqlite3.connect(swissprot_db_file)
-                cursor = conn.cursor()
-                cursor.execute("SELECT name FROM sqlite_master WHERE type='table';")
-                conn.close()
-                database_format = 'uniprot_sql'
-                print('SQL format detected')
-            except sqlite3.Error:
-                print('Database does not seem to be SQL formatted, will proceed assuming it is the native uniprot .dat file format')
-                database_format = 'uniprot_dat'
+    database_format = detect_metadata_format(swissprot_db_file, metadata_format)
     print(f'Using metadata format: {database_format}')
 
     ### Parse uniprot database
-    ## First streaming pass: collect the subject IDs only (no buffering of full lines).
-    # The file is streamed twice (here and during the parse below) rather than buffered
-    # in memory, so the large gapped sequences are never held in two copies at once.
     print('Reading DIAMOND output (pass 1: collecting subject IDs)...',flush=True)
-    swissprot_ids_to_import = set()
-    fo = global_functions.open_maybe_gzip(diamond_file_path)
     try:
-        for ln, line in enumerate(fo):
-            if not line.strip():
-                continue
-            rname = split_diamond_line(line, line_number=ln + 1)[1]
-            sID = rname if do_not_split_id else rname.split('|')[-1]
-            swissprot_ids_to_import.add(sID)
+        swissprot_ids_to_import = collect_subject_ids(diamond_file_path, do_not_split_id)
     except DiamondFormatError as exc:
         print(f'ERROR: malformed DIAMOND alignment file {diamond_file_path}: {exc}')
         return 1
-    finally:
-        fo.close()
-
     print('Number of swissprot IDs to import determined at '+str(len(swissprot_ids_to_import)))
 
     swissprot_data = {}
