@@ -357,29 +357,6 @@ def assignment_confidence(idents_median):
     return 'low'
 
 
-def get_taxids_from_ctgs_and_insertions(contigs_to_include,parse_contigs=True,parse_insertions=True):
-    taxids_found = {} # taxid -> "source" [contig or INS]
-    # get taxids from ctg "winners" and "INS_large_identified"
-    for ctg,assignment_data in ctgs_organisms_assignments_data.items():
-        # skip contig if not part of input "contigs_to_include"
-        if not ctg in contigs_to_include: continue
-        # get winner taxids
-        if parse_contigs:
-            for taxid in assignment_data['winners']:
-                global_functions.init(taxids_found,taxid,set())
-                taxids_found[taxid].add('ctg')
-        # get taxids from insertion calls
-        if parse_insertions:
-            checkKey = 'INS_large_identified'
-            if checkKey in assignment_data and assignment_data[checkKey]:
-                for INS in assignment_data[checkKey]:
-                    ins_taxid_source = INS['insertion_data']['taxid']
-                    global_functions.init(taxids_found,ins_taxid_source,set())
-                    taxids_found[ins_taxid_source].add('ins')
-    # return
-    return taxids_found
-
-
 def build_parser():
     """Construct the argument parser. Split out from main() so tests can
     inspect the real options rather than hand-building a Namespace."""
