@@ -488,3 +488,61 @@ def test_load_metadata_sql_reads_a_built_database(tmp_path):
 def test_load_metadata_rejects_an_unknown_format(tmp_path):
     with pytest.raises(parse.MetadataError, match='unknown metadata format'):
         parse.load_metadata(str(tmp_path / 'x'), 'parquet', set())
+
+
+# ---- parse_diamond_hits (extracted from main) ------------------------------
+
+def _aln_row(rname, qstart=1, qend=30, alen=10, ident=99.0, strand='+', qseq='M'*10, rseq='M'*10):
+    return '\t'.join(map(str, ['ctg1', rname, ident, alen, 0, 0, qstart, qend, 1, 10,
+                               1e-9, 50.0, strand, qseq, rseq]))
+
+
+_META = {'A_B': {'taxonomy_id': 1, 'organism': 'E. coli', 'sequence_length': 100,
+                 'organism_classification': ['Bacteria', 'Fam', 'Gen'], 'entry_name': 'A_B'}}
+
+
+def test_parse_diamond_hits_builds_entries(tmp_path):
+    p = tmp_path / 'aln.blast'; p.write_text(_aln_row('sp|X|A_B') + '\n')
+    hits = parse.parse_diamond_hits(str(p), _META)
+    assert len(hits) == 1
+    entry = next(iter(hits.values()))
+    assert entry['qname'] == 'ctg1' and entry['sID'] == 'A_B'
+    assert entry['qcoords'] == [1, 30]
+
+
+def test_parse_diamond_hits_normalises_minus_strand(tmp_path):
+    # DIAMOND reports qstart > qend on the minus strand; coordinates are swapped
+    # to ascending and the gapped sequences reversed to match
+    p = tmp_path / 'aln.blast'
+    p.write_text(_aln_row('sp|X|A_B', qstart=30, qend=1, strand='-', qseq='ABC', rseq='DEF') + '\n')
+    entry = next(iter(parse.parse_diamond_hits(str(p), _META).values()))
+    assert entry['qcoords'] == [1, 30] and entry['strand'] == '-'
+    assert entry['qseq'] == 'CBA' and entry['rseq'] == 'FED'
+
+
+def test_parse_diamond_hits_skips_rows_absent_from_the_metadata(tmp_path):
+    p = tmp_path / 'aln.blast'
+    p.write_text('\n'.join([_aln_row('sp|X|A_B'), _aln_row('sp|Y|GHOST')]) + '\n')
+    assert len(parse.parse_diamond_hits(str(p), _META)) == 1
+
+
+def test_parse_diamond_hits_skips_zero_length_alignments(tmp_path):
+    # alen == 0 would divide by zero when computing the alignment fraction
+    p = tmp_path / 'aln.blast'
+    p.write_text(_aln_row('sp|X|A_B', alen=0) + '\n')
+    assert parse.parse_diamond_hits(str(p), _META) == {}
+
+
+def test_parse_diamond_hits_caps_repeated_warnings(tmp_path, capsys):
+    p = tmp_path / 'aln.blast'
+    p.write_text('\n'.join(_aln_row(f'sp|X|GHOST{i}') for i in range(30)) + '\n')
+    parse.parse_diamond_hits(str(p), _META, warn_cap=3)
+    out = capsys.readouterr().out
+    assert out.count('did not find swissprot ID') <= 3
+    assert '30 alignment line(s) had subject IDs absent' in out
+
+
+def test_parse_diamond_hits_raises_on_a_malformed_line(tmp_path):
+    p = tmp_path / 'aln.blast'; p.write_text('bad\tline\n')
+    with pytest.raises(parse.DiamondFormatError):
+        parse.parse_diamond_hits(str(p), _META)

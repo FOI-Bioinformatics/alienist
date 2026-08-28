@@ -769,6 +769,120 @@ def _load_metadata_tsv(swissprot_db_file, swissprot_ids_to_import):
     return swissprot_data
 
 
+def parse_diamond_hits(alignment_path, swissprot_data, do_not_split_id=False, warn_cap=10):
+    """Second streaming pass: build the alignment-entry index.
+
+    Returns {idx: entry}. Rows whose subject is absent from the metadata, whose
+    alignment length is zero, or whose metadata protein length is unusable are
+    skipped and counted; per-line warnings are capped at warn_cap with a summary
+    at the end, because a database/metadata mismatch would otherwise print
+    millions of lines. Raises DiamondFormatError on a malformed line.
+    """
+    print('Parsing DIAMOND output (pass 2)')
+    diamond_idx_hits = {} # idx -> diamond entry
+    num_in_DB = 0
+    num_not_in_DB = 0
+    num_strand_mismatch = 0
+    num_bad_metadata_rows = 0
+    diamond_fo = global_functions.open_maybe_gzip(alignment_path)
+    for ln,raw_line in enumerate(diamond_fo):
+        if not raw_line.strip():
+            continue
+        try:
+            qname,rname,perc_ident,alen,num_MM,num_GO,qstart,qend,rstart,rend,evalue,bitscore,reported_strand,qseq,rseq = split_diamond_line(raw_line, line_number=ln + 1)
+        except DiamondFormatError:
+            diamond_fo.close()
+            raise
+
+        perc_ident = float(perc_ident)
+        alen,num_MM,num_GO = map(int,[alen,num_MM,num_GO])
+        qstart,qend,rstart,rend = map(int,[qstart,qend,rstart,rend])
+        evalue = float(evalue)
+        bitscore = float(bitscore)
+        # check if correct coords/seq for strand
+        strand = '+'
+        tmp_qstart = qstart
+        tmp_qend = qend
+        if tmp_qstart > tmp_qend:
+            strand = '-'
+            qstart = tmp_qend
+            qend = tmp_qstart
+
+            rseq = rseq[::-1]
+            qseq = qseq[::-1]
+
+        if not strand == reported_strand: # ensure that this logic match diamond output
+            num_strand_mismatch += 1
+            if num_strand_mismatch <= warn_cap:
+                print(f'WARNING: reported strand does not match coordinate-derived strand at line {ln+1}')
+                if num_strand_mismatch == warn_cap:
+                    print('WARNING: further strand-mismatch warnings suppressed; a total count is reported at the end of parsing')
+        # get the sID from rname
+        sID = rname.split('|')[-1] # the sID is the last entry in e.g. "sp|Q9HI70|NDRZ_THEAC"
+        if do_not_split_id: # check if the user has custom dataset with "|" signs in the .faa sequence header
+            sID = rname
+        # verify that sID exists in database
+        if not sID in swissprot_data:
+            num_not_in_DB += 1
+            if num_not_in_DB <= warn_cap:
+                print('WARNING: did not find swissprot ID in the database: '+sID)
+                if num_not_in_DB == warn_cap:
+                    print('WARNING: further missing-ID warnings suppressed; a total count is reported at the end of parsing (a large count indicates an alignment/metadata database mismatch)')
+            continue
+        else:
+            num_in_DB += 1
+        # get some swissprot data
+        sID_data = swissprot_data[sID]
+        rlen = sID_data['sequence_length'] # length of protein in swissdb
+        organism = sID_data['organism']
+
+        taxid = sID_data['taxonomy_id']
+        # guard against a zero-length alignment or a missing/invalid protein length in
+        # the metadata (e.g. a NULL sequence_length row): skip the row instead of
+        # aborting the whole run on a division error
+        if alen == 0 or not isinstance(rlen, (int, float)) or isinstance(rlen, bool) or rlen <= 0:
+            num_bad_metadata_rows += 1
+            if num_bad_metadata_rows <= warn_cap:
+                print(f'WARNING: skipping alignment line {ln+1} (alignment length {alen}, metadata protein length {rlen!r})')
+                if num_bad_metadata_rows == warn_cap:
+                    print('WARNING: further bad-row warnings suppressed; a total count is reported at the end of parsing')
+            continue
+        # compute aln_fraction
+        aln_frac = alen/rlen
+        # compute identity based on mismatches and without gaps (gaps can be inserted sequences and an insertion of e.g. 1kbp will drastically reduce the reported "perc_ident")
+        ident_MM = ((alen - num_MM) / alen ) * 100
+        # compute identity to overall protein, i.e. partial matches will recieve great punishment for not covering the full protien
+        ident_protein = min(aln_frac,1) * ident_MM  # use "min" to never give bonuses to inserted sequences (it will increase the rcoords span and thus the "r_aln_frac" becomes >1)
+        # compute number of base pairs excluding gaps (insertion/deletion)
+        q_numBP_gaps = qseq.count('-')
+        r_numBP_gaps = rseq.count('-')
+        numBP_gaps = q_numBP_gaps + r_numBP_gaps
+        numBP_aligned_noGaps = len(qseq) - numBP_gaps
+        # save
+        tmp_save = {'qname':qname,'qcoords':[qstart,qend],
+                    'sID':sID,'rname':rname,'rcoords':[rstart,rend],
+                    'perc_ident':perc_ident,'num_MM':num_MM,'num_GO':num_GO,
+                    'ident_MM':ident_MM,'ident_protein':ident_protein,
+                    'alen':alen, 'r_aln_frac':aln_frac,'strand':strand,
+                    'numBP_aligned_noGaps':numBP_aligned_noGaps,'numBP_gaps':numBP_gaps,
+                    'r_numBP_gaps':r_numBP_gaps,'q_numBP_gaps':q_numBP_gaps,
+                    'eval':evalue,'bitscore':bitscore,
+                    'idx':'diamond:'+str(ln),
+                    'taxid':taxid,'organism':organism,
+                    'rseq':rseq,'qseq':qseq}
+
+        diamond_idx_hits[tmp_save['idx']] = tmp_save
+    diamond_fo.close()
+    print('... done! Parsed '+str(num_in_DB)+' entries')
+    if num_not_in_DB:
+        print(f'WARNING: {num_not_in_DB} alignment line(s) had subject IDs absent from the metadata database')
+    if num_bad_metadata_rows:
+        print(f'WARNING: {num_bad_metadata_rows} alignment line(s) skipped for zero alignment length or invalid metadata protein length')
+    if num_strand_mismatch:
+        print(f'WARNING: {num_strand_mismatch} alignment line(s) had a reported strand inconsistent with their coordinates')
+    return diamond_idx_hits
+
+
 def main(argv=None):
     argparser = build_parser()
     args = argparser.parse_args(argv)
@@ -898,110 +1012,12 @@ def main(argv=None):
             print(f'Loaded {len(query_sequences)} sequences from query FASTA')
 
     ### Parse DIAMOND output (second streaming pass over the file)
-    print('Parsing DIAMOND output (pass 2)')
-    diamond_idx_hits = {} # idx -> diamond entry
-    num_in_DB = 0
-    num_not_in_DB = 0
-    num_strand_mismatch = 0
-    num_bad_metadata_rows = 0
-    warn_cap = 10  # print at most this many per-line warnings per class, then a summary count
-    diamond_fo = global_functions.open_maybe_gzip(diamond_file_path)
-    for ln,raw_line in enumerate(diamond_fo):
-        if not raw_line.strip():
-            continue
-        try:
-            qname,rname,perc_ident,alen,num_MM,num_GO,qstart,qend,rstart,rend,evalue,bitscore,reported_strand,qseq,rseq = split_diamond_line(raw_line, line_number=ln + 1)
-        except DiamondFormatError as exc:
-            print(f'ERROR: malformed DIAMOND alignment file {diamond_file_path}: {exc}')
-            diamond_fo.close()
-            return 1
-
-        perc_ident = float(perc_ident)
-        alen,num_MM,num_GO = map(int,[alen,num_MM,num_GO])
-        qstart,qend,rstart,rend = map(int,[qstart,qend,rstart,rend])
-        evalue = float(evalue)
-        bitscore = float(bitscore)
-        # check if correct coords/seq for strand
-        strand = '+'
-        tmp_qstart = qstart
-        tmp_qend = qend
-        if tmp_qstart > tmp_qend:
-            strand = '-'
-            qstart = tmp_qend
-            qend = tmp_qstart
-
-            rseq = rseq[::-1]
-            qseq = qseq[::-1]
-
-        if not strand == reported_strand: # ensure that this logic match diamond output
-            num_strand_mismatch += 1
-            if num_strand_mismatch <= warn_cap:
-                print(f'WARNING: reported strand does not match coordinate-derived strand at line {ln+1}')
-                if num_strand_mismatch == warn_cap:
-                    print('WARNING: further strand-mismatch warnings suppressed; a total count is reported at the end of parsing')
-        # get the sID from rname
-        sID = rname.split('|')[-1] # the sID is the last entry in e.g. "sp|Q9HI70|NDRZ_THEAC"
-        if do_not_split_id: # check if the user has custom dataset with "|" signs in the .faa sequence header
-            sID = rname
-        # verify that sID exists in database
-        if not sID in swissprot_data:
-            num_not_in_DB += 1
-            if num_not_in_DB <= warn_cap:
-                print('WARNING: did not find swissprot ID in the database: '+sID)
-                if num_not_in_DB == warn_cap:
-                    print('WARNING: further missing-ID warnings suppressed; a total count is reported at the end of parsing (a large count indicates an alignment/metadata database mismatch)')
-            continue
-        else:
-            num_in_DB += 1
-        # get some swissprot data
-        sID_data = swissprot_data[sID]
-        rlen = sID_data['sequence_length'] # length of protein in swissdb
-        organism = sID_data['organism']
-
-        taxid = sID_data['taxonomy_id']
-        # guard against a zero-length alignment or a missing/invalid protein length in
-        # the metadata (e.g. a NULL sequence_length row): skip the row instead of
-        # aborting the whole run on a division error
-        if alen == 0 or not isinstance(rlen, (int, float)) or isinstance(rlen, bool) or rlen <= 0:
-            num_bad_metadata_rows += 1
-            if num_bad_metadata_rows <= warn_cap:
-                print(f'WARNING: skipping alignment line {ln+1} (alignment length {alen}, metadata protein length {rlen!r})')
-                if num_bad_metadata_rows == warn_cap:
-                    print('WARNING: further bad-row warnings suppressed; a total count is reported at the end of parsing')
-            continue
-        # compute aln_fraction
-        aln_frac = alen/rlen
-        # compute identity based on mismatches and without gaps (gaps can be inserted sequences and an insertion of e.g. 1kbp will drastically reduce the reported "perc_ident")
-        ident_MM = ((alen - num_MM) / alen ) * 100
-        # compute identity to overall protein, i.e. partial matches will recieve great punishment for not covering the full protien
-        ident_protein = min(aln_frac,1) * ident_MM  # use "min" to never give bonuses to inserted sequences (it will increase the rcoords span and thus the "r_aln_frac" becomes >1)
-        # compute number of base pairs excluding gaps (insertion/deletion)
-        q_numBP_gaps = qseq.count('-')
-        r_numBP_gaps = rseq.count('-')
-        numBP_gaps = q_numBP_gaps + r_numBP_gaps
-        numBP_aligned_noGaps = len(qseq) - numBP_gaps
-        # save
-        tmp_save = {'qname':qname,'qcoords':[qstart,qend],
-                    'sID':sID,'rname':rname,'rcoords':[rstart,rend],
-                    'perc_ident':perc_ident,'num_MM':num_MM,'num_GO':num_GO,
-                    'ident_MM':ident_MM,'ident_protein':ident_protein,
-                    'alen':alen, 'r_aln_frac':aln_frac,'strand':strand,
-                    'numBP_aligned_noGaps':numBP_aligned_noGaps,'numBP_gaps':numBP_gaps,
-                    'r_numBP_gaps':r_numBP_gaps,'q_numBP_gaps':q_numBP_gaps,
-                    'eval':evalue,'bitscore':bitscore,
-                    'idx':'diamond:'+str(ln),
-                    'taxid':taxid,'organism':organism,
-                    'rseq':rseq,'qseq':qseq}
-
-        diamond_idx_hits[tmp_save['idx']] = tmp_save
-    diamond_fo.close()
-    print('... done! Parsed '+str(num_in_DB)+' entries')
-    if num_not_in_DB:
-        print(f'WARNING: {num_not_in_DB} alignment line(s) had subject IDs absent from the metadata database')
-    if num_bad_metadata_rows:
-        print(f'WARNING: {num_bad_metadata_rows} alignment line(s) skipped for zero alignment length or invalid metadata protein length')
-    if num_strand_mismatch:
-        print(f'WARNING: {num_strand_mismatch} alignment line(s) had a reported strand inconsistent with their coordinates')
+    try:
+        diamond_idx_hits = parse_diamond_hits(diamond_file_path, swissprot_data,
+                                              do_not_split_id=do_not_split_id)
+    except DiamondFormatError as exc:
+        print(f'ERROR: malformed DIAMOND alignment file {diamond_file_path}: {exc}')
+        return 1
 
     ### Derive the per-taxid and per-contig lookups
     _indices = build_indices(diamond_idx_hits, swissprot_data)
