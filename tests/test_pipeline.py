@@ -110,6 +110,17 @@ def test_full_cli_pipeline(tmp_path):
         qs, qe = int(row[6]), int(row[7])
         assert 1 <= min(qs, qe) and max(qs, qe) <= contig_len, \
             f'FOREIGNP query coords {qs}-{qe} not remapped to genome (contig len {contig_len})'
+    # the gene straddles a tile boundary, so it is found in BOTH tiles and the
+    # overlap-zone de-duplication must collapse it to a single reported locus.
+    # Asserting only "at least one row survived" (as this test used to) cannot
+    # distinguish a correct collapse from a double count, nor from a dedup that
+    # deletes real loci.
+    assert len(foreign_rows) == 1, \
+        f'expected one de-duplicated FOREIGNP locus, got {len(foreign_rows)}'
+    # and the surviving coordinates must still cover the real gene position
+    qs, qe = int(foreign_rows[0][6]), int(foreign_rows[0][7])
+    assert min(qs, qe) < 700 and max(qs, qe) > 300, \
+        f'de-duplicated FOREIGNP locus {qs}-{qe} does not cover the planted gene'
 
     # --- --tile auto: this small genome has no contig longer than a tile, so auto
     #     skips tiling and aligns whole; the foreign gene is still detected ---------

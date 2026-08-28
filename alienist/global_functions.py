@@ -563,26 +563,50 @@ def dedupe_tiled_hits(rows, overlap_frac=0.5):
     rows with the same (qseqid, sseqid) whose query spans overlap by at least
     overlap_frac of the shorter span are treated as the same hit; the higher
     bitscore (then the longer span) is kept. Rows are DIAMOND outfmt-6 field lists
-    (qseqid 0, sseqid 1, qstart 6, qend 7, bitscore 11). Pure/deterministic."""
-    by_group = {}   # (qseqid, sseqid) -> [entry, ...] in first-seen order
-    for row in rows:
+    (qseqid 0, sseqid 1, qstart 6, qend 7, bitscore 11). Pure/deterministic.
+
+    Each cluster keeps a FROZEN anchor span, fixed when the cluster is created and
+    never rewritten by the rows that join it, and a new row is tested against every
+    cluster rather than the first one it happens to touch. Both properties matter:
+    an anchor that moved to follow the winning row let a cluster walk along the
+    contig, so a chain of overlapping HSPs (a tandem paralog array, or a repeat
+    family hit across several tiles) collapsed into one row and real loci were
+    deleted -- while the same two end HSPs on their own were correctly kept.
+
+    Rows are grouped in a deterministic order before clustering, so the result does
+    not depend on the order DIAMOND happened to report them in.
+
+    Single-pass by contract: the representative kept for a cluster is the
+    best-scoring member, which may extend beyond its own anchor, so feeding the
+    output back in can cluster differently. That is deliberate -- keeping the better
+    alignment is worth more than a fixed point, and the alternative (anchoring on
+    whichever HSP came first) would discard the better one. Callers apply this once,
+    to the rows remapped from tiles."""
+    by_group = {}   # (qseqid, sseqid) -> [cluster, ...]
+    # sort by start, then by descending bitscore: the anchor of each cluster is
+    # then the leftmost (and among equals, best-scoring) HSP, independent of input order
+    ordered = sorted(rows, key=lambda r: (r[0], r[1],
+                                          min(int(r[6]), int(r[7])), -float(r[11])))
+    for row in ordered:
         qs, qe = int(row[6]), int(row[7])
         span = (min(qs, qe), max(qs, qe))
         bits = float(row[11])
         key = (row[0], row[1])
-        duplicate_of = None
-        for entry in by_group.get(key, []):
-            ks, ke = entry['span']
+        best_cluster, best_ovlp = None, 0
+        for cluster in by_group.get(key, []):
+            ks, ke = cluster['anchor']
             ovlp = min(ke, span[1]) - max(ks, span[0]) + 1
             shorter = min(ke - ks + 1, span[1] - span[0] + 1)
-            if ovlp > 0 and ovlp >= overlap_frac * shorter:
-                duplicate_of = entry
-                break
-        if duplicate_of is None:
-            by_group.setdefault(key, []).append({'row': row, 'span': span, 'bits': bits})
-        elif (bits, span[1] - span[0]) > (duplicate_of['bits'],
-                                          duplicate_of['span'][1] - duplicate_of['span'][0]):
-            duplicate_of.update({'row': row, 'span': span, 'bits': bits})
+            # join the cluster it overlaps MOST, not merely the first match
+            if ovlp > 0 and ovlp >= overlap_frac * shorter and ovlp > best_ovlp:
+                best_cluster, best_ovlp = cluster, ovlp
+        if best_cluster is None:
+            by_group.setdefault(key, []).append(
+                {'row': row, 'anchor': span, 'span': span, 'bits': bits})
+        elif (bits, span[1] - span[0]) > (best_cluster['bits'],
+                                          best_cluster['span'][1] - best_cluster['span'][0]):
+            # keep the better representative, but leave the anchor where it was
+            best_cluster.update({'row': row, 'span': span, 'bits': bits})
     out = []
     for entries in by_group.values():
         out.extend(entry['row'] for entry in entries)

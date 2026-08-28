@@ -514,3 +514,50 @@ def test_calibration_overlay_and_bool_rejection(tmp_path, monkeypatch):
     assert values['confidence_high'] != 1                     # bool rejected
     assert values['confidence_high'] == gf._STAT_DEFAULTS['confidence_high'] or \
         values['confidence_high'] == gf.STAT_PARAMS['confidence_high']
+
+
+# ---- tiled dedup must not delete real loci ---------------------------------
+#
+# Regression: clusters used to adopt the winning row's span as their comparison
+# key, so a chain of overlapping HSPs walked along the contig and collapsed into
+# a single row. All four earlier tests used two-hit inputs, which cannot express
+# a chain, so they passed while real alignments were being dropped.
+
+def test_dedupe_chained_hsps_are_not_collapsed_into_one():
+    # three HSPs of one subject, each overlapping its neighbour: the outer two
+    # share only 1 bp and are distinct loci, so they must not merge
+    rows = [_blast6('c1', 'P1', 1000, 2000, 180.0),
+            _blast6('c1', 'P1', 1500, 2500, 190.0),
+            _blast6('c1', 'P1', 2000, 3000, 200.0)]
+    out = gf.dedupe_tiled_hits(rows)
+    assert len(out) == 2, 'a chain of overlapping HSPs must not collapse to one locus'
+
+
+def test_dedupe_is_independent_of_input_order():
+    import random
+    rows = [_blast6('c1', 'P1', 1000, 2000, 180.0),
+            _blast6('c1', 'P1', 1500, 2500, 190.0),
+            _blast6('c1', 'P1', 2000, 3000, 200.0)]
+    expected = sorted(tuple(r) for r in gf.dedupe_tiled_hits(rows))
+    for seed in range(8):
+        shuffled = rows[:]
+        random.Random(seed).shuffle(shuffled)
+        assert sorted(tuple(r) for r in gf.dedupe_tiled_hits(shuffled)) == expected
+
+
+def test_dedupe_keeps_a_tandem_array():
+    # four separate copies of one gene across tiles: all are real loci
+    rows = [_blast6('c1', 'P1', 1000, 1500, 180.0),
+            _blast6('c1', 'P1', 2000, 2500, 170.0),
+            _blast6('c1', 'P1', 3000, 3500, 160.0),
+            _blast6('c1', 'P1', 4000, 4500, 150.0)]
+    assert len(gf.dedupe_tiled_hits(rows)) == 4
+
+
+def test_dedupe_still_collapses_a_genuine_tile_duplicate():
+    # the case the function exists for: one gene seen from two tiles, boundaries
+    # differing by a few residues -> one row, the better alignment kept
+    rows = [_blast6('c1', 'P1', 1000, 2000, 180.0),
+            _blast6('c1', 'P1', 1010, 2005, 200.0)]
+    out = gf.dedupe_tiled_hits(rows)
+    assert len(out) == 1 and out[0][11] == '200.0'
