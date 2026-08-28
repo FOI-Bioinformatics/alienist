@@ -1,19 +1,19 @@
 ### Ovlpranges
-def computeOvlpRanges_wIdxs(hit_ranges,attribute=None):
+def computeOvlpRanges_wIdxs(hit_ranges):
+    """Split overlapping ranges into non-overlapping segments.
+
+    inputs: array of ranges, each of the form [start, identifier, end]
+    outputs: array of segments with the identifiers active over each segment
+
+    Segments are boundary-to-boundary and SHARE their endpoints, so summing each
+    segment's inclusive length double-counts every join; use union_bp to total them.
     """
-    inputs: array of ranges, input of form [start,identifier,end]
-    outputs: array of ranges and the active hit_ranges index for that range
-    UPDATE summer2019, now support with objects too
-    """   
     events = {}
     for hit_range in hit_ranges:
         start = hit_range[0]
         end = hit_range[-1]
         query = hit_range[1]
         entry_id = hit_range[2]
-        
-        # Check if we have attribute we should parse from hit_range[1]
-        if attribute != None: query = query.attribute
         
         # init pos
         if not start in events:     events[start] = {'starts':{},'ends':{}}
