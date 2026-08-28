@@ -518,7 +518,10 @@ def main(argv=None):
             try:
                 path = write_calibration(to_write, path=args.calibration_out,
                                          benchmark_dir=args.benchmark_dir)
-            except PermissionError:
+            except OSError:
+                # OSError, not PermissionError: a read-only filesystem (the
+                # container case this fallback exists for) raises bare
+                # OSError/EROFS, which PermissionError does not cover
                 if args.calibration_out is not None:
                     print(f'ERROR: cannot write calibration to {args.calibration_out} '
                           '(permission denied)', file=sys.stderr)
@@ -526,7 +529,9 @@ def main(argv=None):
                 # read-only install (site-packages/container): fall back to the
                 # user overlay, which _load_calibration reads on top of the package file
                 overlay = gf._calibration_overlay_path()
-                os.makedirs(os.path.dirname(overlay), exist_ok=True)
+                # 'or .' so a bare filename in ALIENIST_CALIBRATION (dirname '')
+                # does not raise FileNotFoundError
+                os.makedirs(os.path.dirname(overlay) or '.', exist_ok=True)
                 path = write_calibration(to_write, path=overlay,
                                          benchmark_dir=args.benchmark_dir)
                 print(f'(package calibration file is not writable; wrote the user '

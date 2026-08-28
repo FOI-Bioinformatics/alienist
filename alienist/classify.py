@@ -274,11 +274,23 @@ def backfill_foreign_regions(fr_path, results, host_tokens):
     except ImportError:
         import regions as regions_module
     with open(fr_path) as fo:
-        reader = csv.DictReader(fo, delimiter='\t')
+        # restkey/restval: a stray tab in a free-text column (donor_org carries a
+        # raw UniProt description) would otherwise put a None key in the row, and
+        # DictWriter's default extrasaction='raise' turns that into a ValueError
+        # AFTER sourmash has already run
+        reader = csv.DictReader(fo, delimiter='\t', restkey='_overflow', restval='')
         header = reader.fieldnames
         rows = list(reader)
-    if not rows or not header or 'nucleotide_relation' not in header:
+    if not rows or not header:
         return 0
+    if 'nucleotide_relation' not in header:
+        log.warning(f'{os.path.basename(fr_path)} has no nucleotide_relation column '
+                    '(written by an older version); skipping back-population')
+        return 0
+    n_overflow = sum(1 for r in rows if r.pop('_overflow', None))
+    if n_overflow:
+        log.warning(f'{n_overflow} row(s) in {os.path.basename(fr_path)} had more fields '
+                    'than the header (a tab inside a text column); extra fields ignored')
     classified = [r for r in results if r.get('assigned_taxon')]
     updated = 0
     for row in rows:
@@ -299,17 +311,25 @@ def backfill_foreign_regions(fr_path, results, host_tokens):
         row['nucleotide_taxon'] = best['assigned_taxon']
         row['nucleotide_relation'] = is_foreign_to_host(best['assigned_taxon'], host_tokens)
         sig = regions_module.signals_from_row(row)
-        score, call, _n, _ev = regions_module.score_region(
+        score, call, n_ev_count, _ev = regions_module.score_region(
             sig['tax_distance'], sig['host_confidence'], sig['gc_z'], sig['tetra_z'],
             sig['mobility'], sig['nucleotide_relation'], tsd=sig['tsd'])
         row['confidence'] = score
         row['call'] = call
+        # n_evidence must move with the score: score_region counts 'nucleotide' as a
+        # contributing signal once the relation is set, so leaving the old count
+        # makes the two columns disagree within the same row
+        if 'n_evidence' in header:
+            row['n_evidence'] = n_ev_count
         updated += 1
     if updated:
         rows.sort(key=lambda r: float(r.get('confidence') or 0), reverse=True)
         tmp_path = fr_path + '.tmp'
         with open(tmp_path, 'w', newline='') as fo:
-            writer = csv.DictWriter(fo, fieldnames=header, delimiter='\t')
+            # lineterminator: csv defaults to CRLF, but parse writes LF, so without
+            # this classify silently changes the file's line endings
+            writer = csv.DictWriter(fo, fieldnames=header, delimiter='\t',
+                                    extrasaction='ignore', lineterminator='\n')
             writer.writeheader()
             writer.writerows(rows)
         os.replace(tmp_path, fr_path)

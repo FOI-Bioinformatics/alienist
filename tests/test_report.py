@@ -335,3 +335,19 @@ def test_foreign_table_shows_tsd_and_codon_bias():
              'gc_deviation': '0.1', 'codon_bias': '0.42', 'taxonomic_distance': '0.8'}]
     html = report._foreign_table(rows)
     assert '6 bp' in html and '0.42' in html
+
+
+def test_provenance_row_explains_a_skipped_checksum():
+    # a >5 GiB input has its checksum deliberately skipped; rendering nothing at
+    # all makes the report look as if provenance had never been enabled
+    line = report._prov_line('metadata database', {
+        'path': '/db/trembl.sql', 'size_bytes': 10 * 1024 ** 3, 'sha256': None,
+        'sha256_skipped_reason': 'file exceeds checksum size limit (5368709120 bytes)'})
+    assert 'skipped' in line and 'checksum size limit' in line
+
+
+def test_provenance_row_shows_the_checksum_when_present():
+    line = report._prov_line('query', {
+        'path': '/q.fasta', 'size_bytes': 100, 'sha256': 'abcdef0123456789' * 4,
+        'sha256_skipped_reason': None})
+    assert 'sha256:abcdef012345' in line

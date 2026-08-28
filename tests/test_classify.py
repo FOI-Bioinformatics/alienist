@@ -148,3 +148,67 @@ def test_backfill_leaves_unmatched_rows_untouched(tmp_path):
                                             'assigned_taxon': 'X', 'f_match': 1.0}], set())
     assert n == 0
     assert 'X' not in fr.read_text()
+
+
+# ---- backfill robustness ---------------------------------------------------
+
+_FR_HEADER = ['contig', 'start', 'end', 'length', 'evidence_types', 'n_evidence',
+              'top_donor_organism', 'top_donor_family', 'host_family', 'host_confidence',
+              'gc_z', 'tetra_z', 'mobility', 'tsd', 'nucleotide_taxon',
+              'nucleotide_relation', 'taxonomic_distance', 'confidence', 'call']
+
+
+def _fr_file(tmp_path, donor_org='Bacillus subtilis'):
+    from alienist import regions as regions_module
+    score, call, n_ev, _ = regions_module.score_region(None, 'high', 3.0, None, '', '', tsd=False)
+    row = ['ctg1', '100', '5000', '4901', 'composition', str(n_ev), donor_org, '',
+           'Enterobacteriaceae', 'high', '3.0', '', '', '', '', '', '', str(score), call]
+    p = tmp_path / 'x.foreign_regions.tsv'
+    p.write_text('\t'.join(_FR_HEADER) + '\n' + '\t'.join(row) + '\n')
+    return p, score, n_ev
+
+
+def test_backfill_survives_a_tab_inside_a_text_column(tmp_path):
+    # donor_org is a raw UniProt description; a stray tab used to reach DictWriter
+    # as a None key and raise ValueError -- after sourmash had already run
+    from alienist.classify import backfill_foreign_regions
+    fr, _, _ = _fr_file(tmp_path, donor_org='Beta-lactamase\tAmpC family')
+    results = [{'contig': 'ctg1', 'start': 200, 'end': 4000,
+                'assigned_taxon': 'Bacillus phage SPP1', 'f_match': 0.9, 'reason': 'ok'}]
+    n = backfill_foreign_regions(str(fr), results, {'escherichia', 'coli'})
+    assert n == 1
+    assert len(fr.read_text().strip().splitlines()) == 2   # header + the row, none lost
+
+
+def test_backfill_updates_n_evidence_with_the_score(tmp_path):
+    # the nucleotide relation adds a contributing signal, so the evidence count
+    # must move with the confidence rather than staying at the pre-classify value
+    import csv
+    from alienist.classify import backfill_foreign_regions
+    fr, base_score, base_n = _fr_file(tmp_path)
+    results = [{'contig': 'ctg1', 'start': 200, 'end': 4000,
+                'assigned_taxon': 'Bacillus phage SPP1', 'f_match': 0.9, 'reason': 'ok'}]
+    backfill_foreign_regions(str(fr), results, {'escherichia', 'coli'})
+    row = list(csv.DictReader(open(fr), delimiter='\t'))[0]
+    assert float(row['confidence']) > base_score
+    assert int(row['n_evidence']) == base_n + 1, 'n_evidence must count the nucleotide signal'
+
+
+def test_backfill_writes_unix_line_endings(tmp_path):
+    from alienist.classify import backfill_foreign_regions
+    fr, _, _ = _fr_file(tmp_path)
+    results = [{'contig': 'ctg1', 'start': 200, 'end': 4000,
+                'assigned_taxon': 'Bacillus phage SPP1', 'f_match': 0.9, 'reason': 'ok'}]
+    backfill_foreign_regions(str(fr), results, {'escherichia', 'coli'})
+    assert b'\r' not in fr.read_bytes(), 'parse writes LF; classify must not rewrite as CRLF'
+
+
+def test_backfill_reports_an_old_schema_file(tmp_path, caplog):
+    import logging
+    from alienist.classify import backfill_foreign_regions
+    p = tmp_path / 'old.foreign_regions.tsv'
+    p.write_text('contig\tstart\tend\tconfidence\tcall\nctg1\t1\t50\t0.2\tlow\n')
+    with caplog.at_level(logging.WARNING):
+        assert backfill_foreign_regions(str(p), [], set()) == 0
+    assert any('nucleotide_relation' in r.message for r in caplog.records), \
+        'skipping an old-schema file must say so rather than silently doing nothing'

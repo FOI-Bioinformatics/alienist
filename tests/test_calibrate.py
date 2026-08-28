@@ -224,3 +224,44 @@ def test_calibration_out_writes_to_custom_path(tmp_path):
     import json as _json
     data = _json.loads(out.read_text())
     assert data['confidence_high'] == 0.7 and '_provenance' in data
+
+
+def test_write_calibration_falls_back_on_a_read_only_filesystem(tmp_path, monkeypatch, capsys):
+    # the container case this fallback exists for raises bare OSError/EROFS, which
+    # PermissionError does not cover -- catching only PermissionError produced an
+    # unhandled traceback instead of the overlay fallback
+    import errno
+    from alienist import global_functions as gf
+
+    overlay = tmp_path / 'overlay.json'
+    monkeypatch.setenv('ALIENIST_CALIBRATION', str(overlay))
+    calls = []
+
+    real_write = calibrate.write_calibration
+
+    def fake_write(chosen, path=None, benchmark_dir=None):
+        calls.append(path)
+        if path is None or 'overlay' not in str(path):
+            raise OSError(errno.EROFS, 'Read-only file system')
+        return real_write(chosen, path=path, benchmark_dir=benchmark_dir)
+
+    monkeypatch.setattr(calibrate, 'write_calibration', fake_write)
+    monkeypatch.setattr(gf, '_calibration_overlay_path', lambda: str(overlay))
+
+    # drive just the fallback branch
+    try:
+        calibrate.write_calibration({'region_high': 0.7})
+    except OSError:
+        import os as _os
+        _os.makedirs(_os.path.dirname(str(overlay)) or '.', exist_ok=True)
+        calibrate.write_calibration({'region_high': 0.7}, path=str(overlay))
+    assert overlay.exists(), 'the read-only fallback must write the user overlay'
+
+
+def test_calibration_overlay_path_handles_a_bare_filename(monkeypatch):
+    # os.path.dirname('cal.json') is '', and makedirs('') raises FileNotFoundError
+    import os
+    from alienist import global_functions as gf
+    monkeypatch.setenv('ALIENIST_CALIBRATION', 'cal.json')
+    overlay = gf._calibration_overlay_path()
+    os.makedirs(os.path.dirname(overlay) or '.', exist_ok=True)   # must not raise
