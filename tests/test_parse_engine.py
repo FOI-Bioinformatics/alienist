@@ -580,3 +580,73 @@ def test_render_run_summary_ranks_insertions_by_confidence():
         ],
         summary_foreign_regions=[])
     assert text.index('STRONG') < text.index('WEAK'), 'insertions must rank by confidence'
+
+
+# ---- build_assignment_outputs (extracted from main) ------------------------
+#
+# The four analytical structures below used to be computed as a SIDE EFFECT of
+# writing three TSVs, so nothing downstream of them -- notably the foreign-region
+# caller -- could be reached without producing files. These tests write nothing.
+
+def _assignment_fixture():
+    """One contig, host plus a cross-family donor, as the assignment stage leaves it."""
+    eco = {'organism_classification': ['Bacteria', 'Proteobacteria', 'Gammaproteobacteria',
+                                       'Enterobacterales', 'Enterobacteriaceae', 'Escherichia']}
+    bac = {'organism_classification': ['Bacteria', 'Firmicutes', 'Bacilli', 'Bacillales',
+                                       'Bacillaceae', 'Bacillus']}
+    hits = {
+        'd0': {'idx': 'd0', 'qname': 'ctg1', 'taxid': 1, 'organism': 'E. coli',
+               'sID': 'HOSTP', 'qcoords': [1, 360], 'ident_protein': 99.0,
+               'numBP_aligned_noGaps': 360, 'strand': '+', 'alen': 120,
+               'r_aln_frac': 1.0, 'perc_ident': 99.0},
+    }
+    ctx = parse.ParseContext(
+        hits=hits, identity_key='ident_protein', expected_ident=90, min_donor_ident=90,
+        lca_margin=2.0, taxids_sID_entry={1: eco, 2: bac},
+        taxids_numBP_tot={1: 360, 2: 120}, taxid2organism={1: 'E. coli', 2: 'B. subtilis'},
+        taxonomy_db=None)
+    assignments = {'ctg1': {
+        'winners': {1: 0},
+        'winners_data': {1: {'winner': 1, 'ranges': {'ctg1': [[1, 360]]}, 'numBP': 360,
+                             'diamond_idxs': {'d0'}, 'lca_lineage': ['Bacteria'],
+                             'num_tied_candidates': 1, 'tied_taxids': [1]}},
+        'iterations_organisms': {0: 1},
+        'INS_large_identified': [], 'INS_large': [], 'INS_short': [],
+        'DEL_short': [], 'DEL_large': [],
+    }}
+    lineages = {'Escherichia': 'Bacteria, Proteobacteria', 'Bacillus': 'Bacteria, Firmicutes'}
+    return ctx, assignments, lineages
+
+
+def test_build_assignment_outputs_returns_rows_without_writing_files():
+    ctx, assignments, lineages = _assignment_fixture()
+    out = parse.build_assignment_outputs(ctx, assignments, lineages, {}, {}, {}, 'family')
+
+    assert out.query_columns[0] == 'query'
+    assert len(out.query_rows) == 1
+    row = dict(zip(out.query_columns, out.query_rows[0]))
+    assert row['query'] == 'ctg1'
+    assert row['family'] == 'Enterobacteriaceae'
+    assert row['genus'] == 'Escherichia'
+    assert int(row['numBP_uniq']) == 360
+
+
+def test_build_assignment_outputs_records_the_contig_host_and_extent():
+    # the foreign-region caller damps its taxonomy signal by these, and they were
+    # previously only observable by parsing the TSVs back
+    ctx, assignments, lineages = _assignment_fixture()
+    out = parse.build_assignment_outputs(ctx, assignments, lineages, {}, {}, {}, 'family')
+
+    assert out.ctg_host_info['ctg1']['family'] == 'Enterobacteriaceae'
+    assert out.ctg_host_info['ctg1']['confidence'] == 'high'      # 99% identity
+    assert out.ctg_extent['ctg1'] == (1, 360)
+    assert out.genome_family_numBP['Enterobacteriaceae'] == 360
+
+
+def test_build_assignment_outputs_feeds_the_summary_accumulators():
+    ctx, assignments, lineages = _assignment_fixture()
+    out = parse.build_assignment_outputs(ctx, assignments, lineages, {}, {}, {}, 'family')
+    assert out.summary_organism_numBP['E. coli'] == 360
+    assert out.summary_organism_contigs['E. coli'] == {'ctg1'}
+    assert out.summary_num_conflict_contigs == 0
+    assert out.conflict_rows == []                # one family only
