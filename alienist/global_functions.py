@@ -108,6 +108,33 @@ def union_bp(ranges):
     return total + cur_end - cur_start + 1
 
 
+### Merged, searchable interval sets
+def merge_intervals(ranges):
+    """Merge (start, end) pairs into a sorted list of non-overlapping intervals."""
+    spans = sorted((min(r[0], r[-1]), max(r[0], r[-1])) for r in ranges)
+    merged = []
+    for start, end in spans:
+        if merged and start <= merged[-1][1] + 1:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def overlaps_any(merged, start, end):
+    """Whether [start, end] overlaps any interval in a merged, sorted list.
+
+    O(log n) via bisect, against the O(n) linear scan it replaces. Callers that
+    test many probes against the same set -- e.g. every composition window against
+    every protein hit on a contig -- were quadratic."""
+    import bisect
+    if not merged:
+        return False
+    # first interval whose END is >= start
+    i = bisect.bisect_left([m[1] for m in merged], start)
+    return i < len(merged) and merged[i][0] <= end
+
+
 ### dict-init
 def init(inp_dict,key,value):
     if not key in inp_dict:     inp_dict[key] = value
