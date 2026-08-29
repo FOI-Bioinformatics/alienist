@@ -107,7 +107,12 @@ patch = ["subprocess"]
 # model is dict-of-dict and a full sweep was explicitly out of scope, so the
 # settings are deliberately permissive: the point is to catch a misspelled key
 # against the shapes in alienist/types.py, not to enforce whole-package typing.
-python_version = "3.10"
+# No python_version pin. Pinning it to the package's minimum made mypy parse
+# THIRD-PARTY stubs under those rules too: numpy's stubs use 3.12 `type`
+# statements, so mypy reported a syntax error inside numpy and then stopped --
+# "errors prevented further checking", meaning none of alienist was checked at
+# all. Because the job is advisory, that would have gone unnoticed as a pass.
+# Letting mypy use the running interpreter checks the code that matters.
 ignore_missing_imports = true
 follow_imports = "silent"
 # nothing below is an error the author must fix before merging

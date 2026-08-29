@@ -6,6 +6,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+- The advisory mypy job actually checks the package. The `python_version = "3.10"`
+  pin shipped in 1.7.3 applied to third-party stubs as well, so on Python 3.12
+  mypy hit a syntax error inside numpy's stubs and stopped with "errors prevented
+  further checking" -- meaning none of `alienist` was checked. Because the job is
+  advisory this read as a pass. The pin is removed, the job now installs the
+  package so mypy sees real dependency stubs, and it emits a warning annotation
+  if mypy ever stops early again. Found by running the suite in a Linux container
+  while GitHub Actions was unavailable.
+
 ## [1.7.3] - 2026-08-29
 
 A correctness fix, a typing guardrail, and the test-quality work the post-v1.7.0
