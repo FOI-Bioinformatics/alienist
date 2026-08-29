@@ -98,10 +98,23 @@ jobs:
           cache: pip
 
       - name: Install mypy
-        run: pip install mypy
+        # install the package too, so mypy sees real dependency stubs rather
+        # than treating every import as untyped
+        run: pip install mypy -e .
 
       - name: Type check (advisory)
-        run: mypy alienist/ || true
+        # An advisory job that checked NOTHING looks exactly like one that
+        # passed. mypy stops on a syntax error in any stub it parses and reports
+        # "errors prevented further checking" -- which happened with a
+        # python_version pin against numpy's 3.12 stubs. Surface that state as a
+        # warning annotation instead of letting continue-on-error swallow it.
+        run: |
+          set +e
+          mypy alienist/ | tee mypy.log
+          if grep -q 'prevented further checking' mypy.log; then
+            echo "::warning::mypy stopped early and did not check alienist/ -- the advisory result is meaningless"
+          fi
+          exit 0
 
   package:
     # Builds a wheel and smoke-tests the INSTALLED package (not an editable
