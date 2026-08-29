@@ -6,6 +6,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.7.3] - 2026-08-29
+
+A correctness fix, a typing guardrail, and the test-quality work the post-v1.7.0
+audit listed. Output-neutral throughout: the golden fixtures are byte-identical
+and `evaluate` over the five benchmark cases produces identical results.
+
 ### Fixed
 - `evaluate`'s `min_overlap` is honoured by all three metrics. `composition_metrics`
   and `region_taxonomy_metrics` accepted the parameter and ignored it, so a caller
