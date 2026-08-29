@@ -16,22 +16,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   if mypy ever stops early again. Found by running the suite in a Linux container
   while GitHub Actions was unavailable.
 
-## [1.7.3] - 2026-08-29
-
-A correctness fix, a typing guardrail, and the test-quality work the post-v1.7.0
-audit listed. Output-neutral throughout: the golden fixtures are byte-identical
-and `evaluate` over the five benchmark cases produces identical results.
-
-### Fixed
-- `evaluate`'s `min_overlap` is honoured by all three metrics. `composition_metrics`
-  and `region_taxonomy_metrics` accepted the parameter and ignored it, so a caller
-  asking for a stricter match silently got the loosest one. All three now share one
-  overlap rule. **Output is unchanged**: every call site uses the default of 1, and
-  at 1 the bp rule is exactly equivalent to the any-overlap test those functions
-  used, verified by an exhaustive coordinate sweep and by an identical `evaluate`
-  run over all five benchmark cases. (An earlier note in the source predicted this
-  change would move the numbers; that was wrong.)
-
 ### Changed
 - **`--threads` works on macOS.** Per-contig assignment used to fall back to
   sequential there, with the flag silently ignored, because spawn workers could
@@ -49,6 +33,22 @@ and `evaluate` over the five benchmark cases produces identical results.
   fork path as much as the new macOS one.
 - `run_info.json`'s `execution_mode` now reads `fork xN` or `spawn xN` rather
   than always `fork xN`.
+
+## [1.7.3] - 2026-08-29
+
+A correctness fix, a typing guardrail, and the test-quality work the post-v1.7.0
+audit listed. Output-neutral throughout: the golden fixtures are byte-identical
+and `evaluate` over the five benchmark cases produces identical results.
+
+### Fixed
+- `evaluate`'s `min_overlap` is honoured by all three metrics. `composition_metrics`
+  and `region_taxonomy_metrics` accepted the parameter and ignored it, so a caller
+  asking for a stricter match silently got the loosest one. All three now share one
+  overlap rule. **Output is unchanged**: every call site uses the default of 1, and
+  at 1 the bp rule is exactly equivalent to the any-overlap test those functions
+  used, verified by an exhaustive coordinate sweep and by an identical `evaluate`
+  run over all five benchmark cases. (An earlier note in the source predicted this
+  change would move the numbers; that was wrong.)
 
 ### Added
 - `alienist/types.py` declares the three dict shapes that cross module
