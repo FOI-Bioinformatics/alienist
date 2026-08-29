@@ -69,8 +69,12 @@ alienist classify  # Nucleotide/k-mer taxonomic layer (optional "classify" extra
 
 **Performance notes**: `parse` streams the DIAMOND file twice (collect subject IDs,
 then parse) rather than buffering it, so the large gapped sequences are not held in
-two copies. `--threads > 1` uses fork-based multiprocessing (Linux-first); where fork
-is unavailable (Windows, unreliable on macOS) it falls back to sequential processing.
+two copies. `--threads > 1` parallelises per-contig assignment: fork on Linux (workers
+inherit the lookups by copy-on-write), spawn on macOS (where fork after BioPython/sqlite
+is unsafe). The context is handed to workers explicitly, so both start methods produce
+byte-identical output. The speedup saturates early -- roughly 1.5x on a 22-contig
+benchmark case, reached at `--threads 2` -- because one long contig bounds the run;
+higher values add serialisation cost without further gain.
 
 **Data flow in parse.py**:
 1. Parse DIAMOND alignment output into `diamond_idx_hits` dict
@@ -139,7 +143,7 @@ Per run, written to `<output>/<basename>.*`:
 - `.run_info.json` - provenance manifest: version, command, input SHA-256 checksums,
   DIAMOND version/command (ingested from the align `.align_info.json` sidecar), full
   parameters, the effective `STAT_PARAMS`, execution environment (Python/platform/git)
-  and mode (sequential/fork), and counts
+  and mode (sequential/`fork xN`/`spawn xN`), and counts
 - `.ins_regions.tsv` - only with `--emit_ins_regions` (ROIs for the two-pass `screen`)
 - `.composition.tsv` - written by default when `--query` is given, disable with
   `--no_composition_scan` (sliding-window GC/tetranucleotide

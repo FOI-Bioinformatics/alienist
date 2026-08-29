@@ -98,11 +98,6 @@ def _probe(kind, name):
     if kind == 'binary':
         import shutil
         return shutil.which(name) is not None
-    if kind == 'fork':
-        # parse only forks where fork is the default start method; macOS is
-        # short-circuited to sequential, so 'posix exists' is the wrong question
-        import multiprocessing
-        return multiprocessing.get_start_method(allow_none=False) == 'fork'
     return bool(os.environ.get(name))
 
 
@@ -115,7 +110,6 @@ _GATES = (
     ('sourmash', 'sourmash CLI', ('binary', 'sourmash')),
     ('plotly', 'plotly (report extra)', ('import', 'plotly')),
     ('realdata', 'real Swiss-Prot run (ALIENIST_REALDATA)', ('env', 'ALIENIST_REALDATA')),
-    ('linux_only', 'fork-based multiprocessing', ('fork', '')),
 )
 
 

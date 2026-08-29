@@ -59,7 +59,6 @@ markers = [
     "plotly: needs plotly installed (the report extra)",
     "realdata: opt-in end-to-end run against a real Swiss-Prot database",
     "slow: noticeably slower than the rest of the suite",
-    "linux_only: depends on fork-based multiprocessing (skipped on macOS)",
 ]
 
 [tool.ruff]

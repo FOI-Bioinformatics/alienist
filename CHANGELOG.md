@@ -16,6 +16,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   if mypy ever stops early again. Found by running the suite in a Linux container
   while GitHub Actions was unavailable.
 
+### Changed
+- **`--threads` works on macOS.** Per-contig assignment used to fall back to
+  sequential there, with the flag silently ignored, because spawn workers could
+  not see `parse`'s module globals. Those globals are gone, so workers now
+  receive an explicit `ParseContext` and macOS uses spawn while Linux keeps
+  fork. Output is byte-identical across start methods and thread counts,
+  verified on a 22-contig benchmark case. The gain is modest and saturates
+  early: about 1.5x, reached at `--threads 2`, because one long contig bounds
+  the run. Values above 4 added serialisation cost without further gain in
+  measurement, so raising `--threads` past a handful is not useful here.
+- The worker pool sends its context once per worker via an initializer instead
+  of once per task. `Pool` pickles every task's arguments, so with the context
+  in the argument tuple and `chunksize=1` it was serialised once per contig --
+  52.7 MB per task on the Francisella benchmark case. This affects the Linux
+  fork path as much as the new macOS one.
+- `run_info.json`'s `execution_mode` now reads `fork xN` or `spawn xN` rather
+  than always `fork xN`.
+
 ## [1.7.3] - 2026-08-29
 
 A correctness fix, a typing guardrail, and the test-quality work the post-v1.7.0
