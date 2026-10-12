@@ -2039,6 +2039,7 @@ def main(argv=None):
         # ingest the alignment's provenance sidecar (written by `alienist align`) if it
         # sits next to the alignment file, so the manifest reproduces the DIAMOND step
         align_info = None
+        _sidecar_unreadable = None
         if diamond_file_path:
             _sidecar = os.path.splitext(diamond_file_path)[0] + '.align_info.json'
             for _cand in (diamond_file_path + '.align_info.json', _sidecar):
@@ -2047,18 +2048,39 @@ def main(argv=None):
                         with open(_cand) as _fo:
                             align_info = json.load(_fo)
                         break
-                    except (OSError, ValueError):
-                        pass
+                    except (OSError, ValueError) as _exc:
+                        _sidecar_unreadable = f'{_cand}: {_exc}'
+        input_alignment = provenance_module.file_provenance(diamond_file_path)
+        # A sidecar that describes a DIFFERENT alignment (regenerated after it was
+        # written, or hand-edited) would otherwise be recorded as this run's DIAMOND
+        # provenance without comment. Compare and say so.
+        if align_info is None and _sidecar_unreadable:
+            _prov_status, _prov_detail = 'unreadable', _sidecar_unreadable
+        else:
+            _prov_status, _prov_detail = provenance_module.alignment_provenance_status(
+                align_info, input_alignment)
+        if _prov_status == 'stale':
+            print(f'[WARNING] alignment provenance sidecar is stale: {_prov_detail}. '
+                  'The recorded DIAMOND command/version describe a different alignment file; '
+                  'run_info.json marks alignment_provenance_status="stale"', file=sys.stderr)
+        elif _prov_status == 'unreadable':
+            print(f'[WARNING] alignment provenance sidecar could not be read ({_prov_detail}); '
+                  'DIAMOND provenance is not recorded', file=sys.stderr)
+        elif _prov_status == 'absent':
+            print('[INFO] no alignment provenance sidecar (.align_info.json) next to the alignment; '
+                  'DIAMOND version/command are not recorded in run_info.json')
         run_info = {
             'tool': 'alienist parse',
             'alienist_version': ALIENIST_VERSION,
             'timestamp_utc': provenance_module.utc_timestamp(),
             'environment': provenance_module.environment(),
             'command': ['parse'] + sys.argv[1:],
-            'input_alignment': provenance_module.file_provenance(diamond_file_path),
+            'input_alignment': input_alignment,
             'metadata_database': provenance_module.file_provenance(swissprot_db_file),
             'query_fasta': provenance_module.file_provenance(fasta_query_file),
             'alignment_provenance': align_info,
+            'alignment_provenance_status': _prov_status,
+            'alignment_provenance_detail': _prov_detail,
             'output_basename': output_basename,
             'execution_mode': execution_mode,
             'parameters': {

@@ -7,6 +7,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Fixed
+- `run_info.json` says whether the alignment provenance it records belongs to
+  the alignment that was parsed. The `.align_info.json` sidecar `align` writes
+  was ingested without comparison, so a sidecar left over from an earlier run
+  (the alignment regenerated after it) recorded a DIAMOND command and version
+  that described a different file, and a missing or corrupt sidecar was recorded
+  as `null` without a word. A new `alignment_provenance_status` field
+  (`matched`/`stale`/`absent`/`unreadable`/`unverified`) and a `_detail` string
+  are written; `stale` and `unreadable` warn on stderr.
+- `screen` writes a provenance sidecar for its merged alignment, referencing the
+  sidecars of the fast and (when it ran) sensitive passes. The final parse looked
+  for `merged.blast.align_info.json`, which nothing wrote, so every `screen`
+  run's `run_info.json` carried `alignment_provenance: null`.
 - The advisory mypy job actually checks the package. The `python_version = "3.10"`
   pin shipped in 1.7.3 applied to third-party stubs as well, so on Python 3.12
   mypy hit a syntax error inside numpy's stubs and stopped with "errors prevented
