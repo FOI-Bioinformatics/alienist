@@ -36,6 +36,7 @@ import tarfile
 import time
 import urllib.request
 
+from alienist import global_functions
 from alienist import provenance as provenance_module
 
 log = logging.getLogger('alienist.download')
@@ -231,7 +232,7 @@ def _write_download_provenance(url, dest):
             'sha256_skipped_reason': None if checksum is not None else 'file exceeds checksum size limit',
             'note': 'DIAMOND / sourmash versions are not pinned; record them separately if needed.',
         }
-        with open(dest + '.provenance.json', 'w') as fo:
+        with global_functions.atomic_write(dest + '.provenance.json') as fo:
             json.dump(info, fo, indent=2)
     except OSError as exc:
         log.warning(f'could not write download provenance for {dest}: {exc}')

@@ -626,3 +626,25 @@ def test_overlaps_any_matches_a_linear_scan():
 
 def test_overlaps_any_on_an_empty_set():
     assert gf.overlaps_any([], 1, 100) is False
+
+
+# ---- atomic_write -----------------------------------------------------------
+
+def test_atomic_write_moves_the_file_into_place_on_success(tmp_path):
+    target = tmp_path / 'out.tsv'
+    with gf.atomic_write(str(target)) as fo:
+        fo.write('a\tb\n')
+        assert not target.exists(), 'target must not appear before the write completes'
+    assert target.read_text() == 'a\tb\n'
+    assert [p.name for p in tmp_path.iterdir()] == ['out.tsv'], 'no temporary file left behind'
+
+
+def test_atomic_write_leaves_no_partial_file_on_error(tmp_path):
+    target = tmp_path / 'out.tsv'
+    target.write_text('previous complete output\n')
+    with __import__('pytest').raises(RuntimeError):
+        with gf.atomic_write(str(target)) as fo:
+            fo.write('half a row')
+            raise RuntimeError('simulated crash mid-write')
+    assert target.read_text() == 'previous complete output\n', 'the old file is untouched'
+    assert [p.name for p in tmp_path.iterdir()] == ['out.tsv'], 'the temporary file is removed'

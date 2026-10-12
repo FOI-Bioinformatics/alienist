@@ -7,6 +7,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Fixed
+- Output files are written atomically. `parse` wrote its nine outputs in place,
+  `align` and `download` their provenance sidecars, and `screen` its merged
+  alignment, so an interrupted run left a truncated TSV or a half-merged
+  alignment that a later `report`, `classify` or re-parse read as complete.
+  Every such write now goes through `global_functions.atomic_write` (a
+  temporary file in the same directory moved into place on success and removed
+  on failure); a previous complete output is left untouched if the new run
+  fails. Output content is unchanged.
 - The advisory mypy job actually checks the package. The `python_version = "3.10"`
   pin shipped in 1.7.3 applied to third-party stubs as well, so on Python 3.12
   mypy hit a syntax error inside numpy's stubs and stopped with "errors prevented
