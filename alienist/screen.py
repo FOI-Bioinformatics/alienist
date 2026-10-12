@@ -102,6 +102,23 @@ def pass2_align_args(args, regions_fasta, pass2_blast):
     return cmd
 
 
+def pass1_parse_args(args, pass1_blast, pass1_parse_dir):
+    """Command line for the fast-pass parse, whose only job is to emit the
+    unidentified-insertion regions for the sensitive pass. It skips the
+    composition scan (which re-runs with the full genome context in the final
+    parse; there is no --query here anyway) and forwards the options that decide
+    which regions are emitted (cli_args.PASS1_PARSE_OPTIONS). Pure/testable."""
+    cmd = ['-i', pass1_blast, '-s', args.metadata, '-o', pass1_parse_dir, '-b', 'p1',
+           '--emit_ins_regions', '--no_composition_scan',
+           '--metadata_format', args.metadata_format]
+    if args.do_not_split_id:
+        cmd.append('--do_not_split_id')
+    if args.parse_threads is not None:
+        cmd += ['--threads', str(args.parse_threads)]
+    cmd += cli_args.forwarded_parse_args(args, stage='pass1')
+    return cmd
+
+
 def final_parse_args(args, merged_blast):
     """Command line for the final parse over the merged alignments, forwarding every
     supported pass-through option that was given. Pure/testable."""
@@ -220,18 +237,35 @@ def main(argv=None):
             log.error(f'sourmash database(s) not found: {missing_dbs}')
             return 1
 
-    parse_threads_args = (['--threads', str(args.parse_threads)]
-                          if args.parse_threads is not None else [])
-    common_parse_format = ['--metadata_format', args.metadata_format]
-    if args.do_not_split_id:
-        common_parse_format += ['--do_not_split_id']
-
     if not os.path.exists(args.output):
         os.makedirs(args.output)
     workdir = os.path.join(args.output, args.basename + '_screen_work')
     if not os.path.exists(workdir):
         os.makedirs(workdir)
 
+    # the work directory's fate is decided here, on every exit path: it used to
+    # be removed only after a successful run, so a failed run left it behind
+    # regardless of --keep_intermediate
+    rc = 1
+    try:
+        rc = _run_pipeline(args, fast_database, workdir)
+    finally:
+        if args.keep_intermediate:
+            log.info(f'Intermediate files kept in: {workdir}')
+        elif rc == 0:
+            shutil.rmtree(workdir, ignore_errors=True)
+        else:
+            shutil.rmtree(workdir, ignore_errors=True)
+            log.info('Intermediate files removed; rerun with --keep_intermediate to inspect them')
+
+    if rc == 0:
+        log.info('Screening complete')
+    return rc
+
+
+def _run_pipeline(args, fast_database, workdir):
+    """The two-pass workflow proper. Returns the exit status; the caller owns the
+    work directory."""
     pass1_blast = os.path.join(workdir, 'pass1.blast')
     pass1_parse_dir = os.path.join(workdir, 'pass1_parse')
     regions_file = os.path.join(pass1_parse_dir, 'p1.ins_regions.tsv')
@@ -257,11 +291,7 @@ def main(argv=None):
 
     ### Parse pass 1 to assign organisms and emit unidentified-insertion regions
     log.info('Parsing fast pass and emitting candidate insertion regions')
-    # pass 1 only needs the candidate ROIs; skip the composition scan (it re-runs, with the
-    # full genome context, in the final parse) and it has no --query here anyway
-    rc = _run_module('parse', ['-i', pass1_blast, '-s', args.metadata, '-o', pass1_parse_dir,
-                               '-b', 'p1', '--emit_ins_regions', '--no_composition_scan']
-                     + common_parse_format + parse_threads_args).returncode
+    rc = _run_module('parse', pass1_parse_args(args, pass1_blast, pass1_parse_dir)).returncode
     if rc != 0:
         log.error('Parsing of the fast pass failed')
         return rc
@@ -286,6 +316,11 @@ def main(argv=None):
                 log.info(f'Sensitive pass produced {len(remapped_rows)} additional alignment(s)')
             else:
                 log.info('Sensitive pass produced no additional alignments (continuing with the fast-pass alignments)')
+        else:
+            # every region named a contig absent from the query, or lay outside it
+            log.warning(f'{len(regions)} insertion region(s) were emitted but none could be '
+                        'extracted from the query FASTA (contig names or coordinates do not '
+                        'match); skipping the sensitive second pass')
     else:
         log.info('No unidentified insertion regions; skipping the sensitive second pass')
 
@@ -310,13 +345,6 @@ def main(argv=None):
         if rc != 0:
             log.warning('Nucleotide-layer classification failed (continuing); see messages above')
 
-    ## cleanup
-    if not args.keep_intermediate:
-        shutil.rmtree(workdir, ignore_errors=True)
-    else:
-        log.info(f'Intermediate files kept in: {workdir}')
-
-    log.info('Screening complete')
     return 0
 
 
