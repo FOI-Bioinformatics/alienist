@@ -428,3 +428,34 @@ def test_report_fixtures_match_the_real_output_schema():
     # the fixtures write this header inline; check the columns the report reads
     for column in ('tsd', 'nucleotide_taxon', 'nucleotide_relation'):
         assert column in fr_golden, f'{column} missing from the real region header'
+
+
+def test_plotly_hover_text_and_tick_labels_are_escaped():
+    # Plotly renders hover text, category labels and tick labels as HTML in the
+    # browser, so a contig or protein name carrying markup (from a FASTA header or
+    # metadata) was injected into the tooltip unescaped while the tables escaped
+    # it. The page source does not show this -- plotly's JSON export encodes '<'
+    # as \u003c -- so the figure traces are inspected directly.
+    go = pytest.importorskip('plotly.graph_objects')
+    hostile = '<img src=x onerror=alert(1)>'
+    esc = '&lt;img src=x onerror=alert(1)&gt;'
+    ins = [{'ins_name': f'P{hostile}', 'ins_site': 'HOSTP', 'ins_loci_name': hostile,
+            'ins_loci_coordinates': '121-240', 'taxonomic_distance': '1.0', 'confidence': '0.8',
+            'call': 'high', 'gc_deviation': '0.1', 'foreign_insertion': 'True'}]
+    fig = report._confidence_figure(go, ins)
+    assert all(hostile not in t and esc in t for t in fig.data[0].text)
+    fig = report._location_figure(go, ins)
+    assert all(hostile not in t and esc in t for t in fig.data[0].text)
+    assert all(hostile not in y and esc in y for y in fig.data[0].y)
+    comp = [{'contig': c, 'start': str(i * 1000), 'end': str(i * 1000 + 999), 'score': '0.2',
+             'tier': 'strong'} for c in (hostile, 'other') for i in range(3)]
+    fig = report._composition_track_figure(go, comp)
+    texts = [t for tr in fig.data if tr.text is not None for t in tr.text]
+    assert texts and all(hostile not in t for t in texts) and any(esc in t for t in texts)
+    ticks = fig.layout.xaxis.ticktext
+    assert ticks and all(hostile not in t for t in ticks)
+    # organism composition bar: organism names are category labels, families hover data
+    q = [{'query': 'c1', 'name': f'Org {hostile}', 'family': f'Fam {hostile}', 'numBP_uniq': '1000'}]
+    fig = report._composition_figure(go, q)
+    assert all(hostile not in y and esc in y for y in fig.data[0].y)
+    assert all(hostile not in cd[0] for cd in fig.data[0].customdata)
