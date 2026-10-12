@@ -965,6 +965,9 @@ def composition_anomalies(sequence, window=None, step=None, min_windows=None,
     if local_span is None:
         local_span = STAT_PARAMS.get('composition_local_span', window * 10)
 
+    if window < 1 or step < 1:
+        raise ValueError(f'composition window and step must be positive (got window={window}, step={step})')
+
     seq = str(sequence).upper()
     L = len(seq)
     if L < window:

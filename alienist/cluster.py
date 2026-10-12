@@ -28,6 +28,7 @@ import shutil
 
 from Bio import SeqIO
 
+from alienist import cli_args
 from alienist import global_functions
 
 software_description = '''
@@ -67,10 +68,10 @@ def main(argv=None):
     argparser.add_argument('-i', '--input', required=True, help='Path to the source protein FASTA (e.g. uniprot_trembl.fasta.gz)')
     argparser.add_argument('-o', '--output', required=True, help='Path to the output representative DIAMOND database (e.g. trembl_rep.dmnd)')
     argparser.add_argument('--db', required=False, default=None, help='Path to a pre-built full DIAMOND database to cluster. If omitted, one is built from --input (default: build from input)')
-    argparser.add_argument('--approx_id', required=False, default=50.0, type=float, help='Clustering identity threshold percent. Lower = smaller database, less specific representatives (default: 50)')
+    argparser.add_argument('--approx_id', required=False, default=50.0, type=cli_args.percent, help='Clustering identity threshold percent. Lower = smaller database, less specific representatives (default: 50)')
     argparser.add_argument('--method', required=False, default='cluster', choices=('cluster', 'linclust'), help='DIAMOND clustering method. "linclust" is linear-time and faster for very large databases (default: "cluster")')
     argparser.add_argument('--memory_limit', required=False, default=None, help='DIAMOND memory limit (-M, e.g. "16G"). Default: DIAMOND default')
-    argparser.add_argument('-t', '--threads', required=False, default=None, type=int, help='Threads for DIAMOND (default: all cores)')
+    argparser.add_argument('-t', '--threads', required=False, default=None, type=cli_args.positive_int, help='Threads for DIAMOND (default: all cores)')
     argparser.add_argument('--keep_intermediate', required=False, default=False, action='store_true', help='Keep the cluster table and representative FASTA (default: remove)')
     args = argparser.parse_args(argv)
 
