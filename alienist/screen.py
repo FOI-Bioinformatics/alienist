@@ -182,11 +182,6 @@ def build_parser():
     cli_args.add_parse_passthrough_arguments(argparser, defaults=False)
     return argparser
 
-    # options forwarded verbatim to the final parse when given (see parse --help for
-    # semantics; defaults are parse's own)
-
-    return argparser
-
 
 def main(argv=None):
     logging.basicConfig(level=logging.INFO, format='[%(levelname)s] %(message)s')
