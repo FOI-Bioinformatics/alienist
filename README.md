@@ -182,7 +182,7 @@ markers, so they can be selected or excluded:
 | `sourmash` | the `sourmash` CLI (the `classify` extra) |
 | `plotly` | plotly (the `report` extra) |
 | `realdata` | `ALIENIST_REALDATA=1` and a Swiss-Prot database |
-| `linux_only` | reserved for tests that require the fork start method |
+| `slow` | nothing; marks tests noticeably slower than the rest (`-m "not slow"` skips them) |
 
 The opt-in real-data run validates the documented ground truth end to end:
 
