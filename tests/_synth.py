@@ -175,9 +175,12 @@ class SpikeCase:
         subprocess.run(['diamond', 'makedb', '--in', paths['faa'], '--db', db],
                        check=True, capture_output=True)
         aln = os.path.join(d, 'aln.blast')
+        # DIAMOND's default is every core; under host load that has stalled in its
+        # thread join (see the pytest timeout note in pyproject.toml), and two
+        # threads are ample for these tiny inputs
         r = subprocess.run([sys.executable, '-m', 'alienist.align',
                             '-q', paths['genome'], '-d', db, '-o', aln,
-                            '--sensitivity', sensitivity],
+                            '--sensitivity', sensitivity, '--threads', '2'],
                            cwd=REPO_ROOT, capture_output=True, text=True)
         assert r.returncode == 0, f'align failed:\n{r.stderr}'
         out = os.path.join(d, 'out')

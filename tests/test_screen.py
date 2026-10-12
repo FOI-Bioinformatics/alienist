@@ -77,7 +77,9 @@ def _run_screen(query, db, meta, outdir, extra=None):
            '--metadata_format', 'tsv',
            # tiny DBs crash DIAMOND's '--fast' mode; 'default' is the fast pass here
            '--fast_sensitivity', 'default',
-           '--sensitive_sensitivity', 'very-sensitive']
+           '--sensitive_sensitivity', 'very-sensitive',
+           # DIAMOND defaults to every core and has stalled under host load
+           '-t', '2']
     if extra:
         cmd += extra
     return subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True)

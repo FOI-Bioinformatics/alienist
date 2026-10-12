@@ -7,6 +7,26 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Fixed
+- Identical values no longer produce spurious robust z-scores. When the MAD is
+  zero the estimator falls back to the standard deviation, and for four copies
+  of a value such as 699051.512... the mean differs from them in the last bit;
+  that rounding noise became a scale of about 1e-10 and z-scores of order 1 on
+  constant input. A spread below a relative epsilon is now treated as zero.
+  Found by a property-based test; affects the composition scan and the
+  tetranucleotide z on low-complexity windows.
+
+### Added
+- Property-based tests (`tests/test_properties.py`, hypothesis) for the pure
+  statistics: Benjamini-Hochberg bounds and monotonicity, robust z finiteness,
+  insertion-confidence bounds and label/threshold consistency, GC fraction,
+  `union_bp` and `overlaps_any` invariants, and the composition scan on
+  arbitrary positive window/step. `hypothesis` and `pytest-timeout` join the
+  `test` extra.
+
+### Changed
+- The DIAMOND-gated tests run DIAMOND with two threads instead of every core,
+  and the suite has a per-test timeout (`timeout = 600`): under host load a
+  `diamond blastx` stalled in its thread join and hung the suite until killed.
 - Calibration files are validated. The loader silently dropped unknown keys (a
   misspelt parameter looked applied), accepted `NaN`/`Infinity`, and raised an
   uncaught `AttributeError` when the file's top level was not an object. It now

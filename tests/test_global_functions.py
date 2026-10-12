@@ -738,3 +738,12 @@ def test_calibration_loader_resets_zero_weights(tmp_path, monkeypatch, capsys):
     values = _load_with_overlay(tmp_path, monkeypatch, text)
     assert values['confidence_weight_taxonomy'] == gf._STAT_DEFAULTS['confidence_weight_taxonomy']
     assert 'sum to 0' in capsys.readouterr().err
+
+
+def test_robust_z_is_exactly_zero_on_identical_values_despite_rounding():
+    # found by the property test: the SD fallback amplified last-bit rounding of
+    # the mean into a ~1e-10 scale and z-scores of order 1 on constant input
+    values = [699051.5120506168] * 4
+    assert gf._robust_z(values) == [0.0] * 4
+    assert gf._robust_location_scale(values)[1] == 0.0
+    assert gf.tetranucleotide_zscore('ACGT' * 300, ('ACGT' * 300) * 12) == 0.0
