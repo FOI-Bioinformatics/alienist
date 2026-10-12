@@ -213,9 +213,10 @@ byte-identical) unless the Status says otherwise.
 | F15 | S4 | `parse._load_metadata_sql` | connection not closed on exception | `test_load_metadata_sql_closes_the_connection_on_a_broken_database` | fixed, PR #60 |
 | F16 | S4 | `parse.main` | duplicate output-directory creation; `+'/'+` path joins | covered by goldens | fixed, PR #61 |
 | F17 | S3 | `tests/_synth.random_dna` | base choice keyed on the low bit of a power-of-two LCG after two steps: parity constant, so every "random" sequence was two-letter (A/G or C/T). Chance direct repeats in that alphabet put spurious 3 bp target-site duplications, and the region TSD bonus, into five golden fixtures (confidence 0.9333 where 0.8333 is the TSD-free value) | goldens regenerated; planted-TSD fixture unchanged | fixed, PR #68 |
-| F18 | S3 | DIAMOND-gated tests | `diamond blastx` with default threads and no subprocess timeout; under host load it stalled in its thread join twice, hanging the suite until killed | run with `--timeout=240` (pytest-timeout) | open: cap DIAMOND threads in `SpikeCase.run`/`test_screen` and add the timeout to the pytest config |
+| F18 | S3 | DIAMOND-gated tests | `diamond blastx` with default threads and no subprocess timeout; under host load it stalled in its thread join twice, hanging the suite until killed | run with `--timeout=240` (pytest-timeout) | fixed, PR #70 (`--threads 2` in the gated tests, `timeout = 600` in pyproject) |
 | F19 | S3 | `global_functions.flanking_direct_repeat` | a 3 bp direct repeat counts as a TSD (`min_len=3`); in four-letter DNA that occurs by chance in roughly 1 of 64 flank pairs, and it carries a confidence bonus (F17 shows the effect on two-letter sequences). Minimum length and the bonus deserve a look during the next recalibration | none | open |
 | F20 | S4 | `screen.build_parser` | two unreachable lines after `return` (vulture, 100%) | none | fixed, PR #69 |
+| F21 | S2 | `global_functions._robust_z` / `_robust_location_scale` | identical values gave non-zero z: with the MAD at zero the standard-deviation fallback amplified last-bit rounding of the mean (four copies of 699051.512...) into a scale of about 1e-10 and z-scores of order 1. Reachable on low-complexity composition windows | `test_properties.py::test_robust_z_is_finite_and_zero_on_constant_input` (hypothesis, found it), `test_robust_z_is_exactly_zero_on_identical_values_despite_rounding` | fixed, PR #70 (based on #59) |
 
 Closed without change (the exploration answered the audit's question):
 - SQLite metadata loader: a temp table + JOIN, so no `IN (...)` variable limit (section 2.4).
@@ -223,6 +224,7 @@ Closed without change (the exploration answered the audit's question):
 - Minus-strand and tile-straddling coordinates: covered by `test_parse_engine`, the goldens and `test_pipeline` (section 2.1).
 - `composition_config_sweep` (evaluate) and `tetranucleotide_deviation` are unreferenced by the package but are a documented research helper and a tested public function; kept.
 - The full-rule ruff sweep (logic families only) reported 69 items, all style-class (`dict()` calls, comprehension forms, `zip` strictness); none changed behaviour and none were adopted.
+- Property-based tests (step 11) were written (`tests/test_properties.py`, PR #70); the first run found F21.
 
 ## 7. Remediation record (2026-10-12)
 
@@ -230,7 +232,7 @@ Measured after the fixes, on the branch heads (CI unavailable; local gate):
 
 | Check | Before | After |
 |---|---|---|
-| Tests | 413 passed, 6 skipped | 413 plus about 50 new across the PRs, 6 skipped |
+| Tests | 413 passed, 6 skipped | 436 passed, 6 skipped on the stacked #59 + #70 head; about 60 new tests across the PRs |
 | Coverage, `download.py` | 52% | 95% |
 | ruff / mypy | clean | clean |
 | Goldens | byte-identical through PRs #58 to #67 | regenerated once, for F17 only (PR #68) |
@@ -239,5 +241,6 @@ Measured after the fixes, on the branch heads (CI unavailable; local gate):
 | Controlled benchmark re-parse (3 cases, main vs F11 branch) | 12 of 12 output files identical | |
 
 Release note: F6 changes `screen` output for users who set the three forwarded
-options, and F17 changes test fixtures only. Under the plan's rule that is a
+options, F21 changes robust z-scores only on windows with identical values, and
+F17 changes test fixtures only. Under the plan's rule that is a
 minor version (1.8.0), not a patch.
