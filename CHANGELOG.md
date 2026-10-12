@@ -7,6 +7,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Fixed
+- `download` checks an already-present file before skipping it. A file that had
+  been truncated or replaced after it was saved was reported as "already
+  present" and used; its size is now compared with the one recorded in its own
+  `.provenance.json` sidecar and it is re-fetched on a mismatch (a file without
+  a sidecar is accepted as before). A registry entry may carry an expected
+  SHA-256, verified before the file is moved into place; none does today, since
+  the UniProt files live under a rolling release path, but a pinned mirror can
+  use the slot. The retry, range-ignored restart, truncated-transfer, `--force`,
+  external-downloader failure, taxdump extraction, `--build` dispatch and
+  `main` paths are now covered by tests (module coverage 52% to 95%).
 - The advisory mypy job actually checks the package. The `python_version = "3.10"`
   pin shipped in 1.7.3 applied to third-party stubs as well, so on Python 3.12
   mypy hit a syntax error inside numpy's stubs and stopped with "errors prevented
