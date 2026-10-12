@@ -693,3 +693,33 @@ def test_donor_tie_is_broken_deterministically(tmp_path):
 
     assert picked[0] == picked[1], f'tie broken by input order: {picked}'
     assert picked[0] == 'DONOR_A', 'ties resolve to the lexicographically smaller subject ID'
+
+
+# ---- worker failures name the contig (audit step 5) --------------------------
+
+def test_contig_assignment_error_names_the_contig_and_survives_pickling():
+    import pickle
+    err = parse.ContigAssignmentError('ctg_007', 'KeyError: 42')
+    assert 'ctg_007' in str(err) and 'KeyError: 42' in str(err)
+    back = pickle.loads(pickle.dumps(err))   # it has to cross a process boundary
+    assert back.ctg == 'ctg_007' and str(back) == str(err)
+
+
+def test_assign_winners_guarded_wraps_an_arbitrary_worker_exception(monkeypatch):
+    from types import SimpleNamespace
+    def boom(*_a, **_k):
+        raise KeyError('missing taxid')
+    monkeypatch.setattr(parse, 'get_winner', boom)
+    ctx = SimpleNamespace(expected_ident=90, min_donor_ident=90)
+    with pytest.raises(parse.ContigAssignmentError) as info:
+        parse._assign_winners_guarded(ctx, 'contig_A', {1, 2})
+    assert info.value.ctg == 'contig_A'
+    assert isinstance(info.value.__cause__, KeyError)
+
+
+def test_pool_task_reports_the_contig_when_the_worker_context_is_unusable(monkeypatch):
+    # the pool entry point reads the per-worker context; a failure inside it
+    # must still come back labelled with the contig
+    monkeypatch.setattr(parse, '_WORKER_CTX', None, raising=False)
+    with pytest.raises(parse.ContigAssignmentError, match="contig 'ctgX'"):
+        parse._assign_winners_task(('ctgX', {1}))
