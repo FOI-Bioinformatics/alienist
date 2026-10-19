@@ -775,3 +775,16 @@ def test_robust_location_scale_keeps_the_exact_location_on_identical_values():
     # be the value itself, not the rounded mean
     values = [3.5857188775628212e-239] * 3
     assert gf._robust_location_scale(values) == (values[0], 0.0)
+
+
+def test_robust_z_is_finite_on_a_subnormal_spread_and_a_huge_deviation():
+    import math
+    # both found by the property test after 1.8.0: the leave-one-out scale of
+    # [0.0, 2.2e-311] is about 1e-311, so the z of 1.0 overflowed to inf; and a
+    # 1e308 deviation over any small real scale overflows the division
+    zs = gf._robust_z([0.0, 1.0, 2.225073858507e-311])
+    assert all(math.isfinite(z) for z in zs), zs
+    assert zs[1] == 0.0, 'a numerically-zero spread scores the outlier 0, not inf'
+    zs = gf._robust_z([0.0, 1e-8, 2e-8, 1e308])
+    assert all(math.isfinite(z) for z in zs) and zs[-1] > 1e300
+    assert 0.0 <= gf._two_sided_p(zs[-1]) <= 1e-300

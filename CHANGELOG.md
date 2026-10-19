@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+- Robust z-scores can no longer overflow to infinity. A leave-one-out scale that
+  is tiny relative to the data (a spread of 1e-311 between two values) is now
+  treated as numerical noise like an exact zero, and a deviation too large for
+  the division (1e308 over 1e-8) is reported with the largest finite z rather
+  than `inf`. Found by the property tests; unreachable on real GC fractions, so
+  goldens and outputs are unchanged.
+
 ## [1.8.0] - 2026-10-19
 
 ### Changed
