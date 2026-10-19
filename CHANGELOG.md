@@ -35,6 +35,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   back to their standard deviation, so an atypical insert on a host whose chunks
   are mostly identical is scored rather than returned as 0. Golden fixtures and
   a controlled re-parse of the benchmark cases are unchanged.
+- The TSV metadata loader no longer crashes on a short row. The `id` and
+  `organism_classification` fields were read before the guarded block, so when
+  `id` was not the first column a row with fewer fields raised an uncaught
+  `IndexError` and aborted the run. Every positional read is now guarded, short
+  rows are counted in the existing "malformed" warning, blank lines are skipped
+  silently, and the file handle is closed if parsing raises.
+- The SQLite metadata loader closes its connection when the query raises (a
+  corrupt or non-SQLite file), instead of leaking the handle behind the error.
 - The advisory mypy job actually checks the package. The `python_version = "3.10"`
   pin shipped in 1.7.3 applied to third-party stubs as well, so on Python 3.12
   mypy hit a syntax error inside numpy's stubs and stopped with "errors prevented
