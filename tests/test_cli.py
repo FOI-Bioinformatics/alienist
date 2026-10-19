@@ -96,3 +96,43 @@ def test_screen_final_parse_runs_composition_by_default():
     assert screen.final_parse_extra_flags(None, False) == ['--no_composition_scan']
     # with sourmash: the nucleotide-layer ROIs are emitted (composition still default-on)
     assert screen.final_parse_extra_flags(['gtdb.zip'], True) == ['--emit_ins_regions']
+
+
+# ---- documentation drift (audit 2026-10-12, step 10) ------------------------
+
+# Option spellings that are deliberate aliases of a documented option; the
+# documentation names them as aliases rather than listing them per command.
+_ALIASES = {'--db', '--swissprot', '--help', '--version'}
+
+_SUBCOMMANDS = ('download', 'build', 'metadata', 'uniref_metadata', 'cluster', 'align',
+                'parse', 'report', 'screen', 'calibrate', 'evaluate', 'classify')
+
+
+def _declared_options(subcommand):
+    """Long option names declared by `alienist <subcommand>`, read from the
+    option lines of its --help (not from help text, which mentions DIAMOND's
+    own flags such as --id)."""
+    import re
+    r = subprocess.run([sys.executable, '-m', f'alienist.{subcommand}', '--help'],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    found = set()
+    for line in r.stdout.splitlines():
+        if re.match(r'^\s{2,}-', line):            # an argparse option line
+            head = line.split('  ')[0] if not line.startswith('  -') else line.strip().split('  ')[0]
+            found.update(re.findall(r'(--[a-zA-Z_]+)', head))
+    return found
+
+
+def test_every_cli_flag_is_documented():
+    # 34 options had accumulated with no mention in README.md or docs/usage.md
+    import os, re
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    docs = open(os.path.join(root, 'README.md')).read() + open(os.path.join(root, 'docs', 'usage.md')).read()
+    mentioned = set(re.findall(r'(?<![\w-])(--[a-zA-Z_]+)(?![\w-])', docs))
+    undocumented = {}
+    for sub in _SUBCOMMANDS:
+        missing = sorted(f for f in _declared_options(sub) - _ALIASES if f not in mentioned)
+        if missing:
+            undocumented[sub] = missing
+    assert not undocumented, f'options missing from README.md/docs/usage.md: {undocumented}'

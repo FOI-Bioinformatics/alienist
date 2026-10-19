@@ -94,17 +94,25 @@ def back_translate(protein, target_gc=None):
 
 
 def random_dna(seed, n, gc=0.5):
-    """Deterministic non-coding nucleotide filler of length n at ~target GC."""
+    """Deterministic non-coding nucleotide filler of length n at ~target GC.
+
+    The base within the GC/AT pair is chosen from a high bit of the LCG state.
+    The low bit of a power-of-two-modulus LCG alternates with period two, and
+    with two LCG steps per base it was constant, so every sequence this
+    produced contained only two letters (A/G or C/T, by seed parity): a
+    purine-only "random" filler with no tetranucleotide structure to speak of.
+    """
     x = seed
     out = []
     for _ in range(n):
         x = (1103515245 * x + 12345) & 0x7fffffff
         is_gc = (x % 1000) < int(gc * 1000)
         x = (1103515245 * x + 12345) & 0x7fffffff
+        pick = (x >> 16) & 1
         if is_gc:
-            out.append('G' if (x & 1) else 'C')
+            out.append('G' if pick else 'C')
         else:
-            out.append('A' if (x & 1) else 'T')
+            out.append('A' if pick else 'T')
     return ''.join(out)
 
 

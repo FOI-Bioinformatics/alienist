@@ -1,3 +1,5 @@
+import contextlib as _contextlib
+
 ### Ovlpranges
 def computeOvlpRanges_wIdxs(hit_ranges):
     """Split overlapping ranges into non-overlapping segments.
@@ -140,6 +142,28 @@ def init(inp_dict,key,value):
     if not key in inp_dict:     inp_dict[key] = value
 
 ### Open a text file, transparently decompressing gzip by extension
+@_contextlib.contextmanager
+def atomic_write(path, mode='w', **kwargs):
+    """Write `path` through a temporary file in the same directory and move it
+    into place on success. A crash or exception mid-write leaves no partial
+    file at `path` (a truncated TSV would otherwise be read as complete by a
+    later `report` or `classify`), and the temporary file is removed.
+    `os.replace` is atomic on POSIX for a same-filesystem rename."""
+    tmp = f'{path}.tmp.{_os.getpid()}'
+    fo = open(tmp, mode, **kwargs)
+    try:
+        yield fo
+        fo.close()
+        _os.replace(tmp, path)
+    except BaseException:
+        fo.close()
+        try:
+            _os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def open_maybe_gzip(path):
     """Open a file for text reading, using gzip when the path ends in .gz."""
     import gzip
@@ -1072,6 +1096,9 @@ def composition_anomalies(sequence, window=None, step=None, min_windows=None,
     min_windows = STAT_PARAMS['composition_min_windows'] if min_windows is None else min_windows
     if local_span is None:
         local_span = STAT_PARAMS.get('composition_local_span', window * 10)
+
+    if window < 1 or step < 1:
+        raise ValueError(f'composition window and step must be positive (got window={window}, step={step})')
 
     seq = str(sequence).upper()
     L = len(seq)

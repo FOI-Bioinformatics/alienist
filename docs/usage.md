@@ -30,6 +30,9 @@ alienist download gtdb     -o ~/alienist_db          # sourmash DB, no build nee
 - `taxdump`: extract `nodes.dmp` and `names.dmp` into `<output>/taxdump`.
 - `gtdb` / `ncbi-viruses`: these are already sourmash databases; nothing is built.
 
+An already-present file is skipped (after a size check against its own
+`.provenance.json`); `--force` re-fetches it.
+
 ### By hand
 
 ```
@@ -69,6 +72,13 @@ expected gene plus insertion.
 With very small tile blocks DIAMOND can deadlock when using all CPU cores; if
 `align --tile` stalls, pass a lower `--threads` (for example `--threads 4`).
 
+The remaining `align` options are passed to DIAMOND: `--sensitivity` (default
+`sensitive`; lower modes are much faster against large databases), `--evalue`
+(default 1e-5), `--min_identity` and `--query_cover` (percent filters that prune
+weak hits and shrink the output; off by default), and the resource settings
+`--block_size`, `--index_chunks` and `--tmpdir` for large databases such as full
+TrEMBL. `--db` is an alias of `--database`.
+
 ## 3. Parsing
 
 ```
@@ -80,6 +90,15 @@ alienist parse --database swissprot.sql --input query.blast --output alienist_ou
 the alignment gaps, identifies inserted sequences that map to a protein, and scores
 each identified insertion. Supplying `--query` enables the compositional signals
 (GC deviation and tetranucleotide-usage deviation) used in the confidence score.
+
+`--threads N` parallelises the per-contig assignment (fork on Linux, spawn on
+macOS; the output is identical either way). The gain is modest and saturates
+early, about 1.5x reached at `--threads 2` on a 22-contig benchmark, because one
+long contig bounds the run; values above a handful add serialisation cost
+without further gain. `--db` and `--swissprot` are aliases of `--database`.
+`--identity_key` selects the identity strategy and has a single valid value;
+`--composition_scan` is a deprecated no-op kept for older command lines (the
+scan now runs by default with `--query`; `--no_composition_scan` disables it).
 
 ### Unified foreign-region calls
 
@@ -151,6 +170,11 @@ built from TrEMBL by clustering:
 alienist cluster --input uniprot_trembl.fasta.gz --output trembl_rep.dmnd --approx_id 50
 ```
 
+`cluster` builds the full DIAMOND database from `--input` unless `--db` points at
+an existing one. `--method linclust` is linear-time and faster for very large
+inputs, `--memory_limit` is passed to DIAMOND (for example `16G`), and
+`--keep_intermediate` keeps the cluster table and representative FASTA.
+
 `screen` runs `align` and `parse` internally and forwards an explicit subset of
 their options to the final analysis: `--taxdump`, `--foreign_rank_threshold`,
 `--expected_ident`, `--min_donor_identity`, `--lca_margin`, `--min_ins_del_size`,
@@ -158,12 +182,24 @@ their options to the final analysis: `--taxdump`, `--foreign_rank_threshold`,
 `--composition_fdr`, `--composition_background`, `--composition_local_span`,
 `--composition_score`, `--composition_zthreshold`, `--composition_informative`,
 `--no_foreign_regions`, and (for the nucleotide layer) `--scaled`/`--ksize`.
-Anything not given keeps `parse`'s own default.
+Anything not given keeps `parse`'s own default. The fast-pass parse, whose only
+job is to emit the unidentified-insertion regions for the sensitive pass, also
+receives the options that decide which regions it emits: `--expected_ident`,
+`--min_donor_identity` and `--min_ins_del_size`.
 
 `--threads` sets DIAMOND's thread count for both alignment passes; the parse
 steps take their worker count from the separate `--parse_threads`, because parse
-forks after loading the metadata database and a DIAMOND-sized value there can
-exhaust memory on a large database.
+starts its workers after loading the metadata database and a DIAMOND-sized value
+there can exhaust memory on a large database (see the `--threads` note under
+Parsing for what to expect from it).
+
+The two passes are tuned separately: `--fast_sensitivity` (default `fast`) and
+`--fast_max_target_seqs` for the whole-assembly pass, `--sensitive_sensitivity`
+(default `very-sensitive`) and `--sensitive_max_target_seqs` for the re-alignment
+of insertion regions, and `--region_padding` adds flanking bp around each region
+before that re-alignment. `--keep_intermediate` keeps the work directory
+(`<basename>_screen_work`) that is otherwise removed on success and on failure.
+`--db` is an alias of `--database`.
 
 These options are declared once in `alienist/cli_args.py` and shared by both
 commands, so a new `parse` option is reachable through `screen` by construction;
@@ -192,8 +228,10 @@ composition scan), merges adjacent ones, and reports the best-matching organism
 per region in `<basename>.region_taxonomy.tsv`. Searching a bacterial and a viral
 database together is recommended, since genomic islands are frequently prophage.
 Keep the query `--scaled` at or below the smallest database's scaled value (use
-`--scaled 50` when the NCBI-viruses database is included). The `screen` workflow can
-run this step automatically with `--sourmash_db`.
+`--scaled 50` when the NCBI-viruses database is included). Regions within
+`--merge_gap` bp (default 5000) are merged first, and merged regions shorter than
+`--min_region_len` bp (default 2000) are skipped as too hash-poor to classify. The
+`screen` workflow can run this step automatically with `--sourmash_db`.
 
 ## 6. Reporting
 
@@ -224,4 +262,7 @@ which `parse` loads at import. `evaluate` reports the metrics `calibrate` does n
 false-negative-aware detection precision/recall/F1, organism-assignment accuracy,
 and composition-scan recall against genomic-island truth. A benchmark case is a
 directory holding a `<basename>.ins.tsv` (and optionally `.query.tsv` /
-`.composition.tsv`) plus a `truth.json`.
+`.composition.tsv`) plus a `truth.json`; `--truth_name` changes that file name.
+Both commands write a machine-readable copy of their report with
+`--json_output`, and `calibrate --calibration_out` writes the calibration to a
+path of your choice instead of the package file.
