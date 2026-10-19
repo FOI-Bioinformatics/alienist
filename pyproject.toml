@@ -35,7 +35,7 @@ Changelog = "https://github.com/FOI-Bioinformatics/alienist/blob/main/CHANGELOG.
 [project.optional-dependencies]
 report = ["plotly>=5.18,<7"]
 classify = ["sourmash>=4.8"]
-test = ["pytest", "pytest-cov", "plotly>=5.18,<7"]
+test = ["pytest", "pytest-cov", "pytest-timeout", "hypothesis>=6", "plotly>=5.18,<7"]
 
 [project.scripts]
 alienist = "alienist.alienist:main"
@@ -53,6 +53,10 @@ testpaths = ["tests"]
 # -ra so skipped tests print their reason: several suites are gated on external
 # tools and a bare "s" gives no clue what was not run.
 addopts = "-ra"
+# A stalled DIAMOND subprocess (seen under host load: its thread join never
+# returned) otherwise hangs the whole suite; pytest-timeout turns that into a
+# failure. Generous, since the DIAMOND-gated end-to-end cases take seconds.
+timeout = 600
 markers = [
     "diamond: needs the DIAMOND binary on PATH",
     "sourmash: needs the sourmash CLI on PATH",

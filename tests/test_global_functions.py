@@ -758,3 +758,12 @@ def test_atomic_write_leaves_no_partial_file_on_error(tmp_path):
             raise RuntimeError('simulated crash mid-write')
     assert target.read_text() == 'previous complete output\n', 'the old file is untouched'
     assert [p.name for p in tmp_path.iterdir()] == ['out.tsv'], 'the temporary file is removed'
+
+
+def test_robust_z_is_exactly_zero_on_identical_values_despite_rounding():
+    # found by the property test: the SD fallback amplified last-bit rounding of
+    # the mean into a ~1e-10 scale and z-scores of order 1 on constant input
+    values = [699051.5120506168] * 4
+    assert gf._robust_z(values) == [0.0] * 4
+    assert gf._robust_location_scale(values)[1] == 0.0
+    assert gf.tetranucleotide_zscore('ACGT' * 300, ('ACGT' * 300) * 12) == 0.0

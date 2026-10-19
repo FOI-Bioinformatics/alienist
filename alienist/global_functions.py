@@ -424,6 +424,13 @@ def _robust_location_scale(values):
         var = sum((v - mean) ** 2 for v in values) / (n - 1) if n > 1 else 0.0
         scale = var ** 0.5
         med = mean
+        # Identical values do not always give an exactly zero variance: the mean
+        # of four copies of 699051.512... differs from them in the last bit, and
+        # that rounding noise became a scale of ~1e-10 that turned the (equally
+        # noisy) deviations into z-scores of order 1. Below a relative epsilon
+        # the spread is numerical, not real, and the scale is zero.
+        if scale <= 1e-9 * max(1.0, abs(mean)):
+            scale = 0.0
     return med, scale
 
 
