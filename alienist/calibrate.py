@@ -442,6 +442,12 @@ def write_calibration(chosen, path=None, benchmark_dir=None):
         except ValueError:
             existing = {}
     existing.update(chosen)
+    merged = dict(_gf._STAT_DEFAULTS)
+    merged.update({k: v for k, v in existing.items() if k in merged})
+    problems = _gf.validate_calibration(merged)
+    if problems:
+        raise ValueError('refusing to write an unsound calibration: '
+                         + '; '.join(msg for _k, msg in problems))
     existing['_provenance'] = {
         'tool': 'alienist calibrate',
         'alienist_version': _alienist_version(),

@@ -157,10 +157,12 @@ def _composition_figure(go, query_rows):
     families = [d['family'] for _, d in items]
     fam_colors = _palette(families)
     fig = go.Figure(go.Bar(
-        x=bps, y=names, orientation='h',
+        # organism and family names come from the metadata and are rendered as
+        # HTML by Plotly (category labels and hover), so they are escaped
+        x=bps, y=[_esc(n) for n in names], orientation='h',
         marker=dict(color=[fam_colors[f] for f in families],
                     line=dict(width=0)),
-        customdata=[[fam, _fmt_bp(bp)] for fam, bp in zip(families, bps)],
+        customdata=[[_esc(fam), _fmt_bp(bp)] for fam, bp in zip(families, bps)],
         hovertemplate='<b>%{y}</b><br>family: %{customdata[0]}<br>%{customdata[1]} bp<extra></extra>'))
     _apply_theme(fig, max(220, 34 * len(names) + 80))
     fig.update_layout(yaxis=dict(autorange='reversed'), bargap=0.35, showlegend=False)
@@ -186,7 +188,9 @@ def _confidence_figure(go, ins_rows):
             y=[float(r.get('confidence') or 0) for r in rows],
             mode='markers', name=call,
             marker=dict(size=13, color=_CALL_COLORS[call], line=dict(width=1.5, color='white'), opacity=0.92),
-            text=[f"{r.get('ins_name')} in {r.get('ins_site')} ({r.get('ins_loci_name')})" for r in rows],
+            # hover text is rendered as HTML by Plotly, so names taken from FASTA
+            # headers and metadata are escaped like the rest of the page
+            text=[_esc(f"{r.get('ins_name')} in {r.get('ins_site')} ({r.get('ins_loci_name')})") for r in rows],
             customdata=[[r.get('gc_deviation', ''), r.get('foreign_insertion', '')] for r in rows],
             hovertemplate='<b>%{text}</b><br>tax dist: %{x}<br>confidence: %{y}<br>GC dev: %{customdata[0]}<br>foreign: %{customdata[1]}<extra></extra>'))
     _apply_theme(fig, 410)
@@ -203,10 +207,10 @@ def _location_figure(go, ins_rows):
             continue
         fig.add_trace(go.Scatter(
             x=[insertion_start(r.get('ins_loci_coordinates', '')) for r in rows],
-            y=[r.get('ins_loci_name', '') for r in rows],
+            y=[_esc(r.get('ins_loci_name', '')) for r in rows],
             mode='markers', name=call,
             marker=dict(size=14, symbol='diamond', color=_CALL_COLORS[call], line=dict(width=1.5, color='white')),
-            text=[r.get('ins_name', '') for r in rows],
+            text=[_esc(r.get('ins_name', '')) for r in rows],
             hovertemplate='<b>%{text}</b><br>contig: %{y}<br>position: %{x}<extra></extra>'))
     _apply_theme(fig, max(220, 32 * len({r.get('ins_loci_name') for r in ins_rows}) + 80))
     fig.update_xaxes(title_text='contig position (bp)')
@@ -274,16 +278,16 @@ def _composition_track_figure(go, comp_rows):
             x=[_x(r) for r in rows], y=[float(r['score']) for r in rows],
             mode='markers', name=label,
             marker=dict(size=11, color=color, line=dict(width=1.5, color='white'), opacity=0.92),
-            text=[f"{r['contig']}:{r['start']}-{r['end']}" for r in rows],
+            text=[_esc(f"{r['contig']}:{r['start']}-{r['end']}") for r in rows],
             hovertemplate='<b>%{text}</b><br>score: %{y:.2f}<extra></extra>'))
     _apply_theme(fig, 360)
     if len(contigs) > 1:
         fig.update_xaxes(title_text='contig (windows laid end-to-end)', tickmode='array',
                          tickvals=[offset[c] + ends[c] / 2 for c in contigs],
-                         ticktext=[short[c] for c in contigs], tickangle=-40,
+                         ticktext=[_esc(short[c]) for c in contigs], tickangle=-40,
                          tickfont=dict(size=9))
     else:
-        fig.update_xaxes(title_text=f'position on {contigs[0]} (bp)')
+        fig.update_xaxes(title_text=_esc(f'position on {contigs[0]} (bp)'))
     fig.update_yaxes(title_text='anomaly score (max |z|)')
     return fig
 

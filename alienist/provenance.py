@@ -100,3 +100,38 @@ def environment():
         'platform': platform.platform(),
         'git_commit': git_commit(),
     }
+
+
+def alignment_provenance_status(align_info, input_alignment):
+    """Classify an alignment's provenance sidecar against the alignment file
+    that is actually being parsed.
+
+    Returns (status, detail):
+      'absent'     no sidecar next to the alignment
+      'unreadable' a sidecar exists but is not valid JSON / not an object
+      'matched'    the sidecar's recorded alignment_output checksum (or, when the
+                   checksum was skipped for size, its size) equals the input's
+      'stale'      they differ: the alignment was regenerated or edited after the
+                   sidecar was written, so the recorded DIAMOND command/version
+                   describe a different file
+      'unverified' neither checksum nor size is available on one side
+    """
+    if align_info is None:
+        return 'absent', 'no .align_info.json sidecar next to the alignment'
+    if not isinstance(align_info, dict):
+        return 'unreadable', 'sidecar is not a JSON object'
+    recorded = align_info.get('alignment_output') or {}
+    if not isinstance(recorded, dict):
+        return 'unreadable', 'sidecar alignment_output is not an object'
+    actual = input_alignment or {}
+    rec_sha, act_sha = recorded.get('sha256'), actual.get('sha256')
+    if rec_sha and act_sha:
+        if rec_sha == act_sha:
+            return 'matched', 'sha256 equal'
+        return 'stale', f'sha256 differs (sidecar {rec_sha[:12]}..., alignment {act_sha[:12]}...)'
+    rec_size, act_size = recorded.get('size_bytes'), actual.get('size_bytes')
+    if rec_size is not None and act_size is not None:
+        if rec_size == act_size:
+            return 'matched', 'size equal (checksum unavailable)'
+        return 'stale', f'size differs (sidecar {rec_size} bytes, alignment {act_size} bytes)'
+    return 'unverified', 'no checksum or size recorded to compare'
