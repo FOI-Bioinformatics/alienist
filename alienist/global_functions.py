@@ -271,6 +271,60 @@ def _calibration_overlay_path():
     return _os.path.join(_os.path.expanduser('~'), '.config', 'alienist', 'calibration.json')
 
 
+# Keys that may be set by a calibration file but are not scoring parameters.
+_CALIBRATION_META_KEYS = ('_provenance',)
+
+
+def validate_calibration(values):
+    """Sanity-check a complete parameter dict (defaults overlaid with a
+    calibration). Returns a list of (key, message) problems; empty when sound.
+
+    The checks are the ones whose violation produces silently wrong scores rather
+    than an error: a zero or negative weight sum divides by zero in
+    `insertion_confidence`, a saturate of zero does the same, and a 'medium'
+    threshold above 'high' makes the label ordering meaningless."""
+    problems = []
+    def num(key):
+        v = values.get(key)
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+    for key in ('confidence_weight_taxonomy', 'confidence_weight_composition',
+                'confidence_weight_quality', 'region_weight_taxonomy',
+                'region_weight_composition', 'region_mobility_bonus',
+                'region_nucleotide_bonus', 'region_tsd_bonus'):
+        v = num(key)
+        if v is not None and v < 0:
+            problems.append((key, f'must be >= 0, got {v}'))
+    for group in (('confidence_weight_taxonomy', 'confidence_weight_composition', 'confidence_weight_quality'),
+                  ('region_weight_taxonomy', 'region_weight_composition')):
+        total = sum(num(k) or 0 for k in group)
+        if total <= 0:
+            problems.append((group[0], f'weights {", ".join(group)} sum to {total}; at least one must be > 0'))
+    for key in ('gc_deviation_saturate', 'tetra_z_saturate', 'composition_window',
+                'composition_step', 'composition_local_span'):
+        v = num(key)
+        if v is not None and v <= 0:
+            problems.append((key, f'must be > 0, got {v}'))
+    for key in ('tetra_min_length', 'composition_min_windows', 'gc_deviation_suspect'):
+        v = num(key)
+        if v is not None and v < 0:
+            problems.append((key, f'must be >= 0, got {v}'))
+    fdr = num('composition_fdr')
+    if fdr is not None and not (0 < fdr <= 1):
+        problems.append(('composition_fdr', f'must be in (0, 1], got {fdr}'))
+    for lo, hi in (('confidence_medium', 'confidence_high'),
+                   ('region_medium', 'region_high'),
+                   ('assignment_medium_identity', 'assignment_high_identity')):
+        a, b = num(lo), num(hi)
+        if a is not None and b is not None and a > b:
+            problems.append((lo, f'{lo} ({a}) must not exceed {hi} ({b})'))
+    for key in ('confidence_medium', 'confidence_high', 'region_medium', 'region_high',
+                'region_composition_only_cap'):
+        v = num(key)
+        if v is not None and not (0 <= v <= 1):
+            problems.append((key, f'must be in [0, 1], got {v}'))
+    return problems
+
+
 def _load_calibration():
     """Overlay calibrated values onto the defaults: first the packaged
     alienist/_calibration.json, then the user-level overlay (see
@@ -279,7 +333,12 @@ def _load_calibration():
     present-but-corrupt file warns (rather than silently using defaults), since it
     would otherwise mask a calibration the operator expected to be in effect. The
     non-numeric `_provenance` block is ignored when overlaying. Booleans are
-    rejected (a hand-edited "true" would silently become 1)."""
+    rejected (a hand-edited "true" would silently become 1), as are NaN and
+    infinities, and unknown keys are reported rather than dropped in silence (a
+    misspelt parameter would otherwise look applied). After overlaying, the
+    combined values are sanity-checked (see validate_calibration) and any key
+    that fails is reset to its default with a warning."""
+    import sys as _sys
     values = dict(_STAT_DEFAULTS)
     package_path = _os.path.join(_os.path.dirname(__file__), '_calibration.json')
     for path in (package_path, _calibration_overlay_path()):
@@ -288,13 +347,30 @@ def _load_calibration():
         try:
             with open(path) as fh:
                 loaded = _json.load(fh)
-            for key, val in loaded.items():
-                if key in values and isinstance(val, (int, float)) and not isinstance(val, bool):
-                    values[key] = val
         except (OSError, ValueError) as exc:
-            import sys as _sys
             print(f'[WARNING] could not read calibration {path} ({exc}); ignoring it',
                   file=_sys.stderr)
+            continue
+        if not isinstance(loaded, dict):
+            print(f'[WARNING] calibration {path} is not a JSON object; ignoring it',
+                  file=_sys.stderr)
+            continue
+        for key, val in loaded.items():
+            if key in _CALIBRATION_META_KEYS:
+                continue
+            if key not in values:
+                print(f'[WARNING] calibration {path}: unknown parameter {key!r} ignored',
+                      file=_sys.stderr)
+                continue
+            if not isinstance(val, (int, float)) or isinstance(val, bool) or not _math.isfinite(val):
+                print(f'[WARNING] calibration {path}: {key} = {val!r} is not a finite number; ignored',
+                      file=_sys.stderr)
+                continue
+            values[key] = val
+    for key, message in validate_calibration(values):
+        print(f'[WARNING] calibration: {message}; {key} reset to default {_STAT_DEFAULTS[key]!r}',
+              file=_sys.stderr)
+        values[key] = _STAT_DEFAULTS[key]
     return values
 
 
@@ -309,6 +385,22 @@ def _median(values):
     if n % 2:
         return s[mid]
     return (s[mid - 1] + s[mid]) / 2.0
+
+
+def _robust_location_scale(values):
+    """(location, scale) of a numeric sequence: median and 1.4826 * MAD. When the
+    MAD is exactly zero -- more than half the values identical -- the scale falls
+    back to the sample standard deviation and the location to the mean, so a
+    genuine outlier is still detected. Both are 0.0 only with no spread at all."""
+    med = _median(values)
+    scale = 1.4826 * _median([abs(v - med) for v in values])
+    if scale == 0:
+        n = len(values)
+        mean = sum(values) / n
+        var = sum((v - mean) ** 2 for v in values) / (n - 1) if n > 1 else 0.0
+        scale = var ** 0.5
+        med = mean
+    return med, scale
 
 
 def _robust_z(values):
@@ -328,13 +420,7 @@ def _robust_z(values):
     zs = []
     for i in range(n):
         rest = values[:i] + values[i+1:]
-        med = _median(rest)
-        scale = 1.4826 * _median([abs(v - med) for v in rest])
-        if scale == 0:
-            mean_rest = sum(rest) / len(rest)
-            var = sum((v - mean_rest) ** 2 for v in rest) / (len(rest) - 1) if len(rest) > 1 else 0.0
-            scale = var ** 0.5
-            med = mean_rest
+        med, scale = _robust_location_scale(rest)
         zs.append(0.0 if scale == 0 else (values[i] - med) / scale)
     return zs
 
@@ -511,6 +597,12 @@ def codon_usage_distance(insert_counts, reference_counts, min_codons=60):
 
 
 ### GC content
+def unambiguous_length(sequence):
+    """Number of non-N bases in a nucleotide sequence (the GC denominator)."""
+    seq = str(sequence).upper()
+    return len(seq) - seq.count('N')
+
+
 def gc_content(sequence):
     """Compute GC fraction of a nucleotide sequence. Ambiguous bases (N) are excluded."""
     seq = str(sequence).upper()
@@ -762,6 +854,8 @@ def tetranucleotide_zscore(insert, host, k=4, chunks_min=8):
     Returns None when the insert is shorter than `tetra_min_length`, or the host is
     too short to yield `chunks_min` chunks to estimate the null (signal too noisy
     to trust). This is the length gate that keeps short inserts out of the score.
+    When the host chunks have no spread at all (every chunk-to-host distance
+    identical, even after the standard-deviation fallback) the z is 0.0.
     """
     if len(str(insert)) < STAT_PARAMS['tetra_min_length']:
         return None
@@ -781,9 +875,10 @@ def tetranucleotide_zscore(insert, host, k=4, chunks_min=8):
             dists.append(_profile_distance(cp, host_prof))
     if len(dists) < chunks_min:
         return None
-    med = _median(dists)
-    mad = _median([abs(d - med) for d in dists])
-    scale = 1.4826 * mad
+    # same estimator as the composition scan: MAD, with a standard-deviation
+    # fallback when the MAD is zero, so an atypical insert on a host whose chunks
+    # are mostly identical is still scored rather than returned as 0
+    med, scale = _robust_location_scale(dists)
     ins_dist = _profile_distance(ins_prof, host_prof)
     if scale == 0:
         return 0.0
@@ -849,10 +944,13 @@ def insertion_confidence(identity, coverage, gc_deviation, tetra_zscore, tax_dis
         components.append((P['confidence_weight_taxonomy'],
                            max(0.0, min(tax_distance, 1.0)), 'taxonomy'))
 
+    # a non-positive saturate (only reachable through a hand-edited calibration
+    # that validate_calibration could not repair) makes the signal unusable; it is
+    # treated as absent rather than dividing by zero
     comp_sub = []
-    if gc_deviation is not None:
+    if gc_deviation is not None and P['gc_deviation_saturate'] > 0:
         comp_sub.append(min(abs(gc_deviation) / P['gc_deviation_saturate'], 1.0))
-    if tetra_zscore is not None:
+    if tetra_zscore is not None and P['tetra_z_saturate'] > 0:
         comp_sub.append(min(abs(tetra_zscore) / P['tetra_z_saturate'], 1.0))
     if comp_sub:
         components.append((P['confidence_weight_composition'],
@@ -872,6 +970,9 @@ def insertion_confidence(identity, coverage, gc_deviation, tetra_zscore, tax_dis
         return 0.0, 'low', 0, ''
 
     wsum = sum(w for w, _, _ in components)
+    if wsum <= 0:
+        # every present signal carries zero weight: no evidence can be weighed
+        return 0.0, 'low', 0, ''
     score = sum(w * v for w, v, _ in components) / wsum
     score = round(max(0.0, min(score, 1.0)), 4)
     if score >= P['confidence_high']:
@@ -964,6 +1065,9 @@ def composition_anomalies(sequence, window=None, step=None, min_windows=None,
     min_windows = STAT_PARAMS['composition_min_windows'] if min_windows is None else min_windows
     if local_span is None:
         local_span = STAT_PARAMS.get('composition_local_span', window * 10)
+
+    if window < 1 or step < 1:
+        raise ValueError(f'composition window and step must be positive (got window={window}, step={step})')
 
     seq = str(sequence).upper()
     L = len(seq)

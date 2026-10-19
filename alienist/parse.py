@@ -399,7 +399,7 @@ def build_parser():
     argparser.add_argument('--identity_key',required=False,default='ident_protein',choices=('ident_protein',),help='Identity strategy to use (default: "ident_protein")')
 
     argparser.add_argument('--query',required=False,default=None,help='Path to query FASTA file. When provided, enables GC content analysis of detected insertions')
-    argparser.add_argument('--threads',required=False,default=1,type=int,help='Number of parallel processes for per-contig analysis (default: 1)')
+    argparser.add_argument('--threads',required=False,default=1,type=cli_args.positive_int,help='Number of parallel processes for per-contig analysis (default: 1)')
     argparser.add_argument('--emit_ins_regions',required=False,default=False,action='store_true',help='Write <basename>.ins_regions.tsv listing large insertions whose inserted sequence was not identified. Used by the two-pass "screen" workflow to target a sensitive re-alignment (default: off)')
     argparser.add_argument('--composition_scan',required=False,default=False,action='store_true',help='Deprecated / no-op: the compositional anomaly scan now runs by default when --query is given. Kept for backward compatibility')
     argparser.add_argument('--no_composition_scan',required=False,default=False,action='store_true',help='Disable the sliding-window GC/tetranucleotide anomaly scan (<basename>.composition.tsv). The scan runs by default (with --query) to detect non-coding foreign DNA the protein search misses -- genomic islands, prophage, intergenic inserts -- which on the benchmark are the ONLY foreign regions found in several cases. Compositional-only anomalies stay low-confidence candidates unless corroborated (default: scan on)')
@@ -1504,9 +1504,13 @@ def detect_insertions_deletions(ctx, ctgs_organisms_assignments_data,
                         if qname in query_sequences and 0 < ins_qstart <= ins_qend <= len(query_sequences[qname]):
                             host_seq = query_sequences[qname]
                             ins_seq = host_seq[ins_qstart-1:ins_qend]
-                            tmp_save['insertion_gc'] = global_functions.gc_content(ins_seq)
                             tmp_save['host_gc'] = global_functions.gc_content(host_seq)
-                            tmp_save['gc_deviation'] = round(tmp_save['insertion_gc'] - tmp_save['host_gc'], 4)
+                            # an insert with no unambiguous base (an assembly gap) has no GC
+                            # content; leaving the signal absent drops it from the confidence
+                            # blend instead of scoring 0 - host_gc as a large deviation
+                            if global_functions.unambiguous_length(ins_seq) > 0:
+                                tmp_save['insertion_gc'] = global_functions.gc_content(ins_seq)
+                                tmp_save['gc_deviation'] = round(tmp_save['insertion_gc'] - tmp_save['host_gc'], 4)
                             # tetranucleotide-usage-deviation z of the insert vs the host's own
                             # variability; None when the insert is too short to trust (length gate)
                             tmp_save['tetra_zscore'] = global_functions.tetranucleotide_zscore(ins_seq, host_seq)
