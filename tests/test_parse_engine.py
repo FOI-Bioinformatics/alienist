@@ -695,6 +695,66 @@ def test_donor_tie_is_broken_deterministically(tmp_path):
     assert picked[0] == 'DONOR_A', 'ties resolve to the lexicographically smaller subject ID'
 
 
+# ---- TSV loader: malformed rows must be counted, not crash (audit step 3) ----
+
+def test_load_metadata_tsv_short_rows_are_skipped_when_id_is_not_first(tmp_path, capsys):
+    # with `id` in a later column, a row with fewer fields than that index used to
+    # raise an uncaught IndexError before the guarded block was reached
+    p = tmp_path / 'meta.tsv'
+    p.write_text('\n'.join([
+        'taxonomy_id\torganism\tid\torganism_classification\tsequence_length',
+        f'100\tE. coli\tWANTED\t{";".join(_ECO_LINEAGE)}\t80',
+        '200',                                   # one field only
+        '300\tB. subtilis',                      # id column absent
+        '400\tShort\tSHORTP',                    # id present, lineage/length absent
+        '',                                      # blank line
+    ]) + '\n')
+    data = parse.load_metadata(str(p), 'tsv', {'WANTED', 'SHORTP'})
+    assert set(data) == {'WANTED'}
+    assert 'skipped 3 malformed' in capsys.readouterr().out
+
+
+def test_load_metadata_tsv_blank_lines_are_not_counted_as_malformed(tmp_path, capsys):
+    p = tmp_path / 'meta.tsv'
+    _write_tsv_metadata(p, [
+        f'WANTED\t100\tE. coli\t{";".join(_ECO_LINEAGE)}\t80',
+        '',
+        '',
+    ])
+    data = parse.load_metadata(str(p), 'tsv', {'WANTED'})
+    assert set(data) == {'WANTED'}
+    assert 'malformed' not in capsys.readouterr().out
+
+
+def test_load_metadata_sql_closes_the_connection_on_a_broken_database(tmp_path):
+    # a file that is not an SQLite database: the loader must raise, and must not
+    # leave the connection open behind the exception
+    import sqlite3
+    p = tmp_path / 'broken.sql'
+    p.write_text('this is not a database')
+    opened = []
+    real_connect = sqlite3.connect
+
+    class _Spy:
+        def __init__(self, conn):
+            self._c = conn; self.closed = False
+        def cursor(self):
+            return self._c.cursor()
+        def close(self):
+            self.closed = True; self._c.close()
+
+    def spy_connect(path, *a, **k):
+        spy = _Spy(real_connect(path, *a, **k)); opened.append(spy); return spy
+
+    import alienist.parse as parse_mod
+    orig = parse_mod.sqlite3.connect
+    parse_mod.sqlite3.connect = spy_connect
+    try:
+        with pytest.raises(sqlite3.DatabaseError):
+            parse.load_metadata(str(p), 'uniprot_sql', {'X'})
+    finally:
+        parse_mod.sqlite3.connect = orig
+    assert opened and all(s.closed for s in opened)
 # ---- worker failures name the contig (audit step 5) --------------------------
 
 def test_contig_assignment_error_names_the_contig_and_survives_pickling():
