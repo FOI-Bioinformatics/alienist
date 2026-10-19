@@ -693,3 +693,93 @@ def test_donor_tie_is_broken_deterministically(tmp_path):
 
     assert picked[0] == picked[1], f'tie broken by input order: {picked}'
     assert picked[0] == 'DONOR_A', 'ties resolve to the lexicographically smaller subject ID'
+
+
+# ---- TSV loader: malformed rows must be counted, not crash (audit step 3) ----
+
+def test_load_metadata_tsv_short_rows_are_skipped_when_id_is_not_first(tmp_path, capsys):
+    # with `id` in a later column, a row with fewer fields than that index used to
+    # raise an uncaught IndexError before the guarded block was reached
+    p = tmp_path / 'meta.tsv'
+    p.write_text('\n'.join([
+        'taxonomy_id\torganism\tid\torganism_classification\tsequence_length',
+        f'100\tE. coli\tWANTED\t{";".join(_ECO_LINEAGE)}\t80',
+        '200',                                   # one field only
+        '300\tB. subtilis',                      # id column absent
+        '400\tShort\tSHORTP',                    # id present, lineage/length absent
+        '',                                      # blank line
+    ]) + '\n')
+    data = parse.load_metadata(str(p), 'tsv', {'WANTED', 'SHORTP'})
+    assert set(data) == {'WANTED'}
+    assert 'skipped 3 malformed' in capsys.readouterr().out
+
+
+def test_load_metadata_tsv_blank_lines_are_not_counted_as_malformed(tmp_path, capsys):
+    p = tmp_path / 'meta.tsv'
+    _write_tsv_metadata(p, [
+        f'WANTED\t100\tE. coli\t{";".join(_ECO_LINEAGE)}\t80',
+        '',
+        '',
+    ])
+    data = parse.load_metadata(str(p), 'tsv', {'WANTED'})
+    assert set(data) == {'WANTED'}
+    assert 'malformed' not in capsys.readouterr().out
+
+
+def test_load_metadata_sql_closes_the_connection_on_a_broken_database(tmp_path):
+    # a file that is not an SQLite database: the loader must raise, and must not
+    # leave the connection open behind the exception
+    import sqlite3
+    p = tmp_path / 'broken.sql'
+    p.write_text('this is not a database')
+    opened = []
+    real_connect = sqlite3.connect
+
+    class _Spy:
+        def __init__(self, conn):
+            self._c = conn; self.closed = False
+        def cursor(self):
+            return self._c.cursor()
+        def close(self):
+            self.closed = True; self._c.close()
+
+    def spy_connect(path, *a, **k):
+        spy = _Spy(real_connect(path, *a, **k)); opened.append(spy); return spy
+
+    import alienist.parse as parse_mod
+    orig = parse_mod.sqlite3.connect
+    parse_mod.sqlite3.connect = spy_connect
+    try:
+        with pytest.raises(sqlite3.DatabaseError):
+            parse.load_metadata(str(p), 'uniprot_sql', {'X'})
+    finally:
+        parse_mod.sqlite3.connect = orig
+    assert opened and all(s.closed for s in opened)
+# ---- worker failures name the contig (audit step 5) --------------------------
+
+def test_contig_assignment_error_names_the_contig_and_survives_pickling():
+    import pickle
+    err = parse.ContigAssignmentError('ctg_007', 'KeyError: 42')
+    assert 'ctg_007' in str(err) and 'KeyError: 42' in str(err)
+    back = pickle.loads(pickle.dumps(err))   # it has to cross a process boundary
+    assert back.ctg == 'ctg_007' and str(back) == str(err)
+
+
+def test_assign_winners_guarded_wraps_an_arbitrary_worker_exception(monkeypatch):
+    from types import SimpleNamespace
+    def boom(*_a, **_k):
+        raise KeyError('missing taxid')
+    monkeypatch.setattr(parse, 'get_winner', boom)
+    ctx = SimpleNamespace(expected_ident=90, min_donor_ident=90)
+    with pytest.raises(parse.ContigAssignmentError) as info:
+        parse._assign_winners_guarded(ctx, 'contig_A', {1, 2})
+    assert info.value.ctg == 'contig_A'
+    assert isinstance(info.value.__cause__, KeyError)
+
+
+def test_pool_task_reports_the_contig_when_the_worker_context_is_unusable(monkeypatch):
+    # the pool entry point reads the per-worker context; a failure inside it
+    # must still come back labelled with the contig
+    monkeypatch.setattr(parse, '_WORKER_CTX', None, raising=False)
+    with pytest.raises(parse.ContigAssignmentError, match="contig 'ctgX'"):
+        parse._assign_winners_task(('ctgX', {1}))

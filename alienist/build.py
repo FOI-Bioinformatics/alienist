@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import logging
 
+from alienist import cli_args
 from alienist import global_functions
 
 
@@ -25,7 +26,7 @@ def main(argv=None):
     argparser = argparse.ArgumentParser(description=software_description)
     argparser.add_argument('-i','--input',required=True,help='Path to UniProt sequence file (e.g. Swissprot: uniprot_sprot.fasta.gz')
     argparser.add_argument('-o','--output',required=True,help='Path to output Diamond database (e.g. uniprot.dmnd)')
-    argparser.add_argument('-t','--threads',required=False,default=None,type=int,help='Threads for diamond makedb (default: DIAMOND default)')
+    argparser.add_argument('-t','--threads',required=False,default=None,type=cli_args.positive_int,help='Threads for diamond makedb (default: DIAMOND default)')
     args = argparser.parse_args(argv)
 
     uniprot_sequence_file_path = args.input
