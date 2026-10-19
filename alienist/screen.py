@@ -173,8 +173,8 @@ def build_parser():
     argparser.add_argument('-s', '--metadata', required=True, help='Path to metadata database for the parse step (.sql/.dat/.tsv)')
     argparser.add_argument('-o', '--output', required=True, help='Path to output folder')
     argparser.add_argument('-b', '--basename', required=False, default='out', help='Basename for output files (default: "out")')
-    argparser.add_argument('-t', '--threads', required=False, default=None, type=int, help='Threads for DIAMOND, in both alignment passes (default: all cores)')
-    argparser.add_argument('--parse_threads', required=False, default=None, type=int, help='Worker processes for the parse steps. Separate from --threads because parse forks after loading the metadata database, so a DIAMOND-sized thread count can exhaust memory (default: parse\'s own default of 1)')
+    argparser.add_argument('-t', '--threads', required=False, default=None, type=cli_args.positive_int, help='Threads for DIAMOND, in both alignment passes (default: all cores)')
+    argparser.add_argument('--parse_threads', required=False, default=None, type=cli_args.positive_int, help='Worker processes for the parse steps. Separate from --threads because parse forks after loading the metadata database, so a DIAMOND-sized thread count can exhaust memory (default: parse\'s own default of 1)')
 
     argparser.add_argument('--fast_sensitivity', required=False, default='fast',
                            choices=('fast', 'default', 'mid-sensitive', 'sensitive', 'more-sensitive', 'very-sensitive', 'ultra-sensitive'),
@@ -182,17 +182,17 @@ def build_parser():
     argparser.add_argument('--sensitive_sensitivity', required=False, default='very-sensitive',
                            choices=('fast', 'default', 'mid-sensitive', 'sensitive', 'more-sensitive', 'very-sensitive', 'ultra-sensitive'),
                            help='Sensitivity for the second (insertion-region) pass (default: "very-sensitive")')
-    argparser.add_argument('--fast_max_target_seqs', required=False, default=25, type=int, help='max-target-seqs for the fast pass. Applies per tile (the fast pass tiles by default, see --fast_tile), so it approximates per-region coverage (default: 25)')
-    argparser.add_argument('--sensitive_max_target_seqs', required=False, default=25, type=int, help='max-target-seqs for the sensitive pass (default: 25)')
+    argparser.add_argument('--fast_max_target_seqs', required=False, default=25, type=cli_args.non_negative_int, help='max-target-seqs for the fast pass. Applies per tile (the fast pass tiles by default, see --fast_tile), so it approximates per-region coverage (default: 25)')
+    argparser.add_argument('--sensitive_max_target_seqs', required=False, default=25, type=cli_args.non_negative_int, help='max-target-seqs for the sensitive pass (default: 25)')
     argparser.add_argument('--fast_tile', required=False, default='auto', help='Tiling for the fast pass, passed to align --tile: an integer tile size, "auto", or "off". DIAMOND\'s hit cap is per query sequence, so without tiling a closed genome (one contig) would be capped to --fast_max_target_seqs hits in total (default: "auto")')
-    argparser.add_argument('--region_padding', required=False, default=0, type=int, help='Flanking bp added around each insertion region before the sensitive pass (default: 0)')
+    argparser.add_argument('--region_padding', required=False, default=0, type=cli_args.non_negative_int, help='Flanking bp added around each insertion region before the sensitive pass (default: 0)')
     argparser.add_argument('--metadata_format', required=False, default='auto', choices=('auto', 'uniprot_dat', 'uniprot_sql', 'tsv'), help='Metadata format passed to parse (default: auto)')
     argparser.add_argument('--do_not_split_id', required=False, default=False, action='store_true', help='Passed through to parse (see parse --help)')
     argparser.add_argument('--keep_intermediate', required=False, default=False, action='store_true', help='Keep the intermediate work directory (default: remove it)')
     argparser.add_argument('--sourmash_db', required=False, default=None, nargs='+', help='Optional: after the final parse, run "alienist classify" on the flagged regions against one or more sourmash nucleotide databases (e.g. GTDB + NCBI-viruses) to name foreign DNA with no protein hit (requires the "classify" extra)')
     argparser.add_argument('--no_composition_scan', required=False, default=False, action='store_true', help='Do not run the compositional anomaly scan in the final parse. By default screen (the thorough workflow) runs it to detect non-coding foreign DNA the protein search misses (default: run it)')
-    argparser.add_argument('--scaled', required=False, default=None, type=int, help='Passed to classify when --sourmash_db is given: query sketch scaled factor. Use 50 when the NCBI-viruses database is included (default: classify\'s default)')
-    argparser.add_argument('--ksize', required=False, default=None, type=int, help='Passed to classify when --sourmash_db is given: sourmash k-mer size; must match the database (default: classify\'s default)')
+    argparser.add_argument('--scaled', required=False, default=None, type=cli_args.positive_int, help='Passed to classify when --sourmash_db is given: query sketch scaled factor. Use 50 when the NCBI-viruses database is included (default: classify\'s default)')
+    argparser.add_argument('--ksize', required=False, default=None, type=cli_args.positive_int, help='Passed to classify when --sourmash_db is given: sourmash k-mer size; must match the database (default: classify\'s default)')
 
     # every parse option screen forwards, declared from the shared definition and
     # defaulted to "unset" so only explicit choices are passed through
@@ -325,11 +325,13 @@ def _run_pipeline(args, fast_database, workdir):
         log.info('No unidentified insertion regions; skipping the sensitive second pass')
 
     ### Merge alignments (fast pass + remapped sensitive hits)
-    shutil.copyfile(pass1_blast, merged_blast)
-    if remapped_rows:
-        with open(merged_blast, 'a') as fo:
-            for row in remapped_rows:
-                fo.write('\t'.join(row) + '\n')
+    # assembled in a temporary file and moved into place, so an interrupted run
+    # cannot leave a merged.blast holding only the fast-pass rows
+    with global_functions.atomic_write(merged_blast) as fo:
+        with open(pass1_blast) as src:
+            shutil.copyfileobj(src, fo)
+        for row in remapped_rows:
+            fo.write('\t'.join(row) + '\n')
 
     ### Final analysis on the merged alignments
     log.info('Final analysis on the merged alignments')

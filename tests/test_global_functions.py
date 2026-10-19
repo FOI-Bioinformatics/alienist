@@ -626,3 +626,135 @@ def test_overlaps_any_matches_a_linear_scan():
 
 def test_overlaps_any_on_an_empty_set():
     assert gf.overlaps_any([], 1, 100) is False
+
+
+# ---- statistics guards (audit 2026-10-12, step 2) --------------------------
+
+def test_insertion_confidence_zero_weights_do_not_divide_by_zero(monkeypatch):
+    # a calibration that zeroes every present weight used to raise
+    # ZeroDivisionError at the wsum division
+    params = dict(gf.STAT_PARAMS)
+    params.update({'confidence_weight_taxonomy': 0.0, 'confidence_weight_quality': 0.0})
+    monkeypatch.setattr(gf, 'STAT_PARAMS', params)
+    assert gf.insertion_confidence(95.0, 0.9, None, None, 1.0) == (0.0, 'low', 0, '')
+
+
+def test_insertion_confidence_non_positive_saturate_drops_the_signal(monkeypatch):
+    params = dict(gf.STAT_PARAMS)
+    params.update({'gc_deviation_saturate': 0.0, 'tetra_z_saturate': 0.0})
+    monkeypatch.setattr(gf, 'STAT_PARAMS', params)
+    score, _label, n, evidence = gf.insertion_confidence(95.0, 0.9, 0.12, 4.0, 1.0)
+    assert 'composition' not in evidence and n == 2 and 0 <= score <= 1
+
+
+def test_insertion_confidence_all_none_is_low_with_no_evidence():
+    assert gf.insertion_confidence(None, None, None, None, None) == (0.0, 'low', 0, '')
+
+
+def test_unambiguous_length_counts_non_n_bases():
+    assert gf.unambiguous_length('ACGTNNnn') == 4
+    assert gf.unambiguous_length('NNNN') == 0
+    assert gf.unambiguous_length('') == 0
+
+
+def test_robust_location_scale_falls_back_to_sd_when_mad_is_zero():
+    # more than half identical -> MAD 0; the SD fallback still yields a scale
+    loc, scale = gf._robust_location_scale([1.0, 1.0, 1.0, 1.0, 1.0, 5.0])
+    assert scale > 0 and loc != 1.0
+    loc, scale = gf._robust_location_scale([2.0, 2.0, 2.0])
+    assert scale == 0 and loc == 2.0
+
+
+def test_tetra_zscore_scores_an_atypical_insert_on_a_mostly_uniform_host():
+    # Host: twelve identical 1 kb chunks plus one odd chunk, so the MAD of the
+    # chunk-to-host distances is exactly zero. The previous implementation then
+    # returned 0.0 for ANY insert; with the SD fallback an insert of very different
+    # tetranucleotide structure is scored as an outlier.
+    import random
+    def dna(seed, n):
+        return ''.join(random.Random(seed).choices('ACGT', k=n))
+    chunk = dna(11, 1000)
+    host = chunk * 12 + dna(12, 1000)
+    structured = 'ACGTTGCA' * 125
+    z = gf.tetranucleotide_zscore(structured, host)
+    assert z is not None and z > 3.0, z
+    # the dominant chunk itself stays typical (below the saturate threshold)
+    assert abs(gf.tetranucleotide_zscore(chunk, host)) < 3.0
+
+
+def test_validate_calibration_accepts_the_shipped_parameters():
+    assert gf.validate_calibration(gf.STAT_PARAMS) == []
+    assert gf.validate_calibration(gf._STAT_DEFAULTS) == []
+
+
+def test_validate_calibration_reports_each_class_of_problem():
+    bad = dict(gf._STAT_DEFAULTS)
+    bad.update({'confidence_weight_taxonomy': 0.0, 'confidence_weight_composition': 0.0,
+                'confidence_weight_quality': 0.0, 'gc_deviation_saturate': 0.0,
+                'confidence_medium': 0.9, 'confidence_high': 0.5, 'composition_fdr': 1.5,
+                'region_tsd_bonus': -0.1})
+    keys = {k for k, _m in gf.validate_calibration(bad)}
+    assert {'confidence_weight_taxonomy', 'gc_deviation_saturate', 'confidence_medium',
+            'composition_fdr', 'region_tsd_bonus'} <= keys
+
+
+def _load_with_overlay(tmp_path, monkeypatch, text):
+    overlay = tmp_path / 'calibration.json'
+    overlay.write_text(text)
+    monkeypatch.setenv('ALIENIST_CALIBRATION', str(overlay))
+    return gf._load_calibration()
+
+
+def test_calibration_loader_ignores_a_non_object_file_with_a_warning(tmp_path, monkeypatch, capsys):
+    # a top-level list used to raise AttributeError on .items() at import time
+    values = _load_with_overlay(tmp_path, monkeypatch, '[1, 2, 3]')
+    assert values['confidence_high'] == gf.STAT_PARAMS['confidence_high']
+    assert 'not a JSON object' in capsys.readouterr().err
+
+
+def test_calibration_loader_warns_on_unknown_keys(tmp_path, monkeypatch, capsys):
+    values = _load_with_overlay(tmp_path, monkeypatch, '{"confidense_high": 0.9}')
+    assert 'confidense_high' not in values
+    assert "unknown parameter 'confidense_high'" in capsys.readouterr().err
+
+
+def test_calibration_loader_rejects_non_finite_numbers(tmp_path, monkeypatch, capsys):
+    values = _load_with_overlay(tmp_path, monkeypatch, '{"region_high": NaN, "region_medium": -Infinity}')
+    assert values['region_high'] == gf.STAT_PARAMS['region_high']
+    assert values['region_medium'] == gf.STAT_PARAMS['region_medium']
+    assert 'not a finite number' in capsys.readouterr().err
+
+
+def test_calibration_loader_resets_an_inconsistent_threshold_pair(tmp_path, monkeypatch, capsys):
+    # medium above high: the offending key is reset to its default, with a warning
+    values = _load_with_overlay(tmp_path, monkeypatch, '{"confidence_medium": 0.95}')
+    assert values['confidence_medium'] == gf._STAT_DEFAULTS['confidence_medium']
+    assert 'reset to default' in capsys.readouterr().err
+
+
+def test_calibration_loader_resets_zero_weights(tmp_path, monkeypatch, capsys):
+    text = ('{"confidence_weight_taxonomy": 0, "confidence_weight_composition": 0, '
+            '"confidence_weight_quality": 0}')
+    values = _load_with_overlay(tmp_path, monkeypatch, text)
+    assert values['confidence_weight_taxonomy'] == gf._STAT_DEFAULTS['confidence_weight_taxonomy']
+    assert 'sum to 0' in capsys.readouterr().err
+# ---- atomic_write -----------------------------------------------------------
+
+def test_atomic_write_moves_the_file_into_place_on_success(tmp_path):
+    target = tmp_path / 'out.tsv'
+    with gf.atomic_write(str(target)) as fo:
+        fo.write('a\tb\n')
+        assert not target.exists(), 'target must not appear before the write completes'
+    assert target.read_text() == 'a\tb\n'
+    assert [p.name for p in tmp_path.iterdir()] == ['out.tsv'], 'no temporary file left behind'
+
+
+def test_atomic_write_leaves_no_partial_file_on_error(tmp_path):
+    target = tmp_path / 'out.tsv'
+    target.write_text('previous complete output\n')
+    with __import__('pytest').raises(RuntimeError):
+        with gf.atomic_write(str(target)) as fo:
+            fo.write('half a row')
+            raise RuntimeError('simulated crash mid-write')
+    assert target.read_text() == 'previous complete output\n', 'the old file is untouched'
+    assert [p.name for p in tmp_path.iterdir()] == ['out.tsv'], 'the temporary file is removed'
