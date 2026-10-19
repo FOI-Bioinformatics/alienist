@@ -358,7 +358,7 @@ def main(argv=None):
         },
     }
     try:
-        with open(alignment_output_path + '.align_info.json', 'w') as fo:
+        with global_functions.atomic_write(alignment_output_path + '.align_info.json') as fo:
             json.dump(align_info, fo, indent=2)
     except OSError as exc:
         log.warning(f'could not write alignment provenance sidecar: {exc}')

@@ -290,11 +290,13 @@ def main(argv=None):
         log.info('No unidentified insertion regions; skipping the sensitive second pass')
 
     ### Merge alignments (fast pass + remapped sensitive hits)
-    shutil.copyfile(pass1_blast, merged_blast)
-    if remapped_rows:
-        with open(merged_blast, 'a') as fo:
-            for row in remapped_rows:
-                fo.write('\t'.join(row) + '\n')
+    # assembled in a temporary file and moved into place, so an interrupted run
+    # cannot leave a merged.blast holding only the fast-pass rows
+    with global_functions.atomic_write(merged_blast) as fo:
+        with open(pass1_blast) as src:
+            shutil.copyfileobj(src, fo)
+        for row in remapped_rows:
+            fo.write('\t'.join(row) + '\n')
 
     ### Final analysis on the merged alignments
     log.info('Final analysis on the merged alignments')

@@ -1794,12 +1794,9 @@ def main(argv=None):
     print('Large insertions (identified sequence):  '+str(num_large_ins_called_identified))
 
 
-    ### Write output
-    # init outdir
-    if not os.path.exists(output_path):         os.makedirs(output_path)
-
+    ### Write output (the output directory was created and validated up front)
     ## Write summary
-    with open(output_path+'/'+output_basename+'.calls_overview.tsv','w') as nf:
+    with global_functions.atomic_write(os.path.join(output_path, output_basename + '.calls_overview.tsv')) as nf:
         writeArr = []
         writeArr.append('Number of calls:')
         writeArr.append('Short deletions:\t'+str(num_small_dels_called))
@@ -1812,7 +1809,7 @@ def main(argv=None):
 
     ## Write unidentified large-insertion regions (ROIs for the two-pass "screen" workflow)
     if emit_ins_regions:
-        with open(output_path+'/'+output_basename+'.ins_regions.tsv','w') as nf_regions:
+        with global_functions.atomic_write(os.path.join(output_path, output_basename + '.ins_regions.tsv')) as nf_regions:
             nf_regions.write('\t'.join(['contig','start','end'])+'\n')
             for ctg,assignment_data in ctgs_organisms_assignments_data.items():
                 for INS in assignment_data.get('INS_large',[]):
@@ -1851,10 +1848,10 @@ def main(argv=None):
         ctx, ctgs_organisms_assignments_data, lineages_data, swissprot_data,
         query_sequences, host_codon_ref, foreign_rank_threshold)
     for _path, _cols, _rows in (
-            (output_path+'/'+output_basename+'.query.tsv', _outputs.query_columns, _outputs.query_rows),
-            (output_path+'/'+output_basename+'.ins.tsv', _outputs.ins_columns, _outputs.ins_rows),
-            (output_path+'/'+output_basename+'.query_conflicts.tsv', _outputs.conflict_columns, _outputs.conflict_rows)):
-        with open(_path, 'w') as _fo:
+            (os.path.join(output_path, output_basename + '.query.tsv'), _outputs.query_columns, _outputs.query_rows),
+            (os.path.join(output_path, output_basename + '.ins.tsv'), _outputs.ins_columns, _outputs.ins_rows),
+            (os.path.join(output_path, output_basename + '.query_conflicts.tsv'), _outputs.conflict_columns, _outputs.conflict_rows)):
+        with global_functions.atomic_write(_path) as _fo:
             _fo.write('\t'.join(map(str, _cols))+'\n')
             for _row in _rows:
                 _fo.write('\t'.join(map(str, _row))+'\n')
@@ -1931,7 +1928,7 @@ def main(argv=None):
                     w['anomalous'] = False
             n_anom = sum(1 for w in pooled if w['anomalous'])
             n_untestable = sum(1 for _, reason, _ in per_contig if reason != 'ok')
-            with open(output_path+'/'+output_basename+'.composition.tsv','w') as nf_comp:
+            with global_functions.atomic_write(os.path.join(output_path, output_basename + '.composition.tsv')) as nf_comp:
                 header = ['contig','start','end','gc','gc_z','tetra_dev','tetra_z','score',
                           'p_value','q_value','anomalous','overlaps_foreign_ins','overlaps_mobility','tier','reason']
                 nf_comp.write('\t'.join(header)+'\n')
@@ -2005,7 +2002,7 @@ def main(argv=None):
     if emit_foreign_regions:
         region_rows, summary_foreign_regions = call_foreign_regions(
             region_features, ctg_host_info, region_merge_gap=region_merge_gap)
-        with open(output_path+'/'+output_basename+'.foreign_regions.tsv','w') as nf_fr:
+        with global_functions.atomic_write(os.path.join(output_path, output_basename + '.foreign_regions.tsv')) as nf_fr:
             nf_fr.write('\t'.join(FOREIGN_REGION_COLUMNS)+'\n')
             for row in region_rows:
                 nf_fr.write('\t'.join(map(str,row))+'\n')
@@ -2013,7 +2010,7 @@ def main(argv=None):
               f' -> {output_basename}.foreign_regions.tsv')
 
     ## Write calls (INS/DEL; large identified insertions are reported separately in .ins.tsv)
-    with open(output_path+'/'+output_basename+'.calls.tsv','w') as nf:
+    with global_functions.atomic_write(os.path.join(output_path, output_basename + '.calls.tsv')) as nf:
         # header
         header = ['contig','type','coord_system','start','end','length','within_protein']
         nf.write('\t'.join(map(str,header))+'\n')
@@ -2040,7 +2037,7 @@ def main(argv=None):
                 nf.write('\t'.join(map(str,row))+'\n')
 
     ## Write a human-readable run summary
-    with open(output_path+'/'+output_basename+'.summary.txt','w') as nf:
+    with global_functions.atomic_write(os.path.join(output_path, output_basename + '.summary.txt')) as nf:
         nf.write(render_run_summary(
             output_basename, num_contigs, summary_organism_numBP,
             summary_organism_contigs, summary_num_conflict_contigs,
@@ -2048,7 +2045,7 @@ def main(argv=None):
             emit_foreign_regions=emit_foreign_regions))
 
     ## Write a provenance manifest
-    with open(output_path+'/'+output_basename+'.run_info.json','w') as nf:
+    with global_functions.atomic_write(os.path.join(output_path, output_basename + '.run_info.json')) as nf:
         # ingest the alignment's provenance sidecar (written by `alienist align`) if it
         # sits next to the alignment file, so the manifest reproduces the DIAMOND step
         align_info = None

@@ -738,3 +738,23 @@ def test_calibration_loader_resets_zero_weights(tmp_path, monkeypatch, capsys):
     values = _load_with_overlay(tmp_path, monkeypatch, text)
     assert values['confidence_weight_taxonomy'] == gf._STAT_DEFAULTS['confidence_weight_taxonomy']
     assert 'sum to 0' in capsys.readouterr().err
+# ---- atomic_write -----------------------------------------------------------
+
+def test_atomic_write_moves_the_file_into_place_on_success(tmp_path):
+    target = tmp_path / 'out.tsv'
+    with gf.atomic_write(str(target)) as fo:
+        fo.write('a\tb\n')
+        assert not target.exists(), 'target must not appear before the write completes'
+    assert target.read_text() == 'a\tb\n'
+    assert [p.name for p in tmp_path.iterdir()] == ['out.tsv'], 'no temporary file left behind'
+
+
+def test_atomic_write_leaves_no_partial_file_on_error(tmp_path):
+    target = tmp_path / 'out.tsv'
+    target.write_text('previous complete output\n')
+    with __import__('pytest').raises(RuntimeError):
+        with gf.atomic_write(str(target)) as fo:
+            fo.write('half a row')
+            raise RuntimeError('simulated crash mid-write')
+    assert target.read_text() == 'previous complete output\n', 'the old file is untouched'
+    assert [p.name for p in tmp_path.iterdir()] == ['out.tsv'], 'the temporary file is removed'
