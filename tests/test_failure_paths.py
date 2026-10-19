@@ -420,3 +420,96 @@ def test_sequential_parse_failure_names_the_contig(tmp_path, monkeypatch):
     with pytest.raises(parse.ContigAssignmentError, match="contig 'ctg1'"):
         parse.main(['-i', str(blast), '-s', str(meta), '-o', str(tmp_path / 'out'), '-b', 'x',
                     '--metadata_format', 'tsv'])
+
+
+# ---- alignment provenance staleness (audit step 7) ----------------------------
+
+def test_alignment_provenance_status_classification():
+    from alienist import provenance as prov
+    actual = {'sha256': 'a' * 64, 'size_bytes': 10}
+    assert prov.alignment_provenance_status(None, actual)[0] == 'absent'
+    assert prov.alignment_provenance_status([], actual)[0] == 'unreadable'
+    assert prov.alignment_provenance_status({'alignment_output': {'sha256': 'a' * 64}}, actual)[0] == 'matched'
+    assert prov.alignment_provenance_status({'alignment_output': {'sha256': 'b' * 64}}, actual)[0] == 'stale'
+    # checksum skipped for size on one side: fall back to the size
+    assert prov.alignment_provenance_status({'alignment_output': {'sha256': None, 'size_bytes': 10}}, actual)[0] == 'matched'
+    assert prov.alignment_provenance_status({'alignment_output': {'sha256': None, 'size_bytes': 11}}, actual)[0] == 'stale'
+    assert prov.alignment_provenance_status({'alignment_output': {}}, actual)[0] == 'unverified'
+
+
+def _parse_with_sidecar(tmp_path, sidecar_text):
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    blast = tmp_path / 'aln.blast'
+    blast.write_text('\n'.join(_host_rows()) + '\n')
+    if sidecar_text is not None:
+        (tmp_path / 'aln.blast.align_info.json').write_text(sidecar_text)
+    meta = tmp_path / 'meta.tsv'
+    meta.write_text('\n'.join([META_HEADER, f'HOSTP\t100\tHost\t{ECO}\t80',
+                               f'FOREIGNP\t200\tForeign\t{BAC}\t40']) + '\n')
+    out = tmp_path / 'out'
+    rc = parse.main(['-i', str(blast), '-s', str(meta), '-o', str(out), '-b', 'x',
+                     '--metadata_format', 'tsv'])
+    assert rc == 0
+    import json as _json
+    return _json.load(open(out / 'x.run_info.json'))
+
+
+def test_run_info_flags_a_stale_alignment_sidecar(tmp_path, capsys):
+    # the sidecar describes a different alignment (regenerated after it was written)
+    import json as _json
+    stale = _json.dumps({'tool': 'alienist align', 'diamond_version': '2.1.9',
+                         'alignment_output': {'sha256': 'f' * 64, 'size_bytes': 1}})
+    info = _parse_with_sidecar(tmp_path, stale)
+    assert info['alignment_provenance_status'] == 'stale'
+    assert info['alignment_provenance']['diamond_version'] == '2.1.9', 'still recorded, but flagged'
+    assert 'stale' in capsys.readouterr().err
+
+
+def test_run_info_marks_a_matching_sidecar_as_matched(tmp_path):
+    import hashlib, json as _json
+    blast = tmp_path / 'aln.blast'
+    blast.write_text('\n'.join(_host_rows()) + '\n')
+    digest = hashlib.sha256(blast.read_bytes()).hexdigest()
+    good = _json.dumps({'tool': 'alienist align', 'alignment_output': {'sha256': digest}})
+    info = _parse_with_sidecar(tmp_path, good)
+    assert info['alignment_provenance_status'] == 'matched'
+
+
+def test_run_info_marks_an_absent_or_unreadable_sidecar(tmp_path, capsys):
+    info = _parse_with_sidecar(tmp_path, None)
+    assert info['alignment_provenance_status'] == 'absent' and info['alignment_provenance'] is None
+    info = _parse_with_sidecar(tmp_path / 'b', '{not json')
+    assert info['alignment_provenance_status'] == 'unreadable'
+    assert 'could not be read' in capsys.readouterr().err
+
+
+def test_screen_writes_a_provenance_sidecar_for_the_merged_alignment(tmp_path, monkeypatch):
+    # the final parse looked for merged.blast.align_info.json, which nothing
+    # wrote, so screen's run_info always carried alignment_provenance: null
+    import json as _json
+    import os as _os
+    q, d, s, out = _screen_inputs(tmp_path)
+    seen = {}
+
+    def fake_run_module(module, module_args):
+        if module == 'align':
+            o = module_args[module_args.index('-o') + 1]
+            open(o, 'w').close()
+            with open(o + '.align_info.json', 'w') as fo:
+                _json.dump({'tool': 'alienist align', 'diamond_version': '2.1.9',
+                            'alignment_output': {'sha256': None, 'size_bytes': 0}}, fo)
+        elif module == 'parse':
+            _os.makedirs(module_args[module_args.index('-o') + 1], exist_ok=True)
+            merged = module_args[module_args.index('-i') + 1]
+            if merged.endswith('merged.blast'):
+                seen['sidecar'] = _json.load(open(merged + '.align_info.json'))
+        return _Fake(0)
+
+    monkeypatch.setattr(screen_mod, '_run_module', fake_run_module)
+    assert screen_mod.main(['-q', str(q), '-d', str(d), '-s', str(s), '-o', str(out)]) == 0
+    sidecar = seen['sidecar']
+    assert sidecar['tool'] == 'alienist screen'
+    assert sidecar['diamond_version'] == '2.1.9'
+    assert [p['pass'] for p in sidecar['passes']] == ['fast'], 'no sensitive pass ran'
+    assert sidecar['passes'][0]['provenance']['diamond_version'] == '2.1.9'
+    assert sidecar['alignment_output']['sha256'] is not None

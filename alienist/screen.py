@@ -21,6 +21,7 @@ the coordinate helpers in global_functions; parse.py internals are unchanged.
 """
 
 import argparse
+import json
 import os
 import sys
 import subprocess
@@ -31,6 +32,7 @@ from Bio import SeqIO
 
 from alienist import cli_args
 from alienist import global_functions
+from alienist import provenance as provenance_module
 from alienist.classify import sourmash_available
 
 
@@ -49,6 +51,41 @@ PASSTHROUGH_PARSE_OPTIONS = cli_args.PASSTHROUGH_PARSE_OPTIONS
 def _run_module(module, module_args):
     """Run a alienist submodule as a subprocess; return the CompletedProcess."""
     return subprocess.run([sys.executable, '-m', 'alienist.' + module] + module_args)
+
+
+def _read_sidecar(alignment_path):
+    """The .align_info.json `align` wrote next to `alignment_path`, or None."""
+    cand = alignment_path + '.align_info.json'
+    if not os.path.exists(cand):
+        return None
+    try:
+        with open(cand) as fo:
+            return json.load(fo)
+    except (OSError, ValueError) as exc:
+        log.warning(f'could not read alignment provenance sidecar {cand}: {exc}')
+        return None
+
+
+def _write_merged_sidecar(merged_blast, pass1_blast, pass2_blast):
+    """Provenance sidecar for the merged alignment: its own checksum plus the
+    sidecars of the passes it was assembled from (pass 2 only when it ran)."""
+    passes = [{'pass': 'fast', 'alignment': pass1_blast, 'provenance': _read_sidecar(pass1_blast)}]
+    if pass2_blast is not None:
+        passes.append({'pass': 'sensitive', 'alignment': pass2_blast,
+                       'provenance': _read_sidecar(pass2_blast)})
+    first = next((p['provenance'] for p in passes if p['provenance']), None) or {}
+    info = {
+        'tool': 'alienist screen',
+        'timestamp_utc': provenance_module.utc_timestamp(),
+        'diamond_version': first.get('diamond_version'),
+        'alignment_output': provenance_module.file_provenance(merged_blast),
+        'passes': passes,
+    }
+    try:
+        with open(merged_blast + '.align_info.json', 'w') as fo:
+            json.dump(info, fo, indent=2)
+    except OSError as exc:
+        log.warning(f'could not write merged alignment provenance sidecar: {exc}')
 
 
 def _write_fasta(records, path):
@@ -332,6 +369,12 @@ def _run_pipeline(args, fast_database, workdir):
             shutil.copyfileobj(src, fo)
         for row in remapped_rows:
             fo.write('\t'.join(row) + '\n')
+
+    # a provenance sidecar for the merged file, so the final parse's run_info
+    # records how BOTH alignment passes were produced instead of finding no
+    # sidecar (align wrote pass1.blast.align_info.json / pass2.blast.align_info.json,
+    # names the final parse never looks for)
+    _write_merged_sidecar(merged_blast, pass1_blast, pass2_blast if remapped_rows else None)
 
     ### Final analysis on the merged alignments
     log.info('Final analysis on the merged alignments')
