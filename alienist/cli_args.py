@@ -139,6 +139,18 @@ PASSTHROUGH_FLAG_OPTIONS = tuple(name for name, _kw in _FLAG_OPTIONS)
 #: every dest screen forwards, in declaration order
 PASSTHROUGH_PARSE_OPTIONS = PASSTHROUGH_VALUE_OPTIONS + PASSTHROUGH_FLAG_OPTIONS
 
+#: the subset also forwarded to screen's FIRST parse (the fast pass). That parse
+#: exists only to emit the unidentified-insertion regions the sensitive pass
+#: re-aligns, and these are the options that decide which regions it emits:
+#: the identity thresholds govern which organism wins a range, and the size
+#: threshold which insertions count as large. Everything else (composition
+#: scan, region caller, taxonomy grading, LCA reporting) shapes the FINAL
+#: outputs only and is left to the final parse. Before 1.8 the first parse got
+#: none of these, so a user raising --expected_ident saw its regions chosen at
+#: parse's default.
+PASS1_PARSE_OPTIONS = ('expected_ident', 'min_donor_identity', 'min_ins_del_size')
+assert set(PASS1_PARSE_OPTIONS) <= set(PASSTHROUGH_VALUE_OPTIONS)
+
 
 def add_parse_passthrough_arguments(parser, defaults=True):
     """Declare the shared parse options on `parser`.
@@ -163,14 +175,23 @@ def add_parse_passthrough_arguments(parser, defaults=True):
     return parser
 
 
-def forwarded_parse_args(args):
-    """The `parse` command-line fragment for whatever the user set on `screen`."""
+def forwarded_parse_args(args, stage='final'):
+    """The `parse` command-line fragment for whatever the user set on `screen`.
+
+    stage='final' forwards every shared option; stage='pass1' only those in
+    PASS1_PARSE_OPTIONS (see its note)."""
+    if stage == 'final':
+        values, flags = PASSTHROUGH_VALUE_OPTIONS, PASSTHROUGH_FLAG_OPTIONS
+    elif stage == 'pass1':
+        values, flags = PASS1_PARSE_OPTIONS, ()
+    else:
+        raise ValueError(f'unknown forwarding stage {stage!r}')
     cmd = []
-    for name in PASSTHROUGH_VALUE_OPTIONS:
+    for name in values:
         value = getattr(args, name, None)
         if value is not None:
             cmd += ['--' + name, str(value)]
-    for name in PASSTHROUGH_FLAG_OPTIONS:
+    for name in flags:
         if getattr(args, name, False):
             cmd.append('--' + name)
     return cmd

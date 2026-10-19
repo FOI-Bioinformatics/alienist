@@ -6,6 +6,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+- `screen` forwards `--expected_ident`, `--min_donor_identity` and
+  `--min_ins_del_size` to its fast-pass parse as well as to the final one. The
+  fast-pass parse exists only to emit the unidentified-insertion regions the
+  sensitive pass re-aligns, and these three options decide which regions those
+  are; they were applied to the final analysis only, so the sensitive pass was
+  targeted at regions chosen with parse's defaults whatever the user asked for.
+  Runs that leave the three at their defaults are unchanged.
+
 ### Fixed
 - Numeric command-line options are range-checked. Every `type=int`/`type=float`
   option accepted any value: `--composition_step 0` crashed inside the
@@ -58,6 +67,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `ContigAssignmentError` (the original kept as the cause). Ctrl-C during the
   parallel phase terminates the workers and exits with status 130 instead of a
   traceback.
+- `screen` applies `--keep_intermediate` on failure too. The work directory was
+  removed only after a successful run, so every failed run left it behind.
+  It is now removed on failure unless `--keep_intermediate` is given, and a
+  message says so. When the fast pass emits regions but none can be extracted
+  from the query FASTA (contig names or coordinates do not match), `screen`
+  warns instead of silently skipping the sensitive pass.
 - The advisory mypy job actually checks the package. The `python_version = "3.10"`
   pin shipped in 1.7.3 applied to third-party stubs as well, so on Python 3.12
   mypy hit a syntax error inside numpy's stubs and stopped with "errors prevented
