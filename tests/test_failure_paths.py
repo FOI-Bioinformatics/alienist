@@ -402,3 +402,21 @@ def test_parse_crash_mid_write_leaves_no_truncated_output(tmp_path, monkeypatch)
     assert not any('.tmp.' in n for n in names), f'temporary files left behind: {names}'
     # the outputs completed before the crash are whole
     assert 'x.calls.tsv' in names and 'x.query.tsv' in names
+
+
+def test_sequential_parse_failure_names_the_contig(tmp_path, monkeypatch):
+    # end to end on the sequential path: a failure inside the per-contig
+    # assignment surfaces as ContigAssignmentError naming the contig. The pool
+    # path uses the same wrapper (its fork variant runs in the Linux CI matrix).
+    blast = tmp_path / 'aln.blast'
+    blast.write_text('\n'.join(_host_rows()) + '\n')
+    meta = tmp_path / 'meta.tsv'
+    meta.write_text('\n'.join([META_HEADER, f'HOSTP\t100\tHost\t{ECO}\t80',
+                               f'FOREIGNP\t200\tForeign\t{BAC}\t40']) + '\n')
+
+    def boom(*_a, **_k):
+        raise ZeroDivisionError('synthetic')
+    monkeypatch.setattr(parse, 'get_winner', boom)
+    with pytest.raises(parse.ContigAssignmentError, match="contig 'ctg1'"):
+        parse.main(['-i', str(blast), '-s', str(meta), '-o', str(tmp_path / 'out'), '-b', 'x',
+                    '--metadata_format', 'tsv'])

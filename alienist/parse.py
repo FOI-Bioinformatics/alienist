@@ -266,10 +266,34 @@ def _init_worker(ctx):
     _WORKER_CTX = ctx
 
 
+class ContigAssignmentError(RuntimeError):
+    """Per-contig organism assignment failed. Carries the contig name, which a
+    bare exception re-raised out of a worker pool does not."""
+
+    def __init__(self, ctg, message):
+        super().__init__(ctg, message)
+        self.ctg = ctg
+        self.message = message
+
+    def __str__(self):
+        return f'per-contig assignment failed for contig {self.ctg!r}: {self.message}'
+
+
 def _assign_winners_task(args_tuple):
     """Pool entry point: the task carries only the contig, not the context."""
     ctg, diamond_idxs = args_tuple
-    return _assign_winners_for_contig((_WORKER_CTX, ctg, diamond_idxs))
+    return _assign_winners_guarded(_WORKER_CTX, ctg, diamond_idxs)
+
+
+def _assign_winners_guarded(ctx, ctg, diamond_idxs):
+    """Run the per-contig assignment and name the contig in any failure. Used by
+    both the pool and the sequential path, so the error reads the same in both."""
+    try:
+        return _assign_winners_for_contig((ctx, ctg, diamond_idxs))
+    except ContigAssignmentError:
+        raise
+    except Exception as exc:
+        raise ContigAssignmentError(ctg, f'{type(exc).__name__}: {exc}') from exc
 
 
 def _assign_winners_for_contig(args_tuple):
@@ -1729,12 +1753,19 @@ def main(argv=None):
 
     if mp_context is not None:
         execution_mode = f'{start_method} x{num_threads}'
-        with mp_context.Pool(processes=num_threads,
-                             initializer=_init_worker, initargs=(ctx,)) as pool:
-            results = pool.imap_unordered(_assign_winners_task,
-                                          ((c, idxs) for c, idxs in ctg_diamond_idxs.items()),
-                                          chunksize=1)
-            completed = {ctg: data for ctg, data in results}
+        try:
+            with mp_context.Pool(processes=num_threads,
+                                 initializer=_init_worker, initargs=(ctx,)) as pool:
+                results = pool.imap_unordered(_assign_winners_task,
+                                              ((c, idxs) for c, idxs in ctg_diamond_idxs.items()),
+                                              chunksize=1)
+                completed = {ctg: data for ctg, data in results}
+        except KeyboardInterrupt:
+            # the `with` block has already terminated the workers; say so and
+            # exit with the conventional SIGINT status instead of a traceback
+            print('\nInterrupted; worker processes terminated. No output written.',
+                  file=sys.stderr)
+            return 130
         # imap_unordered yields in COMPLETION order, but every downstream writer
         # iterates this dict and Python preserves insertion order -- so inserting
         # as results arrived made .ins.tsv and .summary.txt come out in a
@@ -1746,7 +1777,7 @@ def main(argv=None):
         # Sequential (default, no overhead)
         execution_mode = 'sequential'
         for ctg,diamond_idxs in ctg_diamond_idxs.items():
-            _, data = _assign_winners_for_contig((ctx, ctg, diamond_idxs))
+            _, data = _assign_winners_guarded(ctx, ctg, diamond_idxs)
             ctgs_organisms_assignments_data[ctg] = data
 
     ### (1) Setup strategy to identify intra-protein insertions/deletions

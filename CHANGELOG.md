@@ -51,6 +51,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   temporary file in the same directory moved into place on success and removed
   on failure); a previous complete output is left untouched if the new run
   fails. Output content is unchanged.
+- A failure inside the per-contig organism assignment now names the contig. A
+  worker exception was re-raised out of the pool as the bare original error, so
+  with many contigs there was no way to tell which one had failed; the
+  sequential path behaved the same. Both paths wrap the failure in
+  `ContigAssignmentError` (the original kept as the cause). Ctrl-C during the
+  parallel phase terminates the workers and exits with status 130 instead of a
+  traceback.
 - The advisory mypy job actually checks the package. The `python_version = "3.10"`
   pin shipped in 1.7.3 applied to third-party stubs as well, so on Python 3.12
   mypy hit a syntax error inside numpy's stubs and stopped with "errors prevented
