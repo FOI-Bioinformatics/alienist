@@ -226,21 +226,38 @@ Closed without change (the exploration answered the audit's question):
 - The full-rule ruff sweep (logic families only) reported 69 items, all style-class (`dict()` calls, comprehension forms, `zip` strictness); none changed behaviour and none were adopted.
 - Property-based tests (step 11) were written (`tests/test_properties.py`, PR #70); the first run found F21.
 
-## 7. Remediation record (2026-10-12)
+## 7. Remediation record (2026-10-12, re-measured 2026-10-19)
 
-Measured after the fixes, on the branch heads (CI unavailable; local gate):
+All thirteen PRs (#58 to #69, and #71 replacing #70, which GitHub closed when its
+base branch was merged) were merged into `main` on 2026-10-19, each after its CI
+jobs passed on the branch head merged with the then-current `main`. Merging the
+changelog by keeping both sides left the Unreleased section mis-grouped, and the
+full suite on the merged `main` failed once in the new property test (F22 below);
+both were fixed in PR #72.
 
-| Check | Before | After |
+| Check | Before (2026-10-12) | After (merged `main`, 2026-10-19) |
 |---|---|---|
-| Tests | 413 passed, 6 skipped | 436 passed, 6 skipped on the stacked #59 + #70 head; about 60 new tests across the PRs |
-| Coverage, `download.py` | 52% | 95% |
-| ruff / mypy | clean | clean |
-| Goldens | byte-identical through PRs #58 to #67 | regenerated once, for F17 only (PR #68) |
-| Real-data suite (`ALIENIST_REALDATA=1`) | 5 passed, 1 skipped (no taxdump) | unchanged inputs; not rerun per PR |
-| Docker Linux matrix (3.10, 3.12) | 401 passed, 18 skipped | to rerun on the merged main |
-| Controlled benchmark re-parse (3 cases, main vs F11 branch) | 12 of 12 output files identical | |
+| Tests | 413 passed, 6 skipped in 55 s | 511 passed, 6 skipped in 37 s (89 s under coverage) |
+| Coverage | 87% overall | 91% overall |
+| Coverage, `download.py` | 52% | 96% |
+| ruff (F, B, ARG) / mypy | clean | clean, 21 files |
+| McCabe > 15 | 9 functions; `parse.main` 75 | 9 functions; `parse.main` 79 (worker-error wrapping and provenance status added to it) |
+| Broad `except` | 1 (download retry, annotated) | 2 (the same, plus the per-contig wrapper that re-raises as `ContigAssignmentError`) |
+| Package size | 8164 lines, `parse.py` 2109 | 8586 lines, `parse.py` 2172, `global_functions.py` 1195 |
+| Goldens | byte-identical | byte-identical after the F17 regeneration (PR #68); 16 passed |
+| Real-data suite (`ALIENIST_REALDATA=1`, benchmark Swiss-Prot) | 5 passed, 1 skipped (no taxdump) | 5 passed, 1 skipped |
+| Docker Linux matrix (3.10, 3.12; no DIAMOND in the container) | 401 passed, 18 skipped | 499 passed, 18 skipped on both |
+| Controlled benchmark re-parse (3 cases, main vs F11 branch) | 12 of 12 output files identical | not repeated after merge (F11 goldens unchanged) |
 
-Release note: F6 changes `screen` output for users who set the three forwarded
+| ID | Sev | Where | Symptom | Test | Status |
+|---|---|---|---|---|---|
+| F22 | S4 | `global_functions._robust_location_scale` | on a spread-free input whose `sum/n` rounds (three copies of 3.58e-239), the fallback reported the rounded mean as the location, so it was not one of the values; z-scores were already zero there, so no output changed | `test_properties.py::test_robust_location_scale_is_finite_and_non_negative` (hypothesis, found it after CI had passed), `test_robust_location_scale_keeps_the_exact_location_on_identical_values` | fixed, PR #72 |
+
+Still open: F19 (3 bp target-site-duplication minimum and its bonus; next
+recalibration) and the section 3.3 design gaps, of which the rest of the
+`parse.main` split was "only if time allows" and was not started.
+
+Release: F6 changes `screen` output for users who set the three forwarded
 options, F21 changes robust z-scores only on windows with identical values, and
-F17 changes test fixtures only. Under the plan's rule that is a
-minor version (1.8.0), not a patch.
+F17 changes test fixtures only. Under the plan's rule that is a minor version,
+released as 1.8.0 on 2026-10-19.

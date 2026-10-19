@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-10-19
+
 ### Changed
 - `screen` forwards `--expected_ident`, `--min_donor_identity` and
   `--min_ins_del_size` to its fast-pass parse as well as to the final one. The
@@ -707,7 +709,9 @@ findings were fixed across seven staged changes.
   `alienist` Python package replace the former names, with no backward-compatible
   aliases retained.
 
-[Unreleased]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.7.2...HEAD
+[Unreleased]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.8.0...HEAD
+[1.8.0]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.7.3...v1.8.0
+[1.7.3]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.7.2...v1.7.3
 [1.7.2]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.7.1...v1.7.2
 [1.7.1]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.6.0...v1.7.0
