@@ -21,6 +21,7 @@ the coordinate helpers in global_functions; parse.py internals are unchanged.
 """
 
 import argparse
+import json
 import os
 import sys
 import subprocess
@@ -31,6 +32,7 @@ from Bio import SeqIO
 
 from alienist import cli_args
 from alienist import global_functions
+from alienist import provenance as provenance_module
 from alienist.classify import sourmash_available
 
 
@@ -49,6 +51,41 @@ PASSTHROUGH_PARSE_OPTIONS = cli_args.PASSTHROUGH_PARSE_OPTIONS
 def _run_module(module, module_args):
     """Run a alienist submodule as a subprocess; return the CompletedProcess."""
     return subprocess.run([sys.executable, '-m', 'alienist.' + module] + module_args)
+
+
+def _read_sidecar(alignment_path):
+    """The .align_info.json `align` wrote next to `alignment_path`, or None."""
+    cand = alignment_path + '.align_info.json'
+    if not os.path.exists(cand):
+        return None
+    try:
+        with open(cand) as fo:
+            return json.load(fo)
+    except (OSError, ValueError) as exc:
+        log.warning(f'could not read alignment provenance sidecar {cand}: {exc}')
+        return None
+
+
+def _write_merged_sidecar(merged_blast, pass1_blast, pass2_blast):
+    """Provenance sidecar for the merged alignment: its own checksum plus the
+    sidecars of the passes it was assembled from (pass 2 only when it ran)."""
+    passes = [{'pass': 'fast', 'alignment': pass1_blast, 'provenance': _read_sidecar(pass1_blast)}]
+    if pass2_blast is not None:
+        passes.append({'pass': 'sensitive', 'alignment': pass2_blast,
+                       'provenance': _read_sidecar(pass2_blast)})
+    first = next((p['provenance'] for p in passes if p['provenance']), None) or {}
+    info = {
+        'tool': 'alienist screen',
+        'timestamp_utc': provenance_module.utc_timestamp(),
+        'diamond_version': first.get('diamond_version'),
+        'alignment_output': provenance_module.file_provenance(merged_blast),
+        'passes': passes,
+    }
+    try:
+        with open(merged_blast + '.align_info.json', 'w') as fo:
+            json.dump(info, fo, indent=2)
+    except OSError as exc:
+        log.warning(f'could not write merged alignment provenance sidecar: {exc}')
 
 
 def _write_fasta(records, path):
@@ -99,6 +136,23 @@ def pass2_align_args(args, regions_fasta, pass2_blast):
            '--max_target_seqs', str(args.sensitive_max_target_seqs)]
     if args.threads is not None:
         cmd += ['--threads', str(args.threads)]
+    return cmd
+
+
+def pass1_parse_args(args, pass1_blast, pass1_parse_dir):
+    """Command line for the fast-pass parse, whose only job is to emit the
+    unidentified-insertion regions for the sensitive pass. It skips the
+    composition scan (which re-runs with the full genome context in the final
+    parse; there is no --query here anyway) and forwards the options that decide
+    which regions are emitted (cli_args.PASS1_PARSE_OPTIONS). Pure/testable."""
+    cmd = ['-i', pass1_blast, '-s', args.metadata, '-o', pass1_parse_dir, '-b', 'p1',
+           '--emit_ins_regions', '--no_composition_scan',
+           '--metadata_format', args.metadata_format]
+    if args.do_not_split_id:
+        cmd.append('--do_not_split_id')
+    if args.parse_threads is not None:
+        cmd += ['--threads', str(args.parse_threads)]
+    cmd += cli_args.forwarded_parse_args(args, stage='pass1')
     return cmd
 
 
@@ -156,8 +210,8 @@ def build_parser():
     argparser.add_argument('-s', '--metadata', required=True, help='Path to metadata database for the parse step (.sql/.dat/.tsv)')
     argparser.add_argument('-o', '--output', required=True, help='Path to output folder')
     argparser.add_argument('-b', '--basename', required=False, default='out', help='Basename for output files (default: "out")')
-    argparser.add_argument('-t', '--threads', required=False, default=None, type=int, help='Threads for DIAMOND, in both alignment passes (default: all cores)')
-    argparser.add_argument('--parse_threads', required=False, default=None, type=int, help='Worker processes for the parse steps. Separate from --threads because parse forks after loading the metadata database, so a DIAMOND-sized thread count can exhaust memory (default: parse\'s own default of 1)')
+    argparser.add_argument('-t', '--threads', required=False, default=None, type=cli_args.positive_int, help='Threads for DIAMOND, in both alignment passes (default: all cores)')
+    argparser.add_argument('--parse_threads', required=False, default=None, type=cli_args.positive_int, help='Worker processes for the parse steps. Separate from --threads because parse forks after loading the metadata database, so a DIAMOND-sized thread count can exhaust memory (default: parse\'s own default of 1)')
 
     argparser.add_argument('--fast_sensitivity', required=False, default='fast',
                            choices=('fast', 'default', 'mid-sensitive', 'sensitive', 'more-sensitive', 'very-sensitive', 'ultra-sensitive'),
@@ -165,17 +219,17 @@ def build_parser():
     argparser.add_argument('--sensitive_sensitivity', required=False, default='very-sensitive',
                            choices=('fast', 'default', 'mid-sensitive', 'sensitive', 'more-sensitive', 'very-sensitive', 'ultra-sensitive'),
                            help='Sensitivity for the second (insertion-region) pass (default: "very-sensitive")')
-    argparser.add_argument('--fast_max_target_seqs', required=False, default=25, type=int, help='max-target-seqs for the fast pass. Applies per tile (the fast pass tiles by default, see --fast_tile), so it approximates per-region coverage (default: 25)')
-    argparser.add_argument('--sensitive_max_target_seqs', required=False, default=25, type=int, help='max-target-seqs for the sensitive pass (default: 25)')
+    argparser.add_argument('--fast_max_target_seqs', required=False, default=25, type=cli_args.non_negative_int, help='max-target-seqs for the fast pass. Applies per tile (the fast pass tiles by default, see --fast_tile), so it approximates per-region coverage (default: 25)')
+    argparser.add_argument('--sensitive_max_target_seqs', required=False, default=25, type=cli_args.non_negative_int, help='max-target-seqs for the sensitive pass (default: 25)')
     argparser.add_argument('--fast_tile', required=False, default='auto', help='Tiling for the fast pass, passed to align --tile: an integer tile size, "auto", or "off". DIAMOND\'s hit cap is per query sequence, so without tiling a closed genome (one contig) would be capped to --fast_max_target_seqs hits in total (default: "auto")')
-    argparser.add_argument('--region_padding', required=False, default=0, type=int, help='Flanking bp added around each insertion region before the sensitive pass (default: 0)')
+    argparser.add_argument('--region_padding', required=False, default=0, type=cli_args.non_negative_int, help='Flanking bp added around each insertion region before the sensitive pass (default: 0)')
     argparser.add_argument('--metadata_format', required=False, default='auto', choices=('auto', 'uniprot_dat', 'uniprot_sql', 'tsv'), help='Metadata format passed to parse (default: auto)')
     argparser.add_argument('--do_not_split_id', required=False, default=False, action='store_true', help='Passed through to parse (see parse --help)')
     argparser.add_argument('--keep_intermediate', required=False, default=False, action='store_true', help='Keep the intermediate work directory (default: remove it)')
     argparser.add_argument('--sourmash_db', required=False, default=None, nargs='+', help='Optional: after the final parse, run "alienist classify" on the flagged regions against one or more sourmash nucleotide databases (e.g. GTDB + NCBI-viruses) to name foreign DNA with no protein hit (requires the "classify" extra)')
     argparser.add_argument('--no_composition_scan', required=False, default=False, action='store_true', help='Do not run the compositional anomaly scan in the final parse. By default screen (the thorough workflow) runs it to detect non-coding foreign DNA the protein search misses (default: run it)')
-    argparser.add_argument('--scaled', required=False, default=None, type=int, help='Passed to classify when --sourmash_db is given: query sketch scaled factor. Use 50 when the NCBI-viruses database is included (default: classify\'s default)')
-    argparser.add_argument('--ksize', required=False, default=None, type=int, help='Passed to classify when --sourmash_db is given: sourmash k-mer size; must match the database (default: classify\'s default)')
+    argparser.add_argument('--scaled', required=False, default=None, type=cli_args.positive_int, help='Passed to classify when --sourmash_db is given: query sketch scaled factor. Use 50 when the NCBI-viruses database is included (default: classify\'s default)')
+    argparser.add_argument('--ksize', required=False, default=None, type=cli_args.positive_int, help='Passed to classify when --sourmash_db is given: sourmash k-mer size; must match the database (default: classify\'s default)')
 
     # every parse option screen forwards, declared from the shared definition and
     # defaulted to "unset" so only explicit choices are passed through
@@ -220,18 +274,35 @@ def main(argv=None):
             log.error(f'sourmash database(s) not found: {missing_dbs}')
             return 1
 
-    parse_threads_args = (['--threads', str(args.parse_threads)]
-                          if args.parse_threads is not None else [])
-    common_parse_format = ['--metadata_format', args.metadata_format]
-    if args.do_not_split_id:
-        common_parse_format += ['--do_not_split_id']
-
     if not os.path.exists(args.output):
         os.makedirs(args.output)
     workdir = os.path.join(args.output, args.basename + '_screen_work')
     if not os.path.exists(workdir):
         os.makedirs(workdir)
 
+    # the work directory's fate is decided here, on every exit path: it used to
+    # be removed only after a successful run, so a failed run left it behind
+    # regardless of --keep_intermediate
+    rc = 1
+    try:
+        rc = _run_pipeline(args, fast_database, workdir)
+    finally:
+        if args.keep_intermediate:
+            log.info(f'Intermediate files kept in: {workdir}')
+        elif rc == 0:
+            shutil.rmtree(workdir, ignore_errors=True)
+        else:
+            shutil.rmtree(workdir, ignore_errors=True)
+            log.info('Intermediate files removed; rerun with --keep_intermediate to inspect them')
+
+    if rc == 0:
+        log.info('Screening complete')
+    return rc
+
+
+def _run_pipeline(args, fast_database, workdir):
+    """The two-pass workflow proper. Returns the exit status; the caller owns the
+    work directory."""
     pass1_blast = os.path.join(workdir, 'pass1.blast')
     pass1_parse_dir = os.path.join(workdir, 'pass1_parse')
     regions_file = os.path.join(pass1_parse_dir, 'p1.ins_regions.tsv')
@@ -257,11 +328,7 @@ def main(argv=None):
 
     ### Parse pass 1 to assign organisms and emit unidentified-insertion regions
     log.info('Parsing fast pass and emitting candidate insertion regions')
-    # pass 1 only needs the candidate ROIs; skip the composition scan (it re-runs, with the
-    # full genome context, in the final parse) and it has no --query here anyway
-    rc = _run_module('parse', ['-i', pass1_blast, '-s', args.metadata, '-o', pass1_parse_dir,
-                               '-b', 'p1', '--emit_ins_regions', '--no_composition_scan']
-                     + common_parse_format + parse_threads_args).returncode
+    rc = _run_module('parse', pass1_parse_args(args, pass1_blast, pass1_parse_dir)).returncode
     if rc != 0:
         log.error('Parsing of the fast pass failed')
         return rc
@@ -286,15 +353,28 @@ def main(argv=None):
                 log.info(f'Sensitive pass produced {len(remapped_rows)} additional alignment(s)')
             else:
                 log.info('Sensitive pass produced no additional alignments (continuing with the fast-pass alignments)')
+        else:
+            # every region named a contig absent from the query, or lay outside it
+            log.warning(f'{len(regions)} insertion region(s) were emitted but none could be '
+                        'extracted from the query FASTA (contig names or coordinates do not '
+                        'match); skipping the sensitive second pass')
     else:
         log.info('No unidentified insertion regions; skipping the sensitive second pass')
 
     ### Merge alignments (fast pass + remapped sensitive hits)
-    shutil.copyfile(pass1_blast, merged_blast)
-    if remapped_rows:
-        with open(merged_blast, 'a') as fo:
-            for row in remapped_rows:
-                fo.write('\t'.join(row) + '\n')
+    # assembled in a temporary file and moved into place, so an interrupted run
+    # cannot leave a merged.blast holding only the fast-pass rows
+    with global_functions.atomic_write(merged_blast) as fo:
+        with open(pass1_blast) as src:
+            shutil.copyfileobj(src, fo)
+        for row in remapped_rows:
+            fo.write('\t'.join(row) + '\n')
+
+    # a provenance sidecar for the merged file, so the final parse's run_info
+    # records how BOTH alignment passes were produced instead of finding no
+    # sidecar (align wrote pass1.blast.align_info.json / pass2.blast.align_info.json,
+    # names the final parse never looks for)
+    _write_merged_sidecar(merged_blast, pass1_blast, pass2_blast if remapped_rows else None)
 
     ### Final analysis on the merged alignments
     log.info('Final analysis on the merged alignments')
@@ -310,13 +390,6 @@ def main(argv=None):
         if rc != 0:
             log.warning('Nucleotide-layer classification failed (continuing); see messages above')
 
-    ## cleanup
-    if not args.keep_intermediate:
-        shutil.rmtree(workdir, ignore_errors=True)
-    else:
-        log.info(f'Intermediate files kept in: {workdir}')
-
-    log.info('Screening complete')
     return 0
 
 

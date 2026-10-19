@@ -267,3 +267,112 @@ def test_region_padding_widens_the_extracted_regions():
     padded, _ = gf.extract_regions(seqs, [('ctg1', 100, 200)], padding=50)
     assert len(padded[0][1]) > len(plain[0][1])
     assert len(padded[0][1]) == len(plain[0][1]) + 100    # 50 either side
+
+
+# ---- the fast-pass parse (audit 2026-10-12, step 6) -------------------------
+#
+# The first parse received none of the forwarded options, so the regions it
+# emitted for the sensitive pass were chosen at parse's defaults whatever the
+# user asked for.
+
+def test_pass1_parse_forwards_the_region_deciding_options():
+    from alienist import cli_args
+    args = _args(expected_ident=80.0, min_donor_identity=60.0, min_ins_del_size=300,
+                 parse_threads=3, composition_fdr=0.01, taxdump='/tax', no_foreign_regions=True)
+    cmd = screen_mod.pass1_parse_args(args, 'p1.blast', 'p1dir')
+    assert cmd[cmd.index('--expected_ident') + 1] == '80.0'
+    assert cmd[cmd.index('--min_donor_identity') + 1] == '60.0'
+    assert cmd[cmd.index('--min_ins_del_size') + 1] == '300'
+    assert cmd[cmd.index('--threads') + 1] == '3'
+    assert '--emit_ins_regions' in cmd and '--no_composition_scan' in cmd
+    # final-only options stay out of the fast pass
+    for final_only in ('--composition_fdr', '--taxdump', '--no_foreign_regions', '--query'):
+        assert final_only not in cmd, final_only
+    assert set(cli_args.PASS1_PARSE_OPTIONS) <= set(cli_args.PASSTHROUGH_VALUE_OPTIONS)
+
+
+def test_pass1_parse_forwards_nothing_extra_by_default():
+    cmd = screen_mod.pass1_parse_args(_args(), 'p1.blast', 'p1dir')
+    assert cmd == ['-i', 'p1.blast', '-s', 'meta.tsv', '-o', 'p1dir', '-b', 'p1',
+                   '--emit_ins_regions', '--no_composition_scan', '--metadata_format', 'auto']
+
+
+def test_forwarded_parse_args_rejects_an_unknown_stage():
+    from alienist import cli_args
+    with pytest.raises(ValueError, match='stage'):
+        cli_args.forwarded_parse_args(_args(), stage='pass3')
+
+
+# ---- main(): zero-ROI branch and work-directory lifecycle --------------------
+
+class _Fake:
+    def __init__(self, rc):
+        self.returncode = rc
+
+
+def _screen_inputs(tmp_path):
+    q = tmp_path / 'q.fasta'; q.write_text('>ctg1\n' + 'ACGT' * 50 + '\n')
+    d = tmp_path / 'db.dmnd'; d.write_text('x')
+    s = tmp_path / 'meta.tsv'; s.write_text('id\n')
+    return q, d, s, tmp_path / 'out'
+
+
+def test_zero_regions_skips_the_sensitive_pass_but_still_runs_the_final_parse(tmp_path, monkeypatch):
+    q, d, s, out = _screen_inputs(tmp_path)
+    calls = []
+
+    def fake_run_module(module, module_args):
+        calls.append((module, list(module_args)))
+        if module == 'align':
+            open(module_args[module_args.index('-o') + 1], 'w').close()
+        elif module == 'parse':
+            import os as _os
+            _os.makedirs(module_args[module_args.index('-o') + 1], exist_ok=True)
+            # the fast-pass parse writes no ins_regions file at all
+        return _Fake(0)
+
+    monkeypatch.setattr(screen_mod, '_run_module', fake_run_module)
+    rc = screen_mod.main(['-q', str(q), '-d', str(d), '-s', str(s), '-o', str(out)])
+    assert rc == 0
+    assert [m for m, _ in calls] == ['align', 'parse', 'parse'], calls
+    final = calls[-1][1]
+    assert final[final.index('-i') + 1].endswith('merged.blast')
+    assert '--query' in final
+    assert not (out / 'out_screen_work').exists(), 'workdir removed after success'
+
+
+def test_failed_run_removes_the_workdir_unless_kept(tmp_path, monkeypatch):
+    q, d, s, out = _screen_inputs(tmp_path)
+    monkeypatch.setattr(screen_mod, '_run_module', lambda m, a: _Fake(1))
+    rc = screen_mod.main(['-q', str(q), '-d', str(d), '-s', str(s), '-o', str(out)])
+    assert rc == 1
+    assert not (out / 'out_screen_work').exists(), 'a failed run used to leave the workdir behind'
+
+    rc = screen_mod.main(['-q', str(q), '-d', str(d), '-s', str(s), '-o', str(out), '--keep_intermediate'])
+    assert rc == 1
+    assert (out / 'out_screen_work').is_dir()
+
+
+def test_regions_that_cannot_be_extracted_are_warned_about(tmp_path, monkeypatch, caplog):
+    import logging
+    q, d, s, out = _screen_inputs(tmp_path)
+    calls = []
+
+    def fake_run_module(module, module_args):
+        calls.append(module)
+        if module == 'align':
+            open(module_args[module_args.index('-o') + 1], 'w').close()
+        elif module == 'parse' and calls.count('parse') == 1:
+            import os as _os
+            outdir = module_args[module_args.index('-o') + 1]
+            _os.makedirs(outdir, exist_ok=True)
+            with open(_os.path.join(outdir, 'p1.ins_regions.tsv'), 'w') as fo:
+                fo.write('contig\tstart\tend\nno_such_contig\t5\t50\n')
+        return _Fake(0)
+
+    monkeypatch.setattr(screen_mod, '_run_module', fake_run_module)
+    with caplog.at_level(logging.WARNING):
+        rc = screen_mod.main(['-q', str(q), '-d', str(d), '-s', str(s), '-o', str(out)])
+    assert rc == 0
+    assert calls == ['align', 'parse', 'parse'], 'no sensitive align without extractable regions'
+    assert any('none could be extracted' in r.message for r in caplog.records)

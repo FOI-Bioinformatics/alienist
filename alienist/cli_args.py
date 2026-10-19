@@ -20,7 +20,40 @@ therefore declares them with `None`/`False` and forwards what the user set.
 """
 
 
+import argparse
+
 from alienist import taxonomy as taxonomy_module
+
+
+# ---- numeric argparse types ---------------------------------------------------
+# argparse's bare `type=int` accepts any integer, so `--composition_step 0` used
+# to crash deep inside the composition scan and `--threads 0` silently ran
+# sequentially. These validators reject out-of-range values at the command line
+# with a message that names the option.
+
+def _bounded(parse, lo=None, hi=None, lo_open=False, hi_open=False, kind='number'):
+    def convert(text):
+        try:
+            value = parse(text)
+        except (TypeError, ValueError):
+            raise argparse.ArgumentTypeError(f'expected {kind}, got {text!r}') from None
+        if value != value:  # NaN
+            raise argparse.ArgumentTypeError(f'expected {kind}, got {text!r}')
+        if lo is not None and (value < lo or (lo_open and value == lo)):
+            raise argparse.ArgumentTypeError(f'must be {">" if lo_open else ">="} {lo}, got {text!r}')
+        if hi is not None and (value > hi or (hi_open and value == hi)):
+            raise argparse.ArgumentTypeError(f'must be {"<" if hi_open else "<="} {hi}, got {text!r}')
+        return value
+    convert.__name__ = kind.replace(' ', '_')
+    return convert
+
+
+positive_int = _bounded(int, lo=1, kind='positive integer')
+non_negative_int = _bounded(int, lo=0, kind='non-negative integer')
+positive_float = _bounded(float, lo=0, lo_open=True, kind='positive number')
+non_negative_float = _bounded(float, lo=0, kind='non-negative number')
+percent = _bounded(float, lo=0, hi=100, kind='percent (0-100)')
+unit_interval = _bounded(float, lo=0, hi=1, lo_open=True, kind='fraction in (0, 1]')
 
 
 # (name, kwargs for parse) for options taking a value. `screen` declares the same
@@ -39,35 +72,35 @@ _VALUE_OPTIONS = (
              'called foreign. e.g. "family" calls anything that does not share a family '
              'with its host foreign (default: "family")')),
     ('expected_ident', dict(
-        default=90, type=float,
+        default=90, type=percent,
         help='Minimum identity threshold for organism assignment (default: 90)')),
     ('min_donor_identity', dict(
-        default=None, type=float,
+        default=None, type=percent,
         help='Minimum identity for SECONDARY (non-host) organism candidates during the '
              'iterative per-contig assignment. Lower than --expected_ident, this lets a '
              'divergent foreign organism still win its own range and be reported as a '
              'foreign region. Default: same as --expected_ident')),
     ('lca_margin', dict(
-        default=2.0, type=float,
+        default=2.0, type=non_negative_float,
         help='Identity margin (percent) within which competing organisms are treated as '
              'tied for the per-contig LCA reported in the query output (default: 2.0)')),
     ('min_ins_del_size', dict(
-        default=100, type=int,
+        default=100, type=non_negative_int,
         help='Minimum size in base pairs to classify an insertion/deletion as "large" '
              '(default: 100)')),
     ('region_merge_gap', dict(
-        default=0, type=int,
+        default=0, type=non_negative_int,
         help='Merge candidate foreign features within this many bp into one region for '
              '<basename>.foreign_regions.tsv (default: 0)')),
     ('composition_window', dict(
-        default=5000, type=int,
+        default=5000, type=positive_int,
         help='Window size in bp for the compositional anomaly scan (default: 5000)')),
     ('composition_step', dict(
-        default=2500, type=int,
+        default=2500, type=positive_int,
         help='Step size in bp between windows for the compositional anomaly scan '
              '(default: 2500)')),
     ('composition_fdr', dict(
-        default=0.05, type=float,
+        default=0.05, type=unit_interval,
         help='Benjamini-Hochberg false-discovery-rate q-value cutoff for flagging a '
              'window anomalous. This is the primary significance gate (default: 0.05)')),
     ('composition_background', dict(
@@ -76,7 +109,7 @@ _VALUE_OPTIONS = (
              'flank around each window (SigHunt-style), which is better on large or '
              'variable genomes (default: "contig")')),
     ('composition_local_span', dict(
-        default=50000, type=int,
+        default=50000, type=positive_int,
         help='Flank size in bp on each side for --composition_background local '
              '(default: 50000)')),
     ('composition_score', dict(
@@ -84,7 +117,7 @@ _VALUE_OPTIONS = (
         help='Per-window compositional score: a robust z, or the DIAS discriminant '
              '(default: "robust_z")')),
     ('composition_zthreshold', dict(
-        default=None, type=float,
+        default=None, type=non_negative_float,
         help='Optional ADDITIONAL |z| requirement (GC or tetranucleotide): when set, an '
              'FDR-passing window must also reach this score to be flagged anomalous. It '
              'never bypasses the FDR gate (default: off)')),
@@ -105,6 +138,18 @@ PASSTHROUGH_VALUE_OPTIONS = tuple(name for name, _kw in _VALUE_OPTIONS)
 PASSTHROUGH_FLAG_OPTIONS = tuple(name for name, _kw in _FLAG_OPTIONS)
 #: every dest screen forwards, in declaration order
 PASSTHROUGH_PARSE_OPTIONS = PASSTHROUGH_VALUE_OPTIONS + PASSTHROUGH_FLAG_OPTIONS
+
+#: the subset also forwarded to screen's FIRST parse (the fast pass). That parse
+#: exists only to emit the unidentified-insertion regions the sensitive pass
+#: re-aligns, and these are the options that decide which regions it emits:
+#: the identity thresholds govern which organism wins a range, and the size
+#: threshold which insertions count as large. Everything else (composition
+#: scan, region caller, taxonomy grading, LCA reporting) shapes the FINAL
+#: outputs only and is left to the final parse. Before 1.8 the first parse got
+#: none of these, so a user raising --expected_ident saw its regions chosen at
+#: parse's default.
+PASS1_PARSE_OPTIONS = ('expected_ident', 'min_donor_identity', 'min_ins_del_size')
+assert set(PASS1_PARSE_OPTIONS) <= set(PASSTHROUGH_VALUE_OPTIONS)
 
 
 def add_parse_passthrough_arguments(parser, defaults=True):
@@ -130,14 +175,23 @@ def add_parse_passthrough_arguments(parser, defaults=True):
     return parser
 
 
-def forwarded_parse_args(args):
-    """The `parse` command-line fragment for whatever the user set on `screen`."""
+def forwarded_parse_args(args, stage='final'):
+    """The `parse` command-line fragment for whatever the user set on `screen`.
+
+    stage='final' forwards every shared option; stage='pass1' only those in
+    PASS1_PARSE_OPTIONS (see its note)."""
+    if stage == 'final':
+        values, flags = PASSTHROUGH_VALUE_OPTIONS, PASSTHROUGH_FLAG_OPTIONS
+    elif stage == 'pass1':
+        values, flags = PASS1_PARSE_OPTIONS, ()
+    else:
+        raise ValueError(f'unknown forwarding stage {stage!r}')
     cmd = []
-    for name in PASSTHROUGH_VALUE_OPTIONS:
+    for name in values:
         value = getattr(args, name, None)
         if value is not None:
             cmd += ['--' + name, str(value)]
-    for name in PASSTHROUGH_FLAG_OPTIONS:
+    for name in flags:
         if getattr(args, name, False):
             cmd.append('--' + name)
     return cmd
