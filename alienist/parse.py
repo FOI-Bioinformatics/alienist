@@ -3,6 +3,7 @@
 import os
 import sys
 import argparse
+import contextlib
 import sqlite3
 import json
 import ast
@@ -265,10 +266,34 @@ def _init_worker(ctx):
     _WORKER_CTX = ctx
 
 
+class ContigAssignmentError(RuntimeError):
+    """Per-contig organism assignment failed. Carries the contig name, which a
+    bare exception re-raised out of a worker pool does not."""
+
+    def __init__(self, ctg, message):
+        super().__init__(ctg, message)
+        self.ctg = ctg
+        self.message = message
+
+    def __str__(self):
+        return f'per-contig assignment failed for contig {self.ctg!r}: {self.message}'
+
+
 def _assign_winners_task(args_tuple):
     """Pool entry point: the task carries only the contig, not the context."""
     ctg, diamond_idxs = args_tuple
-    return _assign_winners_for_contig((_WORKER_CTX, ctg, diamond_idxs))
+    return _assign_winners_guarded(_WORKER_CTX, ctg, diamond_idxs)
+
+
+def _assign_winners_guarded(ctx, ctg, diamond_idxs):
+    """Run the per-contig assignment and name the contig in any failure. Used by
+    both the pool and the sequential path, so the error reads the same in both."""
+    try:
+        return _assign_winners_for_contig((ctx, ctg, diamond_idxs))
+    except ContigAssignmentError:
+        raise
+    except Exception as exc:
+        raise ContigAssignmentError(ctg, f'{type(exc).__name__}: {exc}') from exc
 
 
 def _assign_winners_for_contig(args_tuple):
@@ -398,7 +423,7 @@ def build_parser():
     argparser.add_argument('--identity_key',required=False,default='ident_protein',choices=('ident_protein',),help='Identity strategy to use (default: "ident_protein")')
 
     argparser.add_argument('--query',required=False,default=None,help='Path to query FASTA file. When provided, enables GC content analysis of detected insertions')
-    argparser.add_argument('--threads',required=False,default=1,type=int,help='Number of parallel processes for per-contig analysis (default: 1)')
+    argparser.add_argument('--threads',required=False,default=1,type=cli_args.positive_int,help='Number of parallel processes for per-contig analysis (default: 1)')
     argparser.add_argument('--emit_ins_regions',required=False,default=False,action='store_true',help='Write <basename>.ins_regions.tsv listing large insertions whose inserted sequence was not identified. Used by the two-pass "screen" workflow to target a sensitive re-alignment (default: off)')
     argparser.add_argument('--composition_scan',required=False,default=False,action='store_true',help='Deprecated / no-op: the compositional anomaly scan now runs by default when --query is given. Kept for backward compatibility')
     argparser.add_argument('--no_composition_scan',required=False,default=False,action='store_true',help='Disable the sliding-window GC/tetranucleotide anomaly scan (<basename>.composition.tsv). The scan runs by default (with --query) to detect non-coding foreign DNA the protein search misses -- genomic islands, prophage, intergenic inserts -- which on the benchmark are the ONLY foreign regions found in several cases. Compositional-only anomalies stay low-confidence candidates unless corroborated (default: scan on)')
@@ -625,22 +650,24 @@ def load_metadata(path, database_format, wanted_ids):
 
 def _load_metadata_sql(swissprot_db_file, swissprot_ids_to_import):
     swissprot_data = {}
-    # open db handle
-    conn = sqlite3.connect(swissprot_db_file)
-    cursor = conn.cursor()
+    # the connection is closed whether the query succeeds or raises, so a corrupt
+    # database does not leak a handle (and a lock) to the caller
+    with contextlib.closing(sqlite3.connect(swissprot_db_file)) as conn:
+        cursor = conn.cursor()
 
-    # SQL query using temp table + JOIN (avoids parameter count limits and batching overhead)
-    cursor.execute('CREATE TEMP TABLE tmp_ids (entry_name TEXT PRIMARY KEY)')
-    cursor.executemany('INSERT INTO tmp_ids VALUES (?)', [(sid,) for sid in swissprot_ids_to_import])
-    # 'description' (protein name) is optional: older databases were built without it.
-    has_description = any(row[1] == 'description' for row in cursor.execute('PRAGMA table_info(uniprot)').fetchall())
-    desc_col = 'u.description' if has_description else "'' AS description"
-    cursor.execute(f'''
-        SELECT u.entry_name, u.taxonomy_id, u.organism, u.organism_classification, u.sequence_length, {desc_col}
-        FROM uniprot u
-        INNER JOIN tmp_ids t ON u.entry_name = t.entry_name
-    ''')
-    results = cursor.fetchall()
+        # SQL query using temp table + JOIN (avoids parameter count limits and batching overhead)
+        cursor.execute('CREATE TEMP TABLE tmp_ids (entry_name TEXT PRIMARY KEY)')
+        cursor.executemany('INSERT INTO tmp_ids VALUES (?)', [(sid,) for sid in swissprot_ids_to_import])
+        # 'description' (protein name) is optional: older databases were built without it.
+        has_description = any(row[1] == 'description' for row in cursor.execute('PRAGMA table_info(uniprot)').fetchall())
+        desc_col = 'u.description' if has_description else "'' AS description"
+        cursor.execute(f'''
+            SELECT u.entry_name, u.taxonomy_id, u.organism, u.organism_classification, u.sequence_length, {desc_col}
+            FROM uniprot u
+            INNER JOIN tmp_ids t ON u.entry_name = t.entry_name
+        ''')
+        results = cursor.fetchall()
+        cursor.execute('DROP TABLE tmp_ids')
     num_malformed_rows = 0
     for result in results:
         entry_name, taxonomy_id, organism, organism_classification, sequence_length, description = result
@@ -668,10 +695,6 @@ def _load_metadata_sql(swissprot_db_file, swissprot_ids_to_import):
     if num_malformed_rows:
         print(f'WARNING: skipped {num_malformed_rows} metadata row(s) with a missing/malformed '
               f'taxonomy_id or organism_classification')
-    cursor.execute('DROP TABLE tmp_ids')
-
-    # close
-    conn.close()
 
     return swissprot_data
 
@@ -740,47 +763,57 @@ def _load_metadata_tsv(swissprot_db_file, swissprot_ids_to_import):
     # read data
     num_ids_not_imported = 0
     num_malformed_rows = 0
-    for line in tsv_fo:
-        fields = line.strip('\n').split('\t')
-        sID = fields[col_idx['id']]
-        # check if this ID had an alignment to it
-        if sID not in swissprot_ids_to_import:
-            num_ids_not_imported += 1
-            continue
-        # check for duplicates
-        if sID in swissprot_data:
-            print(f'WARNING: duplicate entry for ID {sID} in TSV metadata. Skipping.')
-            continue
-        # parse organism_classification from semicolon-separated to list
-        org_class_raw = fields[col_idx['organism_classification']]
-        org_class = [x.strip() for x in org_class_raw.split(';') if x.strip()]
-        # optional protein name/description (for mobility-element corroboration)
-        desc = ''
-        for desc_col in ('protein_name', 'description'):
-            if desc_col in col_idx and col_idx[desc_col] < len(fields):
-                desc = fields[col_idx[desc_col]]
-                break
-        # a row with a short field list or a non-integer taxonomy_id/sequence_length
-        # is skipped (counted) rather than aborting the whole load, mirroring the
-        # SQL loader's handling of malformed rows
-        try:
-            taxonomy_id = int(fields[col_idx['taxonomy_id']])
-            sequence_length = int(fields[col_idx['sequence_length']])
-            organism = fields[col_idx['organism']]
-        except (ValueError, IndexError):
-            num_malformed_rows += 1
-            continue
-        # save
-        swissprot_data[sID] = {
-            'entry_name': sID,
-            'taxonomy_id': taxonomy_id,
-            'organism': organism,
-            'organism_classification': org_class,
-            'sequence_length': sequence_length,
-            'description': desc
-        }
-    # close
-    tsv_fo.close()
+    try:
+        for line in tsv_fo:
+            line = line.strip('\n')
+            if not line.strip():
+                continue    # blank line (commonly a trailing one)
+            fields = line.split('\t')
+            # every positional read is guarded: a short row used to raise an
+            # uncaught IndexError whenever `id` was not the first column
+            try:
+                sID = fields[col_idx['id']]
+            except IndexError:
+                num_malformed_rows += 1
+                continue
+            # check if this ID had an alignment to it
+            if sID not in swissprot_ids_to_import:
+                num_ids_not_imported += 1
+                continue
+            # check for duplicates
+            if sID in swissprot_data:
+                print(f'WARNING: duplicate entry for ID {sID} in TSV metadata. Skipping.')
+                continue
+            # a row with a short field list or a non-integer taxonomy_id/sequence_length
+            # is skipped (counted) rather than aborting the whole load, mirroring the
+            # SQL loader's handling of malformed rows
+            try:
+                # parse organism_classification from semicolon-separated to list
+                org_class_raw = fields[col_idx['organism_classification']]
+                taxonomy_id = int(fields[col_idx['taxonomy_id']])
+                sequence_length = int(fields[col_idx['sequence_length']])
+                organism = fields[col_idx['organism']]
+            except (ValueError, IndexError):
+                num_malformed_rows += 1
+                continue
+            org_class = [x.strip() for x in org_class_raw.split(';') if x.strip()]
+            # optional protein name/description (for mobility-element corroboration)
+            desc = ''
+            for desc_col in ('protein_name', 'description'):
+                if desc_col in col_idx and col_idx[desc_col] < len(fields):
+                    desc = fields[col_idx[desc_col]]
+                    break
+            # save
+            swissprot_data[sID] = {
+                'entry_name': sID,
+                'taxonomy_id': taxonomy_id,
+                'organism': organism,
+                'organism_classification': org_class,
+                'sequence_length': sequence_length,
+                'description': desc
+            }
+    finally:
+        tsv_fo.close()
     print(f'Imported {len(swissprot_data)} entries from TSV metadata, skipped {num_ids_not_imported} without alignments')
     if num_malformed_rows:
         print(f'WARNING: skipped {num_malformed_rows} malformed TSV metadata row(s) '
@@ -1495,9 +1528,13 @@ def detect_insertions_deletions(ctx, ctgs_organisms_assignments_data,
                         if qname in query_sequences and 0 < ins_qstart <= ins_qend <= len(query_sequences[qname]):
                             host_seq = query_sequences[qname]
                             ins_seq = host_seq[ins_qstart-1:ins_qend]
-                            tmp_save['insertion_gc'] = global_functions.gc_content(ins_seq)
                             tmp_save['host_gc'] = global_functions.gc_content(host_seq)
-                            tmp_save['gc_deviation'] = round(tmp_save['insertion_gc'] - tmp_save['host_gc'], 4)
+                            # an insert with no unambiguous base (an assembly gap) has no GC
+                            # content; leaving the signal absent drops it from the confidence
+                            # blend instead of scoring 0 - host_gc as a large deviation
+                            if global_functions.unambiguous_length(ins_seq) > 0:
+                                tmp_save['insertion_gc'] = global_functions.gc_content(ins_seq)
+                                tmp_save['gc_deviation'] = round(tmp_save['insertion_gc'] - tmp_save['host_gc'], 4)
                             # tetranucleotide-usage-deviation z of the insert vs the host's own
                             # variability; None when the insert is too short to trust (length gate)
                             tmp_save['tetra_zscore'] = global_functions.tetranucleotide_zscore(ins_seq, host_seq)
@@ -1716,12 +1753,19 @@ def main(argv=None):
 
     if mp_context is not None:
         execution_mode = f'{start_method} x{num_threads}'
-        with mp_context.Pool(processes=num_threads,
-                             initializer=_init_worker, initargs=(ctx,)) as pool:
-            results = pool.imap_unordered(_assign_winners_task,
-                                          ((c, idxs) for c, idxs in ctg_diamond_idxs.items()),
-                                          chunksize=1)
-            completed = {ctg: data for ctg, data in results}
+        try:
+            with mp_context.Pool(processes=num_threads,
+                                 initializer=_init_worker, initargs=(ctx,)) as pool:
+                results = pool.imap_unordered(_assign_winners_task,
+                                              ((c, idxs) for c, idxs in ctg_diamond_idxs.items()),
+                                              chunksize=1)
+                completed = {ctg: data for ctg, data in results}
+        except KeyboardInterrupt:
+            # the `with` block has already terminated the workers; say so and
+            # exit with the conventional SIGINT status instead of a traceback
+            print('\nInterrupted; worker processes terminated. No output written.',
+                  file=sys.stderr)
+            return 130
         # imap_unordered yields in COMPLETION order, but every downstream writer
         # iterates this dict and Python preserves insertion order -- so inserting
         # as results arrived made .ins.tsv and .summary.txt come out in a
@@ -1733,7 +1777,7 @@ def main(argv=None):
         # Sequential (default, no overhead)
         execution_mode = 'sequential'
         for ctg,diamond_idxs in ctg_diamond_idxs.items():
-            _, data = _assign_winners_for_contig((ctx, ctg, diamond_idxs))
+            _, data = _assign_winners_guarded(ctx, ctg, diamond_idxs)
             ctgs_organisms_assignments_data[ctg] = data
 
     ### (1) Setup strategy to identify intra-protein insertions/deletions
@@ -1781,12 +1825,9 @@ def main(argv=None):
     print('Large insertions (identified sequence):  '+str(num_large_ins_called_identified))
 
 
-    ### Write output
-    # init outdir
-    if not os.path.exists(output_path):         os.makedirs(output_path)
-
+    ### Write output (the output directory was created and validated up front)
     ## Write summary
-    with open(output_path+'/'+output_basename+'.calls_overview.tsv','w') as nf:
+    with global_functions.atomic_write(os.path.join(output_path, output_basename + '.calls_overview.tsv')) as nf:
         writeArr = []
         writeArr.append('Number of calls:')
         writeArr.append('Short deletions:\t'+str(num_small_dels_called))
@@ -1799,7 +1840,7 @@ def main(argv=None):
 
     ## Write unidentified large-insertion regions (ROIs for the two-pass "screen" workflow)
     if emit_ins_regions:
-        with open(output_path+'/'+output_basename+'.ins_regions.tsv','w') as nf_regions:
+        with global_functions.atomic_write(os.path.join(output_path, output_basename + '.ins_regions.tsv')) as nf_regions:
             nf_regions.write('\t'.join(['contig','start','end'])+'\n')
             for ctg,assignment_data in ctgs_organisms_assignments_data.items():
                 for INS in assignment_data.get('INS_large',[]):
@@ -1838,10 +1879,10 @@ def main(argv=None):
         ctx, ctgs_organisms_assignments_data, lineages_data, swissprot_data,
         query_sequences, host_codon_ref, foreign_rank_threshold)
     for _path, _cols, _rows in (
-            (output_path+'/'+output_basename+'.query.tsv', _outputs.query_columns, _outputs.query_rows),
-            (output_path+'/'+output_basename+'.ins.tsv', _outputs.ins_columns, _outputs.ins_rows),
-            (output_path+'/'+output_basename+'.query_conflicts.tsv', _outputs.conflict_columns, _outputs.conflict_rows)):
-        with open(_path, 'w') as _fo:
+            (os.path.join(output_path, output_basename + '.query.tsv'), _outputs.query_columns, _outputs.query_rows),
+            (os.path.join(output_path, output_basename + '.ins.tsv'), _outputs.ins_columns, _outputs.ins_rows),
+            (os.path.join(output_path, output_basename + '.query_conflicts.tsv'), _outputs.conflict_columns, _outputs.conflict_rows)):
+        with global_functions.atomic_write(_path) as _fo:
             _fo.write('\t'.join(map(str, _cols))+'\n')
             for _row in _rows:
                 _fo.write('\t'.join(map(str, _row))+'\n')
@@ -1918,7 +1959,7 @@ def main(argv=None):
                     w['anomalous'] = False
             n_anom = sum(1 for w in pooled if w['anomalous'])
             n_untestable = sum(1 for _, reason, _ in per_contig if reason != 'ok')
-            with open(output_path+'/'+output_basename+'.composition.tsv','w') as nf_comp:
+            with global_functions.atomic_write(os.path.join(output_path, output_basename + '.composition.tsv')) as nf_comp:
                 header = ['contig','start','end','gc','gc_z','tetra_dev','tetra_z','score',
                           'p_value','q_value','anomalous','overlaps_foreign_ins','overlaps_mobility','tier','reason']
                 nf_comp.write('\t'.join(header)+'\n')
@@ -1992,7 +2033,7 @@ def main(argv=None):
     if emit_foreign_regions:
         region_rows, summary_foreign_regions = call_foreign_regions(
             region_features, ctg_host_info, region_merge_gap=region_merge_gap)
-        with open(output_path+'/'+output_basename+'.foreign_regions.tsv','w') as nf_fr:
+        with global_functions.atomic_write(os.path.join(output_path, output_basename + '.foreign_regions.tsv')) as nf_fr:
             nf_fr.write('\t'.join(FOREIGN_REGION_COLUMNS)+'\n')
             for row in region_rows:
                 nf_fr.write('\t'.join(map(str,row))+'\n')
@@ -2000,7 +2041,7 @@ def main(argv=None):
               f' -> {output_basename}.foreign_regions.tsv')
 
     ## Write calls (INS/DEL; large identified insertions are reported separately in .ins.tsv)
-    with open(output_path+'/'+output_basename+'.calls.tsv','w') as nf:
+    with global_functions.atomic_write(os.path.join(output_path, output_basename + '.calls.tsv')) as nf:
         # header
         header = ['contig','type','coord_system','start','end','length','within_protein']
         nf.write('\t'.join(map(str,header))+'\n')
@@ -2027,7 +2068,7 @@ def main(argv=None):
                 nf.write('\t'.join(map(str,row))+'\n')
 
     ## Write a human-readable run summary
-    with open(output_path+'/'+output_basename+'.summary.txt','w') as nf:
+    with global_functions.atomic_write(os.path.join(output_path, output_basename + '.summary.txt')) as nf:
         nf.write(render_run_summary(
             output_basename, num_contigs, summary_organism_numBP,
             summary_organism_contigs, summary_num_conflict_contigs,
@@ -2035,10 +2076,11 @@ def main(argv=None):
             emit_foreign_regions=emit_foreign_regions))
 
     ## Write a provenance manifest
-    with open(output_path+'/'+output_basename+'.run_info.json','w') as nf:
+    with global_functions.atomic_write(os.path.join(output_path, output_basename + '.run_info.json')) as nf:
         # ingest the alignment's provenance sidecar (written by `alienist align`) if it
         # sits next to the alignment file, so the manifest reproduces the DIAMOND step
         align_info = None
+        _sidecar_unreadable = None
         if diamond_file_path:
             _sidecar = os.path.splitext(diamond_file_path)[0] + '.align_info.json'
             for _cand in (diamond_file_path + '.align_info.json', _sidecar):
@@ -2047,18 +2089,39 @@ def main(argv=None):
                         with open(_cand) as _fo:
                             align_info = json.load(_fo)
                         break
-                    except (OSError, ValueError):
-                        pass
+                    except (OSError, ValueError) as _exc:
+                        _sidecar_unreadable = f'{_cand}: {_exc}'
+        input_alignment = provenance_module.file_provenance(diamond_file_path)
+        # A sidecar that describes a DIFFERENT alignment (regenerated after it was
+        # written, or hand-edited) would otherwise be recorded as this run's DIAMOND
+        # provenance without comment. Compare and say so.
+        if align_info is None and _sidecar_unreadable:
+            _prov_status, _prov_detail = 'unreadable', _sidecar_unreadable
+        else:
+            _prov_status, _prov_detail = provenance_module.alignment_provenance_status(
+                align_info, input_alignment)
+        if _prov_status == 'stale':
+            print(f'[WARNING] alignment provenance sidecar is stale: {_prov_detail}. '
+                  'The recorded DIAMOND command/version describe a different alignment file; '
+                  'run_info.json marks alignment_provenance_status="stale"', file=sys.stderr)
+        elif _prov_status == 'unreadable':
+            print(f'[WARNING] alignment provenance sidecar could not be read ({_prov_detail}); '
+                  'DIAMOND provenance is not recorded', file=sys.stderr)
+        elif _prov_status == 'absent':
+            print('[INFO] no alignment provenance sidecar (.align_info.json) next to the alignment; '
+                  'DIAMOND version/command are not recorded in run_info.json')
         run_info = {
             'tool': 'alienist parse',
             'alienist_version': ALIENIST_VERSION,
             'timestamp_utc': provenance_module.utc_timestamp(),
             'environment': provenance_module.environment(),
             'command': ['parse'] + sys.argv[1:],
-            'input_alignment': provenance_module.file_provenance(diamond_file_path),
+            'input_alignment': input_alignment,
             'metadata_database': provenance_module.file_provenance(swissprot_db_file),
             'query_fasta': provenance_module.file_provenance(fasta_query_file),
             'alignment_provenance': align_info,
+            'alignment_provenance_status': _prov_status,
+            'alignment_provenance_detail': _prov_detail,
             'output_basename': output_basename,
             'execution_mode': execution_mode,
             'parameters': {
