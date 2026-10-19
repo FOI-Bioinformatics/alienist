@@ -11,4 +11,4 @@ Foreign insertions detected: 1
   [high] DONORP in HOSTP on ctg1 (confidence 0.925)
 
 Foreign regions (fused, medium+): 1 of 1 candidate(s)
-  [high] ctg1:121-240 (insertion donor Bacillaceae, confidence 0.9333)
+  [high] ctg1:121-240 (insertion donor Bacillaceae, confidence 0.8333)

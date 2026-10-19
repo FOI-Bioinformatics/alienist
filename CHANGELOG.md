@@ -111,6 +111,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   macOS uses spawn) and states the measured gain. The README's test-marker table
   listed a `linux_only` marker that does not exist and omitted `slow`. A test
   runs every subcommand's `--help` and fails when an option is undocumented.
+- The synthetic test DNA is four-letter. `tests/_synth.random_dna` chose the base
+  within the GC/AT pair from the low bit of a power-of-two-modulus LCG after two
+  steps; that bit has period two, so the choice was constant and every
+  "random" sequence contained only A/G or only C/T. In that alphabet chance
+  direct repeats are common, so five golden fixtures carried spurious 3 bp
+  target-site duplications and the region TSD bonus (a confidence of 0.9333
+  where the TSD-free value is 0.8333). The base is now drawn from a high bit;
+  the goldens are regenerated and the planted-TSD fixture is unchanged. Test
+  data only; no change to the package.
 - The advisory mypy job actually checks the package. The `python_version = "3.10"`
   pin shipped in 1.7.3 applied to third-party stubs as well, so on Python 3.12
   mypy hit a syntax error inside numpy's stubs and stopped with "errors prevented
