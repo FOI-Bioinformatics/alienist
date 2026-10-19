@@ -783,3 +783,38 @@ def test_pool_task_reports_the_contig_when_the_worker_context_is_unusable(monkey
     monkeypatch.setattr(parse, '_WORKER_CTX', None, raising=False)
     with pytest.raises(parse.ContigAssignmentError, match="contig 'ctgX'"):
         parse._assign_winners_task(('ctgX', {1}))
+
+
+# ---- parse.main stage functions (audit 2026-10-12, section 3.3) ---------------
+
+def test_validate_inputs_reports_the_first_missing_path_and_creates_the_output_dir(tmp_path):
+    db = tmp_path / 'meta.tsv'; db.write_text('')
+    aln = tmp_path / 'aln.blast'; aln.write_text('')
+    out = tmp_path / 'out' / 'nested'
+    assert parse.validate_inputs(str(db), str(aln), str(out), None) is None
+    assert out.is_dir(), 'the output directory is created up front'
+    assert 'taxdump' in parse.validate_inputs(str(db), str(aln), str(out), str(tmp_path / 'no_taxdump'))
+    assert 'database file' in parse.validate_inputs(str(tmp_path / 'missing'), str(aln), str(out), None)
+    assert 'diamond alignment file' in parse.validate_inputs(str(db), str(tmp_path / 'missing'), str(out), None)
+    blocker = tmp_path / 'file_not_dir'; blocker.write_text('')
+    assert 'output directory' in parse.validate_inputs(str(db), str(aln), str(blocker / 'x'), None)
+
+
+def test_load_query_sequences_keeps_the_last_duplicate_and_says_so(tmp_path, capsys):
+    fa = tmp_path / 'q.fasta'
+    fa.write_text('>a\nACGT\n>b\nGGGG\n>a\nTTTT\n')
+    seqs = parse.load_query_sequences(str(fa))
+    assert {k: str(v) for k, v in seqs.items()} == {'a': 'TTTT', 'b': 'GGGG'}
+    assert '1 duplicate sequence ID' in capsys.readouterr().out
+    assert parse.load_query_sequences(None) == {}
+    assert parse.load_query_sequences(str(tmp_path / 'absent.fasta')) == {}
+    assert 'GC content analysis will be skipped' in capsys.readouterr().out
+
+
+def test_assign_contigs_sequential_preserves_input_order(monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(parse, '_assign_winners_guarded', lambda ctx, ctg, idxs: (ctg, {'n': len(idxs)}))
+    ctx = SimpleNamespace()
+    assignments, mode = parse.assign_contigs(ctx, {'z': {1, 2}, 'a': {3}}, 1)
+    assert mode == 'sequential'
+    assert list(assignments) == ['z', 'a'] and assignments['z'] == {'n': 2}

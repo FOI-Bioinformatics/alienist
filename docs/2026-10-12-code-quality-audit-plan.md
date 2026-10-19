@@ -254,8 +254,10 @@ both were fixed in PR #72.
 | F22 | S4 | `global_functions._robust_location_scale` | on a spread-free input whose `sum/n` rounds (three copies of 3.58e-239), the fallback reported the rounded mean as the location, so it was not one of the values; z-scores were already zero there, so no output changed | `test_properties.py::test_robust_location_scale_is_finite_and_non_negative` (hypothesis, found it after CI had passed), `test_robust_location_scale_keeps_the_exact_location_on_identical_values` | fixed, PR #72 |
 
 Still open: F19 (3 bp target-site-duplication minimum and its bonus; next
-recalibration) and the section 3.3 design gaps, of which the rest of the
-`parse.main` split was "only if time allows" and was not started.
+recalibration). The rest of the `parse.main` split (section 3.3) was done after
+the 1.8.0 release: `main` is now a 150-line orchestrator over named stage
+functions, McCabe 79 to 16, verified output-neutral on the goldens, on the real
+example at one and two threads, and in the Linux container.
 
 Release: F6 changes `screen` output for users who set the three forwarded
 options, F21 changes robust z-scores only on windows with identical values, and
