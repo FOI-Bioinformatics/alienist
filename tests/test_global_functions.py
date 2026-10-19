@@ -767,3 +767,11 @@ def test_robust_z_is_exactly_zero_on_identical_values_despite_rounding():
     assert gf._robust_z(values) == [0.0] * 4
     assert gf._robust_location_scale(values)[1] == 0.0
     assert gf.tetranucleotide_zscore('ACGT' * 300, ('ACGT' * 300) * 12) == 0.0
+
+
+def test_robust_location_scale_keeps_the_exact_location_on_identical_values():
+    # found by the property test: sum/n of three copies of a value can differ
+    # from it by one ulp, and the location reported for a spread-free input must
+    # be the value itself, not the rounded mean
+    values = [3.5857188775628212e-239] * 3
+    assert gf._robust_location_scale(values) == (values[0], 0.0)
