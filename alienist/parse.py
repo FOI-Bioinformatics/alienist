@@ -398,7 +398,7 @@ def build_parser():
     argparser.add_argument('--identity_key',required=False,default='ident_protein',choices=('ident_protein',),help='Identity strategy to use (default: "ident_protein")')
 
     argparser.add_argument('--query',required=False,default=None,help='Path to query FASTA file. When provided, enables GC content analysis of detected insertions')
-    argparser.add_argument('--threads',required=False,default=1,type=int,help='Number of parallel processes for per-contig analysis (default: 1)')
+    argparser.add_argument('--threads',required=False,default=1,type=cli_args.positive_int,help='Number of parallel processes for per-contig analysis (default: 1)')
     argparser.add_argument('--emit_ins_regions',required=False,default=False,action='store_true',help='Write <basename>.ins_regions.tsv listing large insertions whose inserted sequence was not identified. Used by the two-pass "screen" workflow to target a sensitive re-alignment (default: off)')
     argparser.add_argument('--composition_scan',required=False,default=False,action='store_true',help='Deprecated / no-op: the compositional anomaly scan now runs by default when --query is given. Kept for backward compatibility')
     argparser.add_argument('--no_composition_scan',required=False,default=False,action='store_true',help='Disable the sliding-window GC/tetranucleotide anomaly scan (<basename>.composition.tsv). The scan runs by default (with --query) to detect non-coding foreign DNA the protein search misses -- genomic islands, prophage, intergenic inserts -- which on the benchmark are the ONLY foreign regions found in several cases. Compositional-only anomalies stay low-confidence candidates unless corroborated (default: scan on)')

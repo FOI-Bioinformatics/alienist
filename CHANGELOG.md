@@ -7,6 +7,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Fixed
+- Numeric command-line options are range-checked. Every `type=int`/`type=float`
+  option accepted any value: `--composition_step 0` crashed inside the
+  composition scan with a bare `ValueError`, a negative step with an
+  `IndexError`, `--threads 0` silently ran sequentially, and `--composition_fdr
+  1.5` or `--expected_ident 150` were taken at face value. The shared validators
+  in `cli_args` (positive/non-negative integers, percent, unit interval) now
+  reject these at the command line with a message naming the option, across
+  `parse`, `screen`, `align`, `build`, `cluster`, `download` and `classify`.
+  `composition_anomalies` also guards its own window/step arguments.
 - Calibration files are validated. The loader silently dropped unknown keys (a
   misspelt parameter looked applied), accepted `NaN`/`Infinity`, and raised an
   uncaught `AttributeError` when the file's top level was not an object. It now
