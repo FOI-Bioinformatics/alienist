@@ -95,6 +95,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   use the slot. The retry, range-ignored restart, truncated-transfer, `--force`,
   external-downloader failure, taxdump extraction, `--build` dispatch and
   `main` paths are now covered by tests (module coverage 52% to 95%).
+- The HTML report escapes names inside its Plotly figures. The tables already
+  escaped organism, protein and contig names, but hover text, category axis
+  labels, tick labels and hover data in the four figures were built from the raw
+  strings, and Plotly renders those as HTML in the browser; a FASTA header or
+  metadata entry carrying markup was injected into the tooltip. The page source
+  did not show this, because Plotly's export encodes `<` in the embedded JSON.
 - The advisory mypy job actually checks the package. The `python_version = "3.10"`
   pin shipped in 1.7.3 applied to third-party stubs as well, so on Python 3.12
   mypy hit a syntax error inside numpy's stubs and stopped with "errors prevented
