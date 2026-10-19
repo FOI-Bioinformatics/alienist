@@ -6,7 +6,101 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+- `screen` forwards `--expected_ident`, `--min_donor_identity` and
+  `--min_ins_del_size` to its fast-pass parse as well as to the final one. The
+  fast-pass parse exists only to emit the unidentified-insertion regions the
+  sensitive pass re-aligns, and these three options decide which regions those
+  are; they were applied to the final analysis only, so the sensitive pass was
+  targeted at regions chosen with parse's defaults whatever the user asked for.
+  Runs that leave the three at their defaults are unchanged.
+
 ### Fixed
+- Numeric command-line options are range-checked. Every `type=int`/`type=float`
+  option accepted any value: `--composition_step 0` crashed inside the
+  composition scan with a bare `ValueError`, a negative step with an
+  `IndexError`, `--threads 0` silently ran sequentially, and `--composition_fdr
+  1.5` or `--expected_ident 150` were taken at face value. The shared validators
+  in `cli_args` (positive/non-negative integers, percent, unit interval) now
+  reject these at the command line with a message naming the option, across
+  `parse`, `screen`, `align`, `build`, `cluster`, `download` and `classify`.
+  `composition_anomalies` also guards its own window/step arguments.
+- Calibration files are validated. The loader silently dropped unknown keys (a
+  misspelt parameter looked applied), accepted `NaN`/`Infinity`, and raised an
+  uncaught `AttributeError` when the file's top level was not an object. It now
+  warns on each of these, and after overlaying checks the combined parameters
+  (`validate_calibration`): a non-positive weight sum, a zero saturate, a
+  `medium` threshold above `high`, or an out-of-range FDR resets the offending
+  key to its default with a warning instead of producing silently wrong scores.
+  `calibrate` refuses to write a file that would fail these checks.
+- `insertion_confidence` no longer divides by zero when every present signal
+  carries zero weight or a saturate parameter is zero; the signal is dropped
+  instead.
+- An insert consisting only of ambiguous bases (an assembly gap) no longer gets
+  a GC deviation of `0 - host_gc`; the GC signal is left absent and drops out of
+  the confidence blend.
+- `tetranucleotide_zscore` uses the same robust-scale estimator as the
+  composition scan: when the MAD of the host chunk distances is zero it falls
+  back to their standard deviation, so an atypical insert on a host whose chunks
+  are mostly identical is scored rather than returned as 0. Golden fixtures and
+  a controlled re-parse of the benchmark cases are unchanged.
+- The TSV metadata loader no longer crashes on a short row. The `id` and
+  `organism_classification` fields were read before the guarded block, so when
+  `id` was not the first column a row with fewer fields raised an uncaught
+  `IndexError` and aborted the run. Every positional read is now guarded, short
+  rows are counted in the existing "malformed" warning, blank lines are skipped
+  silently, and the file handle is closed if parsing raises.
+- The SQLite metadata loader closes its connection when the query raises (a
+  corrupt or non-SQLite file), instead of leaking the handle behind the error.
+- Output files are written atomically. `parse` wrote its nine outputs in place,
+  `align` and `download` their provenance sidecars, and `screen` its merged
+  alignment, so an interrupted run left a truncated TSV or a half-merged
+  alignment that a later `report`, `classify` or re-parse read as complete.
+  Every such write now goes through `global_functions.atomic_write` (a
+  temporary file in the same directory moved into place on success and removed
+  on failure); a previous complete output is left untouched if the new run
+  fails. Output content is unchanged.
+- A failure inside the per-contig organism assignment now names the contig. A
+  worker exception was re-raised out of the pool as the bare original error, so
+  with many contigs there was no way to tell which one had failed; the
+  sequential path behaved the same. Both paths wrap the failure in
+  `ContigAssignmentError` (the original kept as the cause). Ctrl-C during the
+  parallel phase terminates the workers and exits with status 130 instead of a
+  traceback.
+- `screen` applies `--keep_intermediate` on failure too. The work directory was
+  removed only after a successful run, so every failed run left it behind.
+  It is now removed on failure unless `--keep_intermediate` is given, and a
+  message says so. When the fast pass emits regions but none can be extracted
+  from the query FASTA (contig names or coordinates do not match), `screen`
+  warns instead of silently skipping the sensitive pass.
+- `run_info.json` says whether the alignment provenance it records belongs to
+  the alignment that was parsed. The `.align_info.json` sidecar `align` writes
+  was ingested without comparison, so a sidecar left over from an earlier run
+  (the alignment regenerated after it) recorded a DIAMOND command and version
+  that described a different file, and a missing or corrupt sidecar was recorded
+  as `null` without a word. A new `alignment_provenance_status` field
+  (`matched`/`stale`/`absent`/`unreadable`/`unverified`) and a `_detail` string
+  are written; `stale` and `unreadable` warn on stderr.
+- `screen` writes a provenance sidecar for its merged alignment, referencing the
+  sidecars of the fast and (when it ran) sensitive passes. The final parse looked
+  for `merged.blast.align_info.json`, which nothing wrote, so every `screen`
+  run's `run_info.json` carried `alignment_provenance: null`.
+- `download` checks an already-present file before skipping it. A file that had
+  been truncated or replaced after it was saved was reported as "already
+  present" and used; its size is now compared with the one recorded in its own
+  `.provenance.json` sidecar and it is re-fetched on a mismatch (a file without
+  a sidecar is accepted as before). A registry entry may carry an expected
+  SHA-256, verified before the file is moved into place; none does today, since
+  the UniProt files live under a rolling release path, but a pinned mirror can
+  use the slot. The retry, range-ignored restart, truncated-transfer, `--force`,
+  external-downloader failure, taxdump extraction, `--build` dispatch and
+  `main` paths are now covered by tests (module coverage 52% to 95%).
+- The HTML report escapes names inside its Plotly figures. The tables already
+  escaped organism, protein and contig names, but hover text, category axis
+  labels, tick labels and hover data in the four figures were built from the raw
+  strings, and Plotly renders those as HTML in the browser; a FASTA header or
+  metadata entry carrying markup was injected into the tooltip. The page source
+  did not show this, because Plotly's export encodes `<` in the embedded JSON.
 - Documentation matches the command line. Thirty-four options were declared by
   the subcommands but mentioned nowhere in `README.md` or `docs/usage.md`
   (among them `align`'s DIAMOND pass-through settings, `screen`'s per-pass

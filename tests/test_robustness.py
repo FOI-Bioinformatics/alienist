@@ -342,3 +342,78 @@ def test_screen_rejects_a_bad_foreign_rank_threshold():
         screen_mod.build_parser().parse_args(
             ['-q', 'q', '-d', 'd', '-s', 's', '-o', 'o',
              '--foreign_rank_threshold', 'familly'])
+
+
+# ---- numeric option range validation --------------------------------------
+# Bare `type=int`/`type=float` accepted any value: `--composition_step 0` crashed
+# inside the composition scan and `--threads 0` silently ran sequentially. The
+# validators in cli_args reject these at the command line.
+
+@pytest.mark.parametrize('mod,args,flag,value', [
+    ('alienist.parse', ['-i', 'a', '-s', 'b', '-o', 'c'], '--threads', '0'),
+    ('alienist.parse', ['-i', 'a', '-s', 'b', '-o', 'c'], '--threads', '-2'),
+    ('alienist.parse', ['-i', 'a', '-s', 'b', '-o', 'c'], '--composition_step', '0'),
+    ('alienist.parse', ['-i', 'a', '-s', 'b', '-o', 'c'], '--composition_window', '-5'),
+    ('alienist.parse', ['-i', 'a', '-s', 'b', '-o', 'c'], '--composition_fdr', '0'),
+    ('alienist.parse', ['-i', 'a', '-s', 'b', '-o', 'c'], '--composition_fdr', '1.5'),
+    ('alienist.parse', ['-i', 'a', '-s', 'b', '-o', 'c'], '--expected_ident', '150'),
+    ('alienist.parse', ['-i', 'a', '-s', 'b', '-o', 'c'], '--min_donor_identity', '-1'),
+    ('alienist.parse', ['-i', 'a', '-s', 'b', '-o', 'c'], '--lca_margin', '-0.5'),
+    ('alienist.parse', ['-i', 'a', '-s', 'b', '-o', 'c'], '--min_ins_del_size', '-1'),
+    ('alienist.parse', ['-i', 'a', '-s', 'b', '-o', 'c'], '--region_merge_gap', '-1'),
+    ('alienist.parse', ['-i', 'a', '-s', 'b', '-o', 'c'], '--composition_zthreshold', 'nan'),
+    ('alienist.screen', ['-q', 'a', '-d', 'b', '-s', 'c', '-o', 'd'], '--threads', '0'),
+    ('alienist.screen', ['-q', 'a', '-d', 'b', '-s', 'c', '-o', 'd'], '--parse_threads', '0'),
+    ('alienist.screen', ['-q', 'a', '-d', 'b', '-s', 'c', '-o', 'd'], '--composition_step', '0'),
+    ('alienist.screen', ['-q', 'a', '-d', 'b', '-s', 'c', '-o', 'd'], '--region_padding', '-10'),
+    ('alienist.screen', ['-q', 'a', '-d', 'b', '-s', 'c', '-o', 'd'], '--fast_max_target_seqs', '-1'),
+    ('alienist.align', ['-q', 'a', '-d', 'b', '-o', 'c'], '--threads', '0'),
+    ('alienist.align', ['-q', 'a', '-d', 'b', '-o', 'c'], '--evalue', '0'),
+    ('alienist.align', ['-q', 'a', '-d', 'b', '-o', 'c'], '--evalue', '-1e-5'),
+    ('alienist.align', ['-q', 'a', '-d', 'b', '-o', 'c'], '--max_target_seqs', '-1'),
+    ('alienist.align', ['-q', 'a', '-d', 'b', '-o', 'c'], '--min_identity', '101'),
+    ('alienist.align', ['-q', 'a', '-d', 'b', '-o', 'c'], '--block_size', '0'),
+    ('alienist.align', ['-q', 'a', '-d', 'b', '-o', 'c'], '--index_chunks', '0'),
+    ('alienist.build', ['-i', 'a', '-o', 'b'], '--threads', '0'),
+    ('alienist.cluster', ['-i', 'a', '-o', 'b'], '--approx_id', '120'),
+    ('alienist.cluster', ['-i', 'a', '-o', 'b'], '--threads', '-1'),
+    ('alienist.download', ['swissprot'], '--threads', '0'),
+    ('alienist.classify', ['-i', 'a', '-q', 'b', '--sourmash_db', 'c'], '--ksize', '0'),
+    ('alienist.classify', ['-i', 'a', '-q', 'b', '--sourmash_db', 'c'], '--scaled', '-5'),
+    ('alienist.classify', ['-i', 'a', '-q', 'b', '--sourmash_db', 'c'], '--merge_gap', '-1'),
+])
+def test_numeric_option_out_of_range_is_rejected_at_the_command_line(mod, args, flag, value):
+    r = _run(mod, [*args, flag, value])
+    assert r.returncode == 2, (r.stdout, r.stderr)
+    assert flag in r.stderr and ('must be' in r.stderr or 'expected' in r.stderr), r.stderr
+
+
+@pytest.mark.parametrize('mod,args,flag,value', [
+    ('alienist.parse', ['-i', 'a', '-s', 'b', '-o', 'c'], '--threads', 'two'),
+    ('alienist.align', ['-q', 'a', '-d', 'b', '-o', 'c'], '--evalue', 'small'),
+])
+def test_numeric_option_non_numeric_is_rejected(mod, args, flag, value):
+    r = _run(mod, [*args, flag, value])
+    assert r.returncode == 2 and flag in r.stderr, r.stderr
+
+
+def test_numeric_option_boundaries_are_accepted():
+    # the boundaries themselves must parse: 0 and 100 percent, fdr exactly 1,
+    # merge gap 0, max_target_seqs 0 (exhaustive)
+    from alienist import cli_args
+    assert cli_args.percent('0') == 0 and cli_args.percent('100') == 100
+    assert cli_args.unit_interval('1') == 1
+    assert cli_args.non_negative_int('0') == 0
+    assert cli_args.positive_int('1') == 1
+    assert cli_args.positive_float('1e-300') > 0
+    assert cli_args.non_negative_float('0') == 0
+
+
+def test_composition_anomalies_rejects_non_positive_step():
+    # the library function guards itself too: a zero step raised a bare
+    # ValueError from range(), and a negative one an IndexError
+    from alienist import global_functions as gf
+    with pytest.raises(ValueError, match='positive'):
+        gf.composition_anomalies('ACGT' * 5000, window=1000, step=0)
+    with pytest.raises(ValueError, match='positive'):
+        gf.composition_anomalies('ACGT' * 5000, window=1000, step=-5)

@@ -182,7 +182,10 @@ their options to the final analysis: `--taxdump`, `--foreign_rank_threshold`,
 `--composition_fdr`, `--composition_background`, `--composition_local_span`,
 `--composition_score`, `--composition_zthreshold`, `--composition_informative`,
 `--no_foreign_regions`, and (for the nucleotide layer) `--scaled`/`--ksize`.
-Anything not given keeps `parse`'s own default.
+Anything not given keeps `parse`'s own default. The fast-pass parse, whose only
+job is to emit the unidentified-insertion regions for the sensitive pass, also
+receives the options that decide which regions it emits: `--expected_ident`,
+`--min_donor_identity` and `--min_ins_del_size`.
 
 `--threads` sets DIAMOND's thread count for both alignment passes; the parse
 steps take their worker count from the separate `--parse_threads`, because parse
