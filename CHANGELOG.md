@@ -101,6 +101,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   strings, and Plotly renders those as HTML in the browser; a FASTA header or
   metadata entry carrying markup was injected into the tooltip. The page source
   did not show this, because Plotly's export encodes `<` in the embedded JSON.
+- Documentation matches the command line. Thirty-four options were declared by
+  the subcommands but mentioned nowhere in `README.md` or `docs/usage.md`
+  (among them `align`'s DIAMOND pass-through settings, `screen`'s per-pass
+  sensitivity and `--region_padding`, `cluster`'s `--db`/`--method`,
+  `classify`'s `--merge_gap`/`--min_region_len`, and the `--json_output` of
+  `calibrate`/`evaluate`); `docs/usage.md` now describes each. The `parse`
+  threading note no longer says the workers are forked (that is the Linux path;
+  macOS uses spawn) and states the measured gain. The README's test-marker table
+  listed a `linux_only` marker that does not exist and omitted `slow`. A test
+  runs every subcommand's `--help` and fails when an option is undocumented.
 - The advisory mypy job actually checks the package. The `python_version = "3.10"`
   pin shipped in 1.7.3 applied to third-party stubs as well, so on Python 3.12
   mypy hit a syntax error inside numpy's stubs and stopped with "errors prevented
