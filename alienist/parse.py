@@ -1495,9 +1495,13 @@ def detect_insertions_deletions(ctx, ctgs_organisms_assignments_data,
                         if qname in query_sequences and 0 < ins_qstart <= ins_qend <= len(query_sequences[qname]):
                             host_seq = query_sequences[qname]
                             ins_seq = host_seq[ins_qstart-1:ins_qend]
-                            tmp_save['insertion_gc'] = global_functions.gc_content(ins_seq)
                             tmp_save['host_gc'] = global_functions.gc_content(host_seq)
-                            tmp_save['gc_deviation'] = round(tmp_save['insertion_gc'] - tmp_save['host_gc'], 4)
+                            # an insert with no unambiguous base (an assembly gap) has no GC
+                            # content; leaving the signal absent drops it from the confidence
+                            # blend instead of scoring 0 - host_gc as a large deviation
+                            if global_functions.unambiguous_length(ins_seq) > 0:
+                                tmp_save['insertion_gc'] = global_functions.gc_content(ins_seq)
+                                tmp_save['gc_deviation'] = round(tmp_save['insertion_gc'] - tmp_save['host_gc'], 4)
                             # tetranucleotide-usage-deviation z of the insert vs the host's own
                             # variability; None when the insert is too short to trust (length gate)
                             tmp_save['tetra_zscore'] = global_functions.tetranucleotide_zscore(ins_seq, host_seq)
