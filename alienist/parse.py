@@ -1567,6 +1567,479 @@ def detect_insertions_deletions(ctx, ctgs_organisms_assignments_data,
                       large_ins_identified=num_large_ins_called_identified)
 
 
+class WorkersInterrupted(KeyboardInterrupt):
+    """Ctrl-C arrived while the worker pool was running; the pool is already torn down."""
+
+
+@dataclass(frozen=True)
+class CompositionSettings:
+    """The --composition_* options, as one bundle for the scan stage."""
+    window: int
+    step: int
+    fdr: float
+    zthreshold: float
+    background: str
+    local_span: int
+    informative: bool
+    score: str
+
+
+def validate_inputs(swissprot_db_file, diamond_file_path, output_path, taxdump_dir):
+    """Check the input paths and create the output directory. Returns an error
+    message, or None when everything is in place. The output directory is created
+    (and thereby checked for writability) up front, so an unwritable path fails now
+    rather than after the whole analysis has run."""
+    if taxdump_dir is not None and not os.path.isdir(taxdump_dir):
+        return f'Could not locate taxdump directory at path {taxdump_dir}'
+    if not os.path.exists(swissprot_db_file):
+        return f'Could not locate database file at path {swissprot_db_file}'
+    if not os.path.exists(diamond_file_path):
+        return f'Could not locate diamond alignment file at path {diamond_file_path}'
+    try:
+        os.makedirs(output_path, exist_ok=True)
+    except OSError as exc:
+        return f'Could not create output directory {output_path}: {exc}'
+    return None
+
+
+def load_taxonomy(taxdump_dir):
+    """Optional NCBI taxonomy for rank-aware family/genus and graded foreign calls."""
+    if taxdump_dir is None:
+        return None
+    print(f'Loading NCBI taxonomy from {taxdump_dir} ...')
+    taxonomy_db = taxonomy_module.Taxonomy.load(taxdump_dir)
+    print(f'... done! Loaded {len(taxonomy_db.parent)} taxa')
+    return taxonomy_db
+
+
+def load_query_sequences(fasta_query_file):
+    """The query FASTA (optional): contig -> sequence, for the GC/composition signals."""
+    query_sequences = {}
+    if not fasta_query_file:
+        return query_sequences
+    if not os.path.exists(fasta_query_file):
+        print(f'WARNING: Could not locate query FASTA file at path: {fasta_query_file}')
+        print('GC content analysis will be skipped')
+        return query_sequences
+    print('Loading query FASTA for GC content analysis...',flush=True)
+    num_dup_query_ids = 0
+    for record in SeqIO.parse(fasta_query_file, 'fasta'):
+        if record.id in query_sequences:
+            num_dup_query_ids += 1
+        query_sequences[record.id] = record.seq
+    if num_dup_query_ids:
+        print(f'WARNING: {num_dup_query_ids} duplicate sequence ID(s) in the query FASTA; '
+              'only the last occurrence of each is used')
+    print(f'Loaded {len(query_sequences)} sequences from query FASTA')
+    return query_sequences
+
+
+def assign_contigs(ctx, ctg_diamond_idxs, num_threads):
+    """Per-contig organism assignment, in parallel when asked. Returns the
+    assignments (in input contig order, whatever the worker count) and the
+    execution mode recorded in run_info.
+
+    fork is preferred where it is safe: workers inherit the large shared lookups
+    via copy-on-write, so the context costs nothing to hand over. It is the
+    default on Linux, absent on Windows, and unsafe on macOS -- forking after
+    BioPython/sqlite have initialised Objective-C / Foundation state deadlocks,
+    which is why Python itself defaults macOS to spawn.
+
+    macOS used to fall back to sequential because spawn workers could not see
+    parse's module globals. Those globals are gone: the worker receives an
+    explicit ParseContext, which pickles (52.7 MB on the Francisella benchmark
+    case, 0.3 s), so spawn now works and macOS gets its threads back."""
+    mp_context = None
+    start_method = None
+    if num_threads > 1:
+        try:
+            if sys.platform == 'darwin':
+                start_method = 'spawn'
+            else:
+                start_method = 'fork'
+            mp_context = multiprocessing.get_context(start_method)
+        except ValueError:
+            print('[WARNING] multiprocessing is unavailable on this platform; '
+                  'running per-contig analysis sequentially (--threads ignored)')
+            mp_context, start_method = None, None
+
+    assignments = {}
+    if mp_context is None:
+        # Sequential (default, no overhead)
+        for ctg,diamond_idxs in ctg_diamond_idxs.items():
+            _, data = _assign_winners_guarded(ctx, ctg, diamond_idxs)
+            assignments[ctg] = data
+        return assignments, 'sequential'
+
+    try:
+        with mp_context.Pool(processes=num_threads,
+                             initializer=_init_worker, initargs=(ctx,)) as pool:
+            results = pool.imap_unordered(_assign_winners_task,
+                                          ((c, idxs) for c, idxs in ctg_diamond_idxs.items()),
+                                          chunksize=1)
+            completed = {ctg: data for ctg, data in results}
+    except KeyboardInterrupt:
+        # the `with` block has already terminated the workers; say so and let
+        # main exit with the conventional SIGINT status instead of a traceback
+        print('\nInterrupted; worker processes terminated. No output written.',
+              file=sys.stderr)
+        raise WorkersInterrupted() from None
+    # imap_unordered yields in COMPLETION order, but every downstream writer
+    # iterates this dict and Python preserves insertion order -- so inserting
+    # as results arrived made .ins.tsv and .summary.txt come out in a
+    # different (and scheduling-dependent) contig order than --threads 1.
+    # Re-insert in the input order to keep output independent of worker count.
+    for ctg in ctg_diamond_idxs:
+        assignments[ctg] = completed[ctg]
+    return assignments, f'{start_method} x{num_threads}'
+
+
+def drop_gapped_sequences(diamond_idx_hits):
+    """Free the gapped alignment strings; they are not needed after insertion detection."""
+    for _entry in diamond_idx_hits.values():
+        _entry.pop('rseq', None)
+        _entry.pop('qseq', None)
+
+
+def print_identified_insertions(ctgs_organisms_assignments_data, counts):
+    """The terminal report of large identified insertions and the call counts."""
+    print('########## LARGE INSES FOUND AND IDENTIFIED:')
+    for ctg,assignment_data in ctgs_organisms_assignments_data.items():
+        # skip ctg if it did not have LARGE ins that was identified
+        CK = 'INS_large_identified'
+        if not CK in assignment_data: continue
+        INS_large_identified = assignment_data['INS_large_identified']
+        if not INS_large_identified: continue
+
+        # print found INSes
+        for INS in INS_large_identified:
+            print(f"ctg={ctg}\t name={INS['insertion']}\t start,end={INS['qspan'][0]},{INS['qspan'][-1]}\t foreign_organism={INS['insertion_data']['organism']}\t ident={INS['insertion_data']['perc_ident']}")
+    print('###########################################')
+
+    # Print some stats
+    print('Number of calls:')
+    print('Short deletions:                         '+str(counts.small_dels))
+    print('Large deletions:                         '+str(counts.large_dels))
+    print('Short insertions:                        '+str(counts.small_ins))
+    print('Large insertions:                        '+str(counts.large_ins))
+    print('Large insertions (identified sequence):  '+str(counts.large_ins_identified))
+
+
+def write_calls_overview(path, counts):
+    with global_functions.atomic_write(path) as nf:
+        writeArr = []
+        writeArr.append('Number of calls:')
+        writeArr.append('Short deletions:\t'+str(counts.small_dels))
+        writeArr.append('Large deletions:\t'+str(counts.large_dels))
+        writeArr.append('Short insertions:\t'+str(counts.small_ins))
+        writeArr.append('Large insertions:\t'+str(counts.large_ins))
+        writeArr.append('Large insertions (identified sequence):\t'+str(counts.large_ins_identified))
+
+        nf.write('\n'.join(map(str,writeArr))+'\n')
+
+
+def write_ins_regions(path, ctgs_organisms_assignments_data):
+    """Unidentified large-insertion regions (ROIs for the two-pass "screen" workflow)."""
+    with global_functions.atomic_write(path) as nf_regions:
+        nf_regions.write('\t'.join(['contig','start','end'])+'\n')
+        for ctg,assignment_data in ctgs_organisms_assignments_data.items():
+            for INS in assignment_data.get('INS_large',[]):
+                # drift-free element span: screen's sensitive pass extracts exactly
+                # this region, so an MSA-frame offset here would compound through
+                # the second alignment's coordinate remap
+                qspan = INS['qspan']
+                nf_regions.write('\t'.join(map(str,[ctg,qspan[0],qspan[-1]]))+'\n')
+
+
+def build_host_codon_reference(diamond_idx_hits, query_sequences):
+    """Genome-wide coding codon-usage reference (host): accumulate codons from the
+    aligned (protein-coding) query regions, strand-corrected, up to a cap so the
+    cost is bounded regardless of alignment size. The genome is overwhelmingly
+    host, so this is the host codon profile against which a foreign insertion's
+    codon usage is compared."""
+    host_codon_ref = {}
+    if not query_sequences:
+        return host_codon_ref
+    CODON_REF_CAP = 200000
+    ref_total = 0
+    for _idx in sorted(diamond_idx_hits):
+        if ref_total >= CODON_REF_CAP:
+            break
+        _e = diamond_idx_hits[_idx]
+        _qn = _e['qname']
+        if _qn not in query_sequences:
+            continue
+        _sub = query_sequences[_qn][_e['qcoords'][0] - 1:_e['qcoords'][-1]]
+        if _e['strand'] == '-':
+            _sub = global_functions.revcomp(_sub)
+        for _c, _n in global_functions.codon_counts(_sub).items():
+            host_codon_ref[_c] = host_codon_ref.get(_c, 0) + _n
+            ref_total += _n
+    return host_codon_ref
+
+
+def write_tsv(path, columns, rows):
+    with global_functions.atomic_write(path) as _fo:
+        _fo.write('\t'.join(map(str, columns))+'\n')
+        for _row in rows:
+            _fo.write('\t'.join(map(str, _row))+'\n')
+
+
+def run_composition_scan(path, output_basename, query_sequences, diamond_idx_hits,
+                         swissprot_data, summary_insertions, region_features, settings):
+    """Standalone compositional anomaly scan (independent of protein hits). Writes
+    the .composition.tsv and appends the anomalous windows and the mobility-gene
+    hits to region_features."""
+    print('Running compositional anomaly scan...',flush=True)
+    # foreign insertion loci per contig, for cross-referencing protein signal
+    foreign_loci = {}
+    mobility_loci = {}   # loci carrying HGT machinery (integrase/transposase/...)
+    for ins in summary_insertions:
+        if ins['foreign']:
+            foreign_loci.setdefault(ins['contig'], []).append(ins['coords'])
+        if ins.get('mobility'):
+            mobility_loci.setdefault(ins['contig'], []).append(ins['coords'])
+    # mobility-gene PROTEIN HITS (not only identified insertions): an anomalous
+    # window that contains an integrase/transposase/recombinase/phage gene is the
+    # IslandPath-DIMOB "compositional anomaly + mobility gene" rule. This fires far
+    # more broadly than insertion-only corroboration.
+    for dentry in diamond_idx_hits.values():
+        desc = swissprot_data.get(dentry['sID'], {}).get('description', '')
+        mob_cat = global_functions.mobility_evidence(desc)
+        if mob_cat:
+            qc = dentry['qcoords']
+            mobility_loci.setdefault(dentry['qname'], []).append((qc[0], qc[-1]))
+            # a mobility gene is a candidate-region feature (corroborates / seeds islands)
+            region_features.append({'contig': dentry['qname'], 'start': qc[0], 'end': qc[-1],
+                                    'etype': 'mobility', 'mobility': mob_cat,
+                                    'donor_org': desc[:60]})
+    # per-contig protein coverage, so a compositional anomaly with no protein hit
+    # (a reference-bias / non-coding foreign region) is labelled 'unassigned'
+    # rather than 'composition' -- the "no confident hit here is itself a signal"
+    # case that the protein path is blind to.
+    ctg_protein_ranges = {}
+    for dentry in diamond_idx_hits.values():
+        qc = dentry['qcoords']
+        ctg_protein_ranges.setdefault(dentry['qname'], []).append((qc[0], qc[-1]))
+    # First pass: per-contig window statistics; pool every window so the FDR is
+    # controlled across the whole genome rather than per contig.
+    per_contig = []      # (contig, reason, windows)
+    pooled = []
+    for ctg, seq in query_sequences.items():
+        res = global_functions.composition_anomalies(
+            seq, window=settings.window, step=settings.step,
+            background=settings.background, local_span=settings.local_span,
+            informative=settings.informative, score=settings.score)
+        per_contig.append((ctg, res['reason'], res['windows']))
+        pooled.extend(res['windows'])
+    # Benjamini-Hochberg q-values + anomalous flag across the pooled windows.
+    # N-rich (assembly-gap) windows carry a forced p=1.0 and are excluded from
+    # the pool: they cannot be anomalous but would inflate the correction's n
+    # on N-rich assemblies, making it needlessly conservative.
+    testable_windows = [w for w in pooled if w.get('reason') != 'too_many_n']
+    global_functions.fdr_label_windows(testable_windows, fdr=settings.fdr,
+                                       z_secondary=settings.zthreshold)
+    for w in pooled:
+        if w.get('reason') == 'too_many_n':
+            w['q_value'] = ''
+            w['anomalous'] = False
+    n_anom = sum(1 for w in pooled if w['anomalous'])
+    n_untestable = sum(1 for _, reason, _ in per_contig if reason != 'ok')
+    with global_functions.atomic_write(path) as nf_comp:
+        header = ['contig','start','end','gc','gc_z','tetra_dev','tetra_z','score',
+                  'p_value','q_value','anomalous','overlaps_foreign_ins','overlaps_mobility','tier','reason']
+        nf_comp.write('\t'.join(header)+'\n')
+        for ctg, reason, windows in per_contig:
+            if reason != 'ok':
+                # contig too short / too few windows to estimate a background: flag
+                # explicitly so the report does not read it as "clean".
+                row = [ctg,'','','','','','','','','',False,False,False,'untestable',reason]
+                nf_comp.write('\t'.join(map(str,row))+'\n')
+                continue
+            # merge once per contig, then bisect per window. These were
+            # linear scans inside the window loop, and ctg_protein_ranges
+            # holds one entry PER HIT -- so on a 5 Mb genome the coverage
+            # test alone was thousands of windows x ~1e5 ranges.
+            loci = global_functions.merge_intervals(foreign_loci.get(ctg, []))
+            mob_loci = global_functions.merge_intervals(mobility_loci.get(ctg, []))
+            protein_cov = global_functions.merge_intervals(ctg_protein_ranges.get(ctg, []))
+            for w in windows:
+                overlaps = global_functions.overlaps_any(loci, w['start'], w['end'])
+                mob = global_functions.overlaps_any(mob_loci, w['start'], w['end'])
+                if not w['anomalous']:
+                    tier = 'background'
+                elif overlaps or mob:
+                    tier = 'strong'        # anomalous AND a foreign/mobility protein hit
+                else:
+                    tier = 'candidate'     # anomalous with no protein signal (possible non-coding/HGT island)
+                row = [ctg, w['start'], w['end'], w['gc'], w['gc_z'], w['tetra_dev'],
+                       w['tetra_z'], w['score'], round(w['p_value'],6), w['q_value'],
+                       w['anomalous'], overlaps, mob, tier, reason]
+                nf_comp.write('\t'.join(map(str,row))+'\n')
+                # an anomalous window is a candidate-region feature (protein-independent);
+                # tag it 'unassigned' when no protein hit covers it (reference-bias signal)
+                if w['anomalous']:
+                    covered = global_functions.overlaps_any(protein_cov, w['start'], w['end'])
+                    region_features.append({'contig': ctg, 'start': w['start'], 'end': w['end'],
+                                            'etype': 'composition' if covered else 'unassigned',
+                                            'gc_z': w['gc_z'], 'tetra_z': w['tetra_z']})
+    print(f'... done! Flagged {n_anom} anomalous window(s) at FDR<={settings.fdr}'
+          f'{f"; {n_untestable} contig(s) untestable" if n_untestable else ""}'
+          f' -> {output_basename}.composition.tsv')
+
+
+def add_foreign_contig_features(region_features, outputs):
+    """Whole-contig foreign detection: a contig whose confidently-assigned dominant
+    family differs from the genome's dominant family is foreign relative to the rest
+    of the assembly (a plasmid / prophage / contaminant assembled as its own contig
+    has no intra-contig competitor and near-uniform composition, so nothing else
+    flags it). Emit the whole contig as a foreign feature, scored by taxonomy."""
+    genome_family_numBP = outputs.genome_family_numBP
+    if not genome_family_numBP:
+        return
+    genome_family = max(genome_family_numBP, key=lambda f: genome_family_numBP[f])
+    genome_lineage = outputs.genome_family_lineage.get(genome_family) or []
+    for ctg, host in outputs.ctg_host_info.items():
+        host_family = host.get('family')
+        if not host_family or host_family == genome_family:
+            continue
+        # only trust a confident assignment (a nearest-relative guess is unreliable)
+        if (host.get('confidence') or '').lower() == 'low':
+            continue
+        donor_lineage = host.get('lineage') or []
+        tax_dist = (global_functions.taxonomic_distance(genome_lineage, donor_lineage)
+                    if genome_lineage and donor_lineage else None)
+        start, end = outputs.ctg_extent.get(ctg, (1, host.get('numBP') or 1))
+        region_features.append({'contig': ctg, 'start': start, 'end': end,
+                                'etype': 'foreign_contig', 'tax_distance': tax_dist,
+                                'donor_org': host_family, 'donor_family': host_family,
+                                'host_family': genome_family})
+
+
+def write_foreign_regions(path, output_basename, region_features, ctg_host_info, region_merge_gap):
+    """Unified foreign-region caller: fuse every signal (insertions, organism-conflict
+    subranges, compositional anomalies, mobility genes) into one ranked list of foreign
+    regions, so foreign DNA that does not interrupt a single gene (intergenic inserts,
+    multi-gene islands, prophage, contig-edge elements) is detected and scored too.
+    Returns the summary rows for the run summary."""
+    region_rows, summary_foreign_regions = call_foreign_regions(
+        region_features, ctg_host_info, region_merge_gap=region_merge_gap)
+    with global_functions.atomic_write(path) as nf_fr:
+        nf_fr.write('\t'.join(FOREIGN_REGION_COLUMNS)+'\n')
+        for row in region_rows:
+            nf_fr.write('\t'.join(map(str,row))+'\n')
+    print(f'Foreign-region caller: {len(region_rows)} region(s)'
+          f' -> {output_basename}.foreign_regions.tsv')
+    return summary_foreign_regions
+
+
+def write_calls(path, ctgs_organisms_assignments_data, diamond_idx_hits):
+    """INS/DEL calls; large identified insertions are reported separately in .ins.tsv."""
+    with global_functions.atomic_write(path) as nf:
+        # header
+        header = ['contig','type','coord_system','start','end','length','within_protein']
+        nf.write('\t'.join(map(str,header))+'\n')
+        # write data
+        for ctg,assignment_data in ctgs_organisms_assignments_data.items():
+            rows = []
+            # insertions are reported in query (contig) nucleotide coordinates (drift-free
+            # content span, not the MSA-column frame)
+            for call_type in ('INS_short','INS_large'):
+                for call in assignment_data.get(call_type,[]):
+                    feat = call['qcoords'][1]
+                    start, end = feat['content_start'], feat['content_end']
+                    within = diamond_idx_hits[call['called_within']]['sID']
+                    rows.append((start, [ctg,call_type,'query',start,end,end-start+1,within]))
+            # deletions are reported in reference (protein) amino-acid coordinates
+            for call_type in ('DEL_short','DEL_large'):
+                for call in assignment_data.get(call_type,[]):
+                    feat = call['rcoords'][1]
+                    start, end = feat['content_start'], feat['content_end']
+                    within = diamond_idx_hits[call['called_within']]['sID']
+                    rows.append((start, [ctg,call_type,'reference',start,end,end-start+1,within]))
+            # sort by start coordinate and write
+            for _,row in sorted(rows,key=lambda x: x[0]):
+                nf.write('\t'.join(map(str,row))+'\n')
+
+
+def alignment_provenance(diamond_file_path):
+    """Ingest the alignment's provenance sidecar (written by `alienist align`) if it
+    sits next to the alignment file, so the manifest reproduces the DIAMOND step.
+    Returns (input_alignment, align_info, status, detail) and reports a stale,
+    unreadable or absent sidecar."""
+    align_info = None
+    _sidecar_unreadable = None
+    if diamond_file_path:
+        _sidecar = os.path.splitext(diamond_file_path)[0] + '.align_info.json'
+        for _cand in (diamond_file_path + '.align_info.json', _sidecar):
+            if os.path.exists(_cand):
+                try:
+                    with open(_cand) as _fo:
+                        align_info = json.load(_fo)
+                    break
+                except (OSError, ValueError) as _exc:
+                    _sidecar_unreadable = f'{_cand}: {_exc}'
+    input_alignment = provenance_module.file_provenance(diamond_file_path)
+    # A sidecar that describes a DIFFERENT alignment (regenerated after it was
+    # written, or hand-edited) would otherwise be recorded as this run's DIAMOND
+    # provenance without comment. Compare and say so.
+    if align_info is None and _sidecar_unreadable:
+        _prov_status, _prov_detail = 'unreadable', _sidecar_unreadable
+    else:
+        _prov_status, _prov_detail = provenance_module.alignment_provenance_status(
+            align_info, input_alignment)
+    if _prov_status == 'stale':
+        print(f'[WARNING] alignment provenance sidecar is stale: {_prov_detail}. '
+              'The recorded DIAMOND command/version describe a different alignment file; '
+              'run_info.json marks alignment_provenance_status="stale"', file=sys.stderr)
+    elif _prov_status == 'unreadable':
+        print(f'[WARNING] alignment provenance sidecar could not be read ({_prov_detail}); '
+              'DIAMOND provenance is not recorded', file=sys.stderr)
+    elif _prov_status == 'absent':
+        print('[INFO] no alignment provenance sidecar (.align_info.json) next to the alignment; '
+              'DIAMOND version/command are not recorded in run_info.json')
+    return input_alignment, align_info, _prov_status, _prov_detail
+
+
+def write_run_info(path, diamond_file_path, swissprot_db_file, fasta_query_file,
+                   output_basename, execution_mode, parameters, counts, num_contigs,
+                   summary_num_conflict_contigs, summary_foreign_regions):
+    """The provenance manifest."""
+    with global_functions.atomic_write(path) as nf:
+        input_alignment, align_info, _prov_status, _prov_detail = alignment_provenance(diamond_file_path)
+        run_info = {
+            'tool': 'alienist parse',
+            'alienist_version': ALIENIST_VERSION,
+            'timestamp_utc': provenance_module.utc_timestamp(),
+            'environment': provenance_module.environment(),
+            'command': ['parse'] + sys.argv[1:],
+            'input_alignment': input_alignment,
+            'metadata_database': provenance_module.file_provenance(swissprot_db_file),
+            'query_fasta': provenance_module.file_provenance(fasta_query_file),
+            'alignment_provenance': align_info,
+            'alignment_provenance_status': _prov_status,
+            'alignment_provenance_detail': _prov_detail,
+            'output_basename': output_basename,
+            'execution_mode': execution_mode,
+            'parameters': parameters,
+            # the exact scoring thresholds/weights that decided every call (defaults
+            # overlaid by _calibration.json), so a call can be re-derived years later
+            'stat_params': dict(global_functions.STAT_PARAMS),
+            'counts': {
+                'contigs': num_contigs,
+                'short_insertions': counts.small_ins,
+                'large_insertions': counts.large_ins,
+                'large_insertions_identified': counts.large_ins_identified,
+                'short_deletions': counts.small_dels,
+                'large_deletions': counts.large_dels,
+                'conflict_contigs': summary_num_conflict_contigs,
+                'foreign_regions': len(summary_foreign_regions),
+                'foreign_regions_called': sum(1 for r in summary_foreign_regions if r['call'] in ('high','medium')),
+            },
+        }
+        json.dump(run_info, nf, indent=2)
+
+
 def main(argv=None):
     argparser = build_parser()
     args = argparser.parse_args(argv)
@@ -1575,22 +2048,8 @@ def main(argv=None):
     swissprot_db_file = args.db
     output_basename = args.basename
     output_path = args.output
-
     do_not_split_id = args.do_not_split_id
-
-    metadata_format = args.metadata_format
-
-    identity_key_to_use = args.identity_key
-    expected_ident = args.expected_ident
-    min_donor_ident = args.min_donor_identity if args.min_donor_identity is not None else expected_ident
-    lca_margin = args.lca_margin
-    min_ins_del_size = args.min_ins_del_size
-
-    fasta_query_file = args.query
-    num_threads = args.threads
-    emit_ins_regions = args.emit_ins_regions
-    taxdump_dir = args.taxdump
-    foreign_rank_threshold = args.foreign_rank_threshold
+    min_donor_ident = args.min_donor_identity if args.min_donor_identity is not None else args.expected_ident
     # the compositional anomaly scan runs by default (opt out with --no_composition_scan);
     # the old --composition_scan flag is accepted but redundant
     composition_scan = not args.no_composition_scan
@@ -1599,50 +2058,26 @@ def main(argv=None):
         # flag a user deliberately passed is worse than a one-line notice
         print('NOTE: --composition_scan is deprecated and has no effect; the scan '
               'runs by default when --query is given (disable with --no_composition_scan)')
-    composition_window = args.composition_window
-    composition_step = args.composition_step
-    composition_fdr = args.composition_fdr
-    composition_zthreshold = args.composition_zthreshold
-    composition_background = args.composition_background
-    composition_local_span = args.composition_local_span
-    composition_informative = args.composition_informative
-    composition_score = args.composition_score
+    composition = CompositionSettings(
+        window=args.composition_window, step=args.composition_step,
+        fdr=args.composition_fdr, zthreshold=args.composition_zthreshold,
+        background=args.composition_background, local_span=args.composition_local_span,
+        informative=args.composition_informative, score=args.composition_score)
     emit_foreign_regions = not args.no_foreign_regions
-    region_merge_gap = args.region_merge_gap
-    ## Load optional NCBI taxonomy for rank-aware family/genus and graded foreign calls
-    taxonomy_db = None
-    if taxdump_dir is not None:
-        if not os.path.isdir(taxdump_dir):
-            print(f'Could not locate taxdump directory at path {taxdump_dir}')
-            print('Terminating!')
-            return 1
-        print(f'Loading NCBI taxonomy from {taxdump_dir} ...')
-        taxonomy_db = taxonomy_module.Taxonomy.load(taxdump_dir)
-        print(f'... done! Loaded {len(taxonomy_db.parent)} taxa')
-    ## Validate
-    # database file
-    if not os.path.exists(swissprot_db_file):
-        print(f'Could not locate database file at path {swissprot_db_file}')
-        print('Terminating!')
-        return 1
-    # diamond alignment file
-    if not os.path.exists(diamond_file_path):
-        print(f'Could not locate diamond alignment file at path {diamond_file_path}')
-        print('Terminating!')
-        return 1
-    # output directory: create (and thereby validate writability) up front, so an
-    # unwritable path fails now rather than after the whole analysis has run
-    try:
-        os.makedirs(output_path, exist_ok=True)
-    except OSError as exc:
-        print(f'Could not create output directory {output_path}: {exc}')
-        print('Terminating!')
-        return 1
 
+    def out(suffix):
+        return os.path.join(output_path, output_basename + suffix)
 
+    ### Validate the inputs, then load the optional taxonomy
+    error = validate_inputs(swissprot_db_file, diamond_file_path, output_path, args.taxdump)
+    if error:
+        print(error)
+        print('Terminating!')
+        return 1
+    taxonomy_db = load_taxonomy(args.taxdump)
 
     ### Determine database format
-    database_format = detect_metadata_format(swissprot_db_file, metadata_format)
+    database_format = detect_metadata_format(swissprot_db_file, args.metadata_format)
     print(f'Using metadata format: {database_format}')
 
     ### Parse uniprot database
@@ -1678,22 +2113,7 @@ def main(argv=None):
             return 1
 
     ### Load query FASTA for GC content analysis (optional)
-    query_sequences = {}
-    if fasta_query_file:
-        if not os.path.exists(fasta_query_file):
-            print(f'WARNING: Could not locate query FASTA file at path: {fasta_query_file}')
-            print('GC content analysis will be skipped')
-        else:
-            print('Loading query FASTA for GC content analysis...',flush=True)
-            num_dup_query_ids = 0
-            for record in SeqIO.parse(fasta_query_file, 'fasta'):
-                if record.id in query_sequences:
-                    num_dup_query_ids += 1
-                query_sequences[record.id] = record.seq
-            if num_dup_query_ids:
-                print(f'WARNING: {num_dup_query_ids} duplicate sequence ID(s) in the query FASTA; '
-                      'only the last occurrence of each is used')
-            print(f'Loaded {len(query_sequences)} sequences from query FASTA')
+    query_sequences = load_query_sequences(args.query)
 
     ### Parse DIAMOND output (second streaming pass over the file)
     try:
@@ -1704,198 +2124,49 @@ def main(argv=None):
         return 1
 
     ### Derive the per-taxid and per-contig lookups
-    _indices = build_indices(diamond_idx_hits, swissprot_data)
-    taxid2organism = _indices.taxid2organism
-    taxids_sID_entry = _indices.taxids_sID_entry
-    lineages_data = _indices.lineages_data
-    ctg_diamond_idxs = _indices.ctg_diamond_idxs
-    ctg_coord_index = _indices.ctg_coord_index
-    ctg_coord_starts = _indices.ctg_coord_starts
-    ctg_coord_max_end = _indices.ctg_coord_max_end
-    taxids_numBP_mapped_tot = _indices.taxids_numBP_tot
-    if _indices.num_organism_taxid_collisions:
-        print(f'WARNING: {_indices.num_organism_taxid_collisions} organism name(s) map to more '
+    indices = build_indices(diamond_idx_hits, swissprot_data)
+    if indices.num_organism_taxid_collisions:
+        print(f'WARNING: {indices.num_organism_taxid_collisions} organism name(s) map to more '
               'than one taxid in the metadata; the last-seen taxid is used for each name')
 
-    ctgs_organisms_assignments_data = {}
+    ### Assign organisms per contig
     # One immutable bundle of the shared lookups, passed explicitly instead of
-    # reaching for module globals: parse.main() is now reentrant, and the worker
-    # pool receives the context as part of its argument tuple.
-    ctx = ParseContext(hits=diamond_idx_hits, identity_key=identity_key_to_use,
-                       expected_ident=expected_ident, min_donor_ident=min_donor_ident,
-                       lca_margin=lca_margin, taxids_sID_entry=taxids_sID_entry,
-                       taxids_numBP_tot=taxids_numBP_mapped_tot,
-                       taxid2organism=taxid2organism, taxonomy_db=taxonomy_db)
-    # Per-contig assignment is parallelised. fork is preferred where it is safe:
-    # workers inherit the large shared lookups via copy-on-write, so the context
-    # costs nothing to hand over. It is the default on Linux, absent on Windows,
-    # and unsafe on macOS -- forking after BioPython/sqlite have initialised
-    # Objective-C / Foundation state deadlocks, which is why Python itself
-    # defaults macOS to spawn.
-    #
-    # macOS used to fall back to sequential because spawn workers could not see
-    # parse's module globals. Those globals are gone: the worker receives an
-    # explicit ParseContext, which pickles (52.7 MB on the Francisella benchmark
-    # case, 0.3 s), so spawn now works and macOS gets its threads back.
-    mp_context = None
-    start_method = None
-    if num_threads > 1:
-        try:
-            if sys.platform == 'darwin':
-                start_method = 'spawn'
-            else:
-                start_method = 'fork'
-            mp_context = multiprocessing.get_context(start_method)
-        except ValueError:
-            print('[WARNING] multiprocessing is unavailable on this platform; '
-                  'running per-contig analysis sequentially (--threads ignored)')
-            mp_context, start_method = None, None
-
-    if mp_context is not None:
-        execution_mode = f'{start_method} x{num_threads}'
-        try:
-            with mp_context.Pool(processes=num_threads,
-                                 initializer=_init_worker, initargs=(ctx,)) as pool:
-                results = pool.imap_unordered(_assign_winners_task,
-                                              ((c, idxs) for c, idxs in ctg_diamond_idxs.items()),
-                                              chunksize=1)
-                completed = {ctg: data for ctg, data in results}
-        except KeyboardInterrupt:
-            # the `with` block has already terminated the workers; say so and
-            # exit with the conventional SIGINT status instead of a traceback
-            print('\nInterrupted; worker processes terminated. No output written.',
-                  file=sys.stderr)
-            return 130
-        # imap_unordered yields in COMPLETION order, but every downstream writer
-        # iterates this dict and Python preserves insertion order -- so inserting
-        # as results arrived made .ins.tsv and .summary.txt come out in a
-        # different (and scheduling-dependent) contig order than --threads 1.
-        # Re-insert in the input order to keep output independent of worker count.
-        for ctg in ctg_diamond_idxs:
-            ctgs_organisms_assignments_data[ctg] = completed[ctg]
-    else:
-        # Sequential (default, no overhead)
-        execution_mode = 'sequential'
-        for ctg,diamond_idxs in ctg_diamond_idxs.items():
-            _, data = _assign_winners_guarded(ctx, ctg, diamond_idxs)
-            ctgs_organisms_assignments_data[ctg] = data
-
-    ### (1) Setup strategy to identify intra-protein insertions/deletions
-    #   (2) Setup strategy to identify which contigs have conflicting organism assignments [hypothesis: the dataset is a pool of genotypes, assembled to contigs]
-    #       Make it general so the full dataset can be input to check for conflicts between contigs [hypothesis: the dataset is an isolate]
-    #       Method: Use the 'organism_classification' field in swissprot data
-    #
-    #
+    # reaching for module globals: parse.main() is reentrant, and the worker
+    # pool receives the context through its initializer.
+    ctx = ParseContext(hits=diamond_idx_hits, identity_key=args.identity_key,
+                       expected_ident=args.expected_ident, min_donor_ident=min_donor_ident,
+                       lca_margin=args.lca_margin, taxids_sID_entry=indices.taxids_sID_entry,
+                       taxids_numBP_tot=indices.taxids_numBP_tot,
+                       taxid2organism=indices.taxid2organism, taxonomy_db=taxonomy_db)
+    try:
+        ctgs_organisms_assignments_data, execution_mode = assign_contigs(
+            ctx, indices.ctg_diamond_idxs, args.threads)
+    except WorkersInterrupted:
+        return 130
 
     ### Scan the winners' alignments for insertions and deletions
-    _counts = detect_insertions_deletions(
+    counts = detect_insertions_deletions(
         ctx, ctgs_organisms_assignments_data, swissprot_data, query_sequences,
-        ctg_coord_index, ctg_coord_starts, ctg_coord_max_end, min_ins_del_size)
-    num_small_dels_called = _counts.small_dels
-    num_large_dels_called = _counts.large_dels
-    num_small_ins_called = _counts.small_ins
-    num_large_ins_called = _counts.large_ins
-    num_large_ins_called_identified = _counts.large_ins_identified
-
-    ## Free gapped sequences from memory (no longer needed after insertion detection)
-    for _entry in diamond_idx_hits.values():
-        _entry.pop('rseq', None)
-        _entry.pop('qseq', None)
-
-    ## Print large identified insertions
-    print('########## LARGE INSES FOUND AND IDENTIFIED:')
-    for ctg,assignment_data in ctgs_organisms_assignments_data.items():
-        # skip ctg if it did not have LARGE ins that was identified
-        CK = 'INS_large_identified'
-        if not CK in assignment_data: continue
-        INS_large_identified = assignment_data['INS_large_identified']
-        if not INS_large_identified: continue
-
-        # print found INSes
-        for INS in INS_large_identified:
-            print(f"ctg={ctg}\t name={INS['insertion']}\t start,end={INS['qspan'][0]},{INS['qspan'][-1]}\t foreign_organism={INS['insertion_data']['organism']}\t ident={INS['insertion_data']['perc_ident']}")
-    print('###########################################')
-
-    # Print some stats
-    print('Number of calls:')
-    print('Short deletions:                         '+str(num_small_dels_called))
-    print('Large deletions:                         '+str(num_large_dels_called))
-    print('Short insertions:                        '+str(num_small_ins_called))
-    print('Large insertions:                        '+str(num_large_ins_called))
-    print('Large insertions (identified sequence):  '+str(num_large_ins_called_identified))
-
+        indices.ctg_coord_index, indices.ctg_coord_starts, indices.ctg_coord_max_end,
+        args.min_ins_del_size)
+    drop_gapped_sequences(diamond_idx_hits)
+    print_identified_insertions(ctgs_organisms_assignments_data, counts)
 
     ### Write output (the output directory was created and validated up front)
-    ## Write summary
-    with global_functions.atomic_write(os.path.join(output_path, output_basename + '.calls_overview.tsv')) as nf:
-        writeArr = []
-        writeArr.append('Number of calls:')
-        writeArr.append('Short deletions:\t'+str(num_small_dels_called))
-        writeArr.append('Large deletions:\t'+str(num_large_dels_called))
-        writeArr.append('Short insertions:\t'+str(num_small_ins_called))
-        writeArr.append('Large insertions:\t'+str(num_large_ins_called))
-        writeArr.append('Large insertions (identified sequence):\t'+str(num_large_ins_called_identified))
-
-        nf.write('\n'.join(map(str,writeArr))+'\n')
-
-    ## Write unidentified large-insertion regions (ROIs for the two-pass "screen" workflow)
-    if emit_ins_regions:
-        with global_functions.atomic_write(os.path.join(output_path, output_basename + '.ins_regions.tsv')) as nf_regions:
-            nf_regions.write('\t'.join(['contig','start','end'])+'\n')
-            for ctg,assignment_data in ctgs_organisms_assignments_data.items():
-                for INS in assignment_data.get('INS_large',[]):
-                    # drift-free element span: screen's sensitive pass extracts exactly
-                    # this region, so an MSA-frame offset here would compound through
-                    # the second alignment's coordinate remap
-                    qspan = INS['qspan']
-                    nf_regions.write('\t'.join(map(str,[ctg,qspan[0],qspan[-1]]))+'\n')
-
+    write_calls_overview(out('.calls_overview.tsv'), counts)
+    if args.emit_ins_regions:
+        write_ins_regions(out('.ins_regions.tsv'), ctgs_organisms_assignments_data)
     num_contigs = len(ctgs_organisms_assignments_data)
 
-    # genome-wide coding codon-usage reference (host): accumulate codons from the aligned
-    # (protein-coding) query regions, strand-corrected, up to a cap so the cost is bounded
-    # regardless of alignment size. The genome is overwhelmingly host, so this is the host
-    # codon profile against which a foreign insertion's codon usage is compared.
-    host_codon_ref = {}
-    if query_sequences:
-        CODON_REF_CAP = 200000
-        ref_total = 0
-        for _idx in sorted(diamond_idx_hits):
-            if ref_total >= CODON_REF_CAP:
-                break
-            _e = diamond_idx_hits[_idx]
-            _qn = _e['qname']
-            if _qn not in query_sequences:
-                continue
-            _sub = query_sequences[_qn][_e['qcoords'][0] - 1:_e['qcoords'][-1]]
-            if _e['strand'] == '-':
-                _sub = global_functions.revcomp(_sub)
-            for _c, _n in global_functions.codon_counts(_sub).items():
-                host_codon_ref[_c] = host_codon_ref.get(_c, 0) + _n
-                ref_total += _n
-
     ## Per-contig assignments, identified insertions and organism conflicts
-    _outputs = build_assignment_outputs(
-        ctx, ctgs_organisms_assignments_data, lineages_data, swissprot_data,
-        query_sequences, host_codon_ref, foreign_rank_threshold)
-    for _path, _cols, _rows in (
-            (os.path.join(output_path, output_basename + '.query.tsv'), _outputs.query_columns, _outputs.query_rows),
-            (os.path.join(output_path, output_basename + '.ins.tsv'), _outputs.ins_columns, _outputs.ins_rows),
-            (os.path.join(output_path, output_basename + '.query_conflicts.tsv'), _outputs.conflict_columns, _outputs.conflict_rows)):
-        with global_functions.atomic_write(_path) as _fo:
-            _fo.write('\t'.join(map(str, _cols))+'\n')
-            for _row in _rows:
-                _fo.write('\t'.join(map(str, _row))+'\n')
-    ctg_host_info = _outputs.ctg_host_info
-    ctg_extent = _outputs.ctg_extent
-    genome_family_numBP = _outputs.genome_family_numBP
-    genome_family_lineage = _outputs.genome_family_lineage
-    region_features = _outputs.region_features
-    summary_organism_numBP = _outputs.summary_organism_numBP
-    summary_organism_contigs = _outputs.summary_organism_contigs
-    summary_insertions = _outputs.summary_insertions
-    summary_assignment_confidence = _outputs.summary_assignment_confidence
-    summary_num_conflict_contigs = _outputs.summary_num_conflict_contigs
+    host_codon_ref = build_host_codon_reference(diamond_idx_hits, query_sequences)
+    outputs = build_assignment_outputs(
+        ctx, ctgs_organisms_assignments_data, indices.lineages_data, swissprot_data,
+        query_sequences, host_codon_ref, args.foreign_rank_threshold)
+    write_tsv(out('.query.tsv'), outputs.query_columns, outputs.query_rows)
+    write_tsv(out('.ins.tsv'), outputs.ins_columns, outputs.ins_rows)
+    write_tsv(out('.query_conflicts.tsv'), outputs.conflict_columns, outputs.conflict_rows)
+    region_features = outputs.region_features
 
     ## Standalone compositional anomaly scan (independent of protein hits)
     if composition_scan:
@@ -1904,266 +2175,56 @@ def main(argv=None):
             if args.composition_scan:
                 print('WARNING: --composition_scan requires --query FASTA; skipping composition scan')
         else:
-            print('Running compositional anomaly scan...',flush=True)
-            # foreign insertion loci per contig, for cross-referencing protein signal
-            foreign_loci = {}
-            mobility_loci = {}   # loci carrying HGT machinery (integrase/transposase/...)
-            for ins in summary_insertions:
-                if ins['foreign']:
-                    foreign_loci.setdefault(ins['contig'], []).append(ins['coords'])
-                if ins.get('mobility'):
-                    mobility_loci.setdefault(ins['contig'], []).append(ins['coords'])
-            # mobility-gene PROTEIN HITS (not only identified insertions): an anomalous
-            # window that contains an integrase/transposase/recombinase/phage gene is the
-            # IslandPath-DIMOB "compositional anomaly + mobility gene" rule. This fires far
-            # more broadly than insertion-only corroboration.
-            for dentry in diamond_idx_hits.values():
-                desc = swissprot_data.get(dentry['sID'], {}).get('description', '')
-                mob_cat = global_functions.mobility_evidence(desc)
-                if mob_cat:
-                    qc = dentry['qcoords']
-                    mobility_loci.setdefault(dentry['qname'], []).append((qc[0], qc[-1]))
-                    # a mobility gene is a candidate-region feature (corroborates / seeds islands)
-                    region_features.append({'contig': dentry['qname'], 'start': qc[0], 'end': qc[-1],
-                                            'etype': 'mobility', 'mobility': mob_cat,
-                                            'donor_org': desc[:60]})
-            # per-contig protein coverage, so a compositional anomaly with no protein hit
-            # (a reference-bias / non-coding foreign region) is labelled 'unassigned'
-            # rather than 'composition' -- the "no confident hit here is itself a signal"
-            # case that the protein path is blind to.
-            ctg_protein_ranges = {}
-            for dentry in diamond_idx_hits.values():
-                qc = dentry['qcoords']
-                ctg_protein_ranges.setdefault(dentry['qname'], []).append((qc[0], qc[-1]))
-            # First pass: per-contig window statistics; pool every window so the FDR is
-            # controlled across the whole genome rather than per contig.
-            per_contig = []      # (contig, reason, windows)
-            pooled = []
-            for ctg, seq in query_sequences.items():
-                res = global_functions.composition_anomalies(
-                    seq, window=composition_window, step=composition_step,
-                    background=composition_background, local_span=composition_local_span,
-                    informative=composition_informative, score=composition_score)
-                per_contig.append((ctg, res['reason'], res['windows']))
-                pooled.extend(res['windows'])
-            # Benjamini-Hochberg q-values + anomalous flag across the pooled windows.
-            # N-rich (assembly-gap) windows carry a forced p=1.0 and are excluded from
-            # the pool: they cannot be anomalous but would inflate the correction's n
-            # on N-rich assemblies, making it needlessly conservative.
-            testable_windows = [w for w in pooled if w.get('reason') != 'too_many_n']
-            global_functions.fdr_label_windows(testable_windows, fdr=composition_fdr,
-                                               z_secondary=composition_zthreshold)
-            for w in pooled:
-                if w.get('reason') == 'too_many_n':
-                    w['q_value'] = ''
-                    w['anomalous'] = False
-            n_anom = sum(1 for w in pooled if w['anomalous'])
-            n_untestable = sum(1 for _, reason, _ in per_contig if reason != 'ok')
-            with global_functions.atomic_write(os.path.join(output_path, output_basename + '.composition.tsv')) as nf_comp:
-                header = ['contig','start','end','gc','gc_z','tetra_dev','tetra_z','score',
-                          'p_value','q_value','anomalous','overlaps_foreign_ins','overlaps_mobility','tier','reason']
-                nf_comp.write('\t'.join(header)+'\n')
-                for ctg, reason, windows in per_contig:
-                    if reason != 'ok':
-                        # contig too short / too few windows to estimate a background: flag
-                        # explicitly so the report does not read it as "clean".
-                        row = [ctg,'','','','','','','','','',False,False,False,'untestable',reason]
-                        nf_comp.write('\t'.join(map(str,row))+'\n')
-                        continue
-                    # merge once per contig, then bisect per window. These were
-                    # linear scans inside the window loop, and ctg_protein_ranges
-                    # holds one entry PER HIT -- so on a 5 Mb genome the coverage
-                    # test alone was thousands of windows x ~1e5 ranges.
-                    loci = global_functions.merge_intervals(foreign_loci.get(ctg, []))
-                    mob_loci = global_functions.merge_intervals(mobility_loci.get(ctg, []))
-                    protein_cov = global_functions.merge_intervals(ctg_protein_ranges.get(ctg, []))
-                    for w in windows:
-                        overlaps = global_functions.overlaps_any(loci, w['start'], w['end'])
-                        mob = global_functions.overlaps_any(mob_loci, w['start'], w['end'])
-                        if not w['anomalous']:
-                            tier = 'background'
-                        elif overlaps or mob:
-                            tier = 'strong'        # anomalous AND a foreign/mobility protein hit
-                        else:
-                            tier = 'candidate'     # anomalous with no protein signal (possible non-coding/HGT island)
-                        row = [ctg, w['start'], w['end'], w['gc'], w['gc_z'], w['tetra_dev'],
-                               w['tetra_z'], w['score'], round(w['p_value'],6), w['q_value'],
-                               w['anomalous'], overlaps, mob, tier, reason]
-                        nf_comp.write('\t'.join(map(str,row))+'\n')
-                        # an anomalous window is a candidate-region feature (protein-independent);
-                        # tag it 'unassigned' when no protein hit covers it (reference-bias signal)
-                        if w['anomalous']:
-                            covered = global_functions.overlaps_any(protein_cov, w['start'], w['end'])
-                            region_features.append({'contig': ctg, 'start': w['start'], 'end': w['end'],
-                                                    'etype': 'composition' if covered else 'unassigned',
-                                                    'gc_z': w['gc_z'], 'tetra_z': w['tetra_z']})
-            print(f'... done! Flagged {n_anom} anomalous window(s) at FDR<={composition_fdr}'
-                  f'{f"; {n_untestable} contig(s) untestable" if n_untestable else ""}'
-                  f' -> {output_basename}.composition.tsv')
+            run_composition_scan(out('.composition.tsv'), output_basename, query_sequences,
+                                 diamond_idx_hits, swissprot_data, outputs.summary_insertions,
+                                 region_features, composition)
 
-    ## Unified foreign-region caller: fuse every signal (insertions, organism-conflict
-    ## subranges, compositional anomalies, mobility genes) into one ranked list of foreign
-    ## regions, so foreign DNA that does not interrupt a single gene (intergenic inserts,
-    ## multi-gene islands, prophage, contig-edge elements) is detected and scored too.
-    ## Whole-contig foreign detection: a contig whose confidently-assigned dominant
-    ## family differs from the genome's dominant family is foreign relative to the rest
-    ## of the assembly (a plasmid / prophage / contaminant assembled as its own contig
-    ## has no intra-contig competitor and near-uniform composition, so nothing else
-    ## flags it). Emit the whole contig as a foreign feature, scored by taxonomy.
-    if genome_family_numBP:
-        genome_family = max(genome_family_numBP, key=lambda f: genome_family_numBP[f])
-        genome_lineage = genome_family_lineage.get(genome_family) or []
-        for ctg, host in ctg_host_info.items():
-            host_family = host.get('family')
-            if not host_family or host_family == genome_family:
-                continue
-            # only trust a confident assignment (a nearest-relative guess is unreliable)
-            if (host.get('confidence') or '').lower() == 'low':
-                continue
-            donor_lineage = host.get('lineage') or []
-            tax_dist = (global_functions.taxonomic_distance(genome_lineage, donor_lineage)
-                        if genome_lineage and donor_lineage else None)
-            start, end = ctg_extent.get(ctg, (1, host.get('numBP') or 1))
-            region_features.append({'contig': ctg, 'start': start, 'end': end,
-                                    'etype': 'foreign_contig', 'tax_distance': tax_dist,
-                                    'donor_org': host_family, 'donor_family': host_family,
-                                    'host_family': genome_family})
-
+    ## Foreign regions: whole-contig features, then the unified caller
+    add_foreign_contig_features(region_features, outputs)
     summary_foreign_regions = []
     if emit_foreign_regions:
-        region_rows, summary_foreign_regions = call_foreign_regions(
-            region_features, ctg_host_info, region_merge_gap=region_merge_gap)
-        with global_functions.atomic_write(os.path.join(output_path, output_basename + '.foreign_regions.tsv')) as nf_fr:
-            nf_fr.write('\t'.join(FOREIGN_REGION_COLUMNS)+'\n')
-            for row in region_rows:
-                nf_fr.write('\t'.join(map(str,row))+'\n')
-        print(f'Foreign-region caller: {len(region_rows)} region(s)'
-              f' -> {output_basename}.foreign_regions.tsv')
+        summary_foreign_regions = write_foreign_regions(
+            out('.foreign_regions.tsv'), output_basename, region_features,
+            outputs.ctg_host_info, args.region_merge_gap)
 
-    ## Write calls (INS/DEL; large identified insertions are reported separately in .ins.tsv)
-    with global_functions.atomic_write(os.path.join(output_path, output_basename + '.calls.tsv')) as nf:
-        # header
-        header = ['contig','type','coord_system','start','end','length','within_protein']
-        nf.write('\t'.join(map(str,header))+'\n')
-        # write data
-        for ctg,assignment_data in ctgs_organisms_assignments_data.items():
-            rows = []
-            # insertions are reported in query (contig) nucleotide coordinates (drift-free
-            # content span, not the MSA-column frame)
-            for call_type in ('INS_short','INS_large'):
-                for call in assignment_data.get(call_type,[]):
-                    feat = call['qcoords'][1]
-                    start, end = feat['content_start'], feat['content_end']
-                    within = diamond_idx_hits[call['called_within']]['sID']
-                    rows.append((start, [ctg,call_type,'query',start,end,end-start+1,within]))
-            # deletions are reported in reference (protein) amino-acid coordinates
-            for call_type in ('DEL_short','DEL_large'):
-                for call in assignment_data.get(call_type,[]):
-                    feat = call['rcoords'][1]
-                    start, end = feat['content_start'], feat['content_end']
-                    within = diamond_idx_hits[call['called_within']]['sID']
-                    rows.append((start, [ctg,call_type,'reference',start,end,end-start+1,within]))
-            # sort by start coordinate and write
-            for _,row in sorted(rows,key=lambda x: x[0]):
-                nf.write('\t'.join(map(str,row))+'\n')
+    write_calls(out('.calls.tsv'), ctgs_organisms_assignments_data, diamond_idx_hits)
 
     ## Write a human-readable run summary
-    with global_functions.atomic_write(os.path.join(output_path, output_basename + '.summary.txt')) as nf:
+    with global_functions.atomic_write(out('.summary.txt')) as nf:
         nf.write(render_run_summary(
-            output_basename, num_contigs, summary_organism_numBP,
-            summary_organism_contigs, summary_num_conflict_contigs,
-            summary_assignment_confidence, summary_insertions, summary_foreign_regions,
-            emit_foreign_regions=emit_foreign_regions))
+            output_basename, num_contigs, outputs.summary_organism_numBP,
+            outputs.summary_organism_contigs, outputs.summary_num_conflict_contigs,
+            outputs.summary_assignment_confidence, outputs.summary_insertions,
+            summary_foreign_regions, emit_foreign_regions=emit_foreign_regions))
 
     ## Write a provenance manifest
-    with global_functions.atomic_write(os.path.join(output_path, output_basename + '.run_info.json')) as nf:
-        # ingest the alignment's provenance sidecar (written by `alienist align`) if it
-        # sits next to the alignment file, so the manifest reproduces the DIAMOND step
-        align_info = None
-        _sidecar_unreadable = None
-        if diamond_file_path:
-            _sidecar = os.path.splitext(diamond_file_path)[0] + '.align_info.json'
-            for _cand in (diamond_file_path + '.align_info.json', _sidecar):
-                if os.path.exists(_cand):
-                    try:
-                        with open(_cand) as _fo:
-                            align_info = json.load(_fo)
-                        break
-                    except (OSError, ValueError) as _exc:
-                        _sidecar_unreadable = f'{_cand}: {_exc}'
-        input_alignment = provenance_module.file_provenance(diamond_file_path)
-        # A sidecar that describes a DIFFERENT alignment (regenerated after it was
-        # written, or hand-edited) would otherwise be recorded as this run's DIAMOND
-        # provenance without comment. Compare and say so.
-        if align_info is None and _sidecar_unreadable:
-            _prov_status, _prov_detail = 'unreadable', _sidecar_unreadable
-        else:
-            _prov_status, _prov_detail = provenance_module.alignment_provenance_status(
-                align_info, input_alignment)
-        if _prov_status == 'stale':
-            print(f'[WARNING] alignment provenance sidecar is stale: {_prov_detail}. '
-                  'The recorded DIAMOND command/version describe a different alignment file; '
-                  'run_info.json marks alignment_provenance_status="stale"', file=sys.stderr)
-        elif _prov_status == 'unreadable':
-            print(f'[WARNING] alignment provenance sidecar could not be read ({_prov_detail}); '
-                  'DIAMOND provenance is not recorded', file=sys.stderr)
-        elif _prov_status == 'absent':
-            print('[INFO] no alignment provenance sidecar (.align_info.json) next to the alignment; '
-                  'DIAMOND version/command are not recorded in run_info.json')
-        run_info = {
-            'tool': 'alienist parse',
-            'alienist_version': ALIENIST_VERSION,
-            'timestamp_utc': provenance_module.utc_timestamp(),
-            'environment': provenance_module.environment(),
-            'command': ['parse'] + sys.argv[1:],
-            'input_alignment': input_alignment,
-            'metadata_database': provenance_module.file_provenance(swissprot_db_file),
-            'query_fasta': provenance_module.file_provenance(fasta_query_file),
-            'alignment_provenance': align_info,
-            'alignment_provenance_status': _prov_status,
-            'alignment_provenance_detail': _prov_detail,
-            'output_basename': output_basename,
-            'execution_mode': execution_mode,
-            'parameters': {
-                'metadata_format': database_format,
-                'identity_key': identity_key_to_use,
-                'expected_ident': expected_ident,
-                'min_donor_identity': min_donor_ident,
-                'lca_margin': lca_margin,
-                'min_ins_del_size': min_ins_del_size,
-                'do_not_split_id': do_not_split_id,
-                'threads': num_threads,
-                'taxdump': taxdump_dir,
-                'foreign_rank_threshold': foreign_rank_threshold,
-                'emit_foreign_regions': emit_foreign_regions,
-                'region_merge_gap': region_merge_gap,
-                'composition_scan': composition_scan,
-                'composition_window': composition_window,
-                'composition_step': composition_step,
-                'composition_fdr': composition_fdr,
-                'composition_zthreshold': composition_zthreshold,
-                'composition_background': composition_background,
-                'composition_local_span': composition_local_span,
-                'composition_informative': composition_informative,
-                'composition_score': composition_score,
-                'emit_ins_regions': emit_ins_regions,
-            },
-            # the exact scoring thresholds/weights that decided every call (defaults
-            # overlaid by _calibration.json), so a call can be re-derived years later
-            'stat_params': dict(global_functions.STAT_PARAMS),
-            'counts': {
-                'contigs': num_contigs,
-                'short_insertions': num_small_ins_called,
-                'large_insertions': num_large_ins_called,
-                'large_insertions_identified': num_large_ins_called_identified,
-                'short_deletions': num_small_dels_called,
-                'large_deletions': num_large_dels_called,
-                'conflict_contigs': summary_num_conflict_contigs,
-                'foreign_regions': len(summary_foreign_regions),
-                'foreign_regions_called': sum(1 for r in summary_foreign_regions if r['call'] in ('high','medium')),
-            },
-        }
-        json.dump(run_info, nf, indent=2)
+    parameters = {
+        'metadata_format': database_format,
+        'identity_key': args.identity_key,
+        'expected_ident': args.expected_ident,
+        'min_donor_identity': min_donor_ident,
+        'lca_margin': args.lca_margin,
+        'min_ins_del_size': args.min_ins_del_size,
+        'do_not_split_id': do_not_split_id,
+        'threads': args.threads,
+        'taxdump': args.taxdump,
+        'foreign_rank_threshold': args.foreign_rank_threshold,
+        'emit_foreign_regions': emit_foreign_regions,
+        'region_merge_gap': args.region_merge_gap,
+        'composition_scan': composition_scan,
+        'composition_window': composition.window,
+        'composition_step': composition.step,
+        'composition_fdr': composition.fdr,
+        'composition_zthreshold': composition.zthreshold,
+        'composition_background': composition.background,
+        'composition_local_span': composition.local_span,
+        'composition_informative': composition.informative,
+        'composition_score': composition.score,
+        'emit_ins_regions': args.emit_ins_regions,
+    }
+    write_run_info(out('.run_info.json'), diamond_file_path, swissprot_db_file, args.query,
+                   output_basename, execution_mode, parameters, counts, num_contigs,
+                   outputs.summary_num_conflict_contigs, summary_foreign_regions)
 
     return 0
 

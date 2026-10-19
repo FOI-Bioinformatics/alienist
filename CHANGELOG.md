@@ -6,6 +6,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+- `parse.main` is split into named stage functions (`validate_inputs`,
+  `load_taxonomy`, `load_query_sequences`, `assign_contigs`,
+  `print_identified_insertions`, `build_host_codon_reference`,
+  `run_composition_scan`, `add_foreign_contig_features`, `write_foreign_regions`,
+  `write_calls`, `alignment_provenance`, `write_run_info` and the small writers),
+  leaving a 150-line orchestrator. McCabe complexity of `main` drops from 79 to
+  16. Output-neutral: goldens byte-identical, and a two-thread re-parse of the
+  real example against main gives identical files and terminal output. The only
+  visible difference is on an error path: all input paths are checked before the
+  taxonomy is loaded, so a missing database no longer waits for the taxdump load.
+
 ### Fixed
 - Robust z-scores can no longer overflow to infinity. A leave-one-out scale that
   is tiny relative to the data (a spread of 1e-311 between two values) is now
