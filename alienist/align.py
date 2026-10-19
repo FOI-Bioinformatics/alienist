@@ -10,6 +10,7 @@ import logging
 import time
 import tempfile
 
+from alienist import cli_args
 from alienist import global_functions
 
 from alienist import provenance as provenance_module
@@ -130,19 +131,19 @@ def build_parser():
     argparser.add_argument('-q','--query',required=True,help='Path to query file')
     argparser.add_argument('-d','-db','--database','--db',required=True,help='Path to Diamond database')
     argparser.add_argument('-o','--output',required=True,help='Path to output alignment file')
-    argparser.add_argument('-t','--threads',required=False,default=None,type=int,help='Threads to pass to Diamond aligner (default: all available cores)')
+    argparser.add_argument('-t','--threads',required=False,default=None,type=cli_args.positive_int,help='Threads to pass to Diamond aligner (default: all available cores)')
     argparser.add_argument('--sensitivity',required=False,default='sensitive',choices=('fast','default','mid-sensitive','sensitive','more-sensitive','very-sensitive','ultra-sensitive'),help='DIAMOND sensitivity mode (default: "sensitive"). Lower sensitivity is much faster against large databases')
-    argparser.add_argument('--evalue',required=False,default=1e-5,type=float,help='E-value threshold for DIAMOND (default: 1e-5)')
-    argparser.add_argument('--max_target_seqs',required=False,default=0,type=int,help='Maximum target sequences reported PER QUERY SEQUENCE; 0 = exhaustive. For a whole-genome contig this is per-contig (not per-gene), so a low value drops real hits -> default 0. For speed on whole genomes use --tile (per-tile coverage) or the "screen" two-pass workflow (default: 0 = exhaustive)')
+    argparser.add_argument('--evalue',required=False,default=1e-5,type=cli_args.positive_float,help='E-value threshold for DIAMOND (default: 1e-5)')
+    argparser.add_argument('--max_target_seqs',required=False,default=0,type=cli_args.non_negative_int,help='Maximum target sequences reported PER QUERY SEQUENCE; 0 = exhaustive. For a whole-genome contig this is per-contig (not per-gene), so a low value drops real hits -> default 0. For speed on whole genomes use --tile (per-tile coverage) or the "screen" two-pass workflow (default: 0 = exhaustive)')
     # Fast whole-genome mode: tile long contigs so the per-query cap applies per tile (per region),
     # giving per-gene coverage without an exhaustive search over a single huge contig.
     argparser.add_argument('--tile',required=False,default=None,help='Tile contigs into windows of this many bp and align each tile, remapping hits back to genome coordinates. Makes whole-genome alignment fast with per-region coverage. An integer sets the tile size (recommended ~50000 for bacterial genomes); "auto" picks a size from the genome (50000/5000, skipped when no contig exceeds one tile) (default: off)')
-    argparser.add_argument('--tile_overlap',required=False,default=None,type=int,help='Overlap (bp) between adjacent tiles (default: 5000). This is the largest feature the tiling guarantees to keep intact: a gene or insertion up to this length is always fully contained in at least one tile, but anything longer that crosses a boundary may be split and missed. Set it above the largest expected gene+insertion (default: 5000)')
+    argparser.add_argument('--tile_overlap',required=False,default=None,type=cli_args.non_negative_int,help='Overlap (bp) between adjacent tiles (default: 5000). This is the largest feature the tiling guarantees to keep intact: a gene or insertion up to this length is always fully contained in at least one tile, but anything longer that crosses a boundary may be split and missed. Set it above the largest expected gene+insertion (default: 5000)')
     # Performance / resource knobs (most relevant for large databases such as full TrEMBL)
-    argparser.add_argument('--block_size',required=False,default=None,type=float,help='DIAMOND block size (-b), GB of query processed per block. Larger is faster but uses more RAM (default: DIAMOND default)')
-    argparser.add_argument('--index_chunks',required=False,default=None,type=int,help='DIAMOND index chunks (-c). Fewer chunks (e.g. 1) is faster but uses more RAM (default: DIAMOND default)')
-    argparser.add_argument('--query_cover',required=False,default=None,type=float,help='Minimum percent of the query covered by an alignment. Prunes weak hits and shrinks output (default: off)')
-    argparser.add_argument('--min_identity',required=False,default=None,type=float,help='Minimum percent identity of an alignment (DIAMOND --id). Prunes weak hits (default: off)')
+    argparser.add_argument('--block_size',required=False,default=None,type=cli_args.positive_float,help='DIAMOND block size (-b), GB of query processed per block. Larger is faster but uses more RAM (default: DIAMOND default)')
+    argparser.add_argument('--index_chunks',required=False,default=None,type=cli_args.positive_int,help='DIAMOND index chunks (-c). Fewer chunks (e.g. 1) is faster but uses more RAM (default: DIAMOND default)')
+    argparser.add_argument('--query_cover',required=False,default=None,type=cli_args.percent,help='Minimum percent of the query covered by an alignment. Prunes weak hits and shrinks output (default: off)')
+    argparser.add_argument('--min_identity',required=False,default=None,type=cli_args.percent,help='Minimum percent identity of an alignment (DIAMOND --id). Prunes weak hits (default: off)')
     argparser.add_argument('--tmpdir',required=False,default=None,help='Directory for DIAMOND temporary files. Point at fast local disk for best performance (default: DIAMOND default)')
     return argparser
 

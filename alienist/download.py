@@ -36,6 +36,7 @@ import tarfile
 import time
 import urllib.request
 
+from alienist import cli_args
 from alienist import provenance as provenance_module
 
 log = logging.getLogger('alienist.download')
@@ -346,7 +347,7 @@ def main(argv=None):
     ap.add_argument('--build', action='store_true', help='Also build the ready-to-use database (DIAMOND .dmnd + SQLite .sql, UniRef TSV, or extracted taxdump)')
     ap.add_argument('--taxdump', default=None, help='Path to an existing NCBI taxdump directory (nodes.dmp/names.dmp) for --build of a UniRef dataset. If omitted, one is fetched automatically')
     ap.add_argument('--force', action='store_true', help='Re-download even if the target file already exists')
-    ap.add_argument('-t', '--threads', default=None, type=int, help='Threads for the DIAMOND database build step (--build with a uniprot dataset; the metadata build is single-threaded) (default: DIAMOND default)')
+    ap.add_argument('-t', '--threads', default=None, type=cli_args.positive_int, help='Threads for the DIAMOND database build step (--build with a uniprot dataset; the metadata build is single-threaded) (default: DIAMOND default)')
     args = ap.parse_args(argv)
 
     if args.list:
