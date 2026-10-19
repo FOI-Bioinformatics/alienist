@@ -252,6 +252,7 @@ both were fixed in PR #72.
 | ID | Sev | Where | Symptom | Test | Status |
 |---|---|---|---|---|---|
 | F22 | S4 | `global_functions._robust_location_scale` | on a spread-free input whose `sum/n` rounds (three copies of 3.58e-239), the fallback reported the rounded mean as the location, so it was not one of the values; z-scores were already zero there, so no output changed | `test_properties.py::test_robust_location_scale_is_finite_and_non_negative` (hypothesis, found it after CI had passed), `test_robust_location_scale_keeps_the_exact_location_on_identical_values` | fixed, PR #72 |
+| F23 | S4 | `global_functions._robust_z` / `_robust_location_scale` | a MAD scale of about 1e-311 (two values a subnormal apart) or a 1e308 deviation over a small scale made the z-score overflow to `inf`; unreachable on GC fractions, so no output changed | `test_properties.py::test_robust_z_is_finite_and_zero_on_constant_input` (hypothesis, found it), `test_robust_z_is_finite_on_a_subnormal_spread_and_a_huge_deviation` | fixed, PR #74 |
 
 Still open: F19 (3 bp target-site-duplication minimum and its bonus; next
 recalibration). The rest of the `parse.main` split (section 3.3) was done after

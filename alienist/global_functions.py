@@ -240,6 +240,7 @@ def parse_coords(text):
 # once at import). Each value carries a short rationale.
 import json as _json
 import math as _math
+import sys as _sys
 import os as _os
 
 _STAT_DEFAULTS = {
@@ -418,6 +419,11 @@ def _robust_location_scale(values):
     genuine outlier is still detected. Both are 0.0 only with no spread at all."""
     med = _median(values)
     scale = 1.4826 * _median([abs(v - med) for v in values])
+    # A MAD that is tiny relative to the data is rounding noise too (found by the
+    # property test: a spread of 1e-311 gave a z-score that overflowed to inf).
+    # Treat it like an exact zero so the fallback below decides.
+    if scale <= 1e-9 * max(1.0, abs(med)):
+        scale = 0.0
     if scale == 0:
         n = len(values)
         mean = sum(values) / n
@@ -455,7 +461,16 @@ def _robust_z(values):
     for i in range(n):
         rest = values[:i] + values[i+1:]
         med, scale = _robust_location_scale(rest)
-        zs.append(0.0 if scale == 0 else (values[i] - med) / scale)
+        if scale == 0:
+            zs.append(0.0)
+            continue
+        z = (values[i] - med) / scale
+        # a deviation of 1e308 over a scale of 1e-8 overflows the division; an
+        # "infinitely anomalous" window is reported with the largest finite z,
+        # whose p-value is 0 either way
+        if _math.isinf(z):
+            z = _math.copysign(_sys.float_info.max, z)
+        zs.append(z)
     return zs
 
 
