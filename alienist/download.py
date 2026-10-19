@@ -57,7 +57,11 @@ _NCBI_VIRUSES_URL = ('https://farm.cse.ucdavis.edu/~ctbrown/sourmash-db.new/'
                      'ncbi-viruses-2025.01/ncbi-viruses-2025.01.dna.k=31.sig.zip')
 
 
-# Each dataset: the files to fetch (url, local filename) and how to build it.
+# Each dataset: the files to fetch (url, local filename[, sha256]) and how to
+# build it. No entry carries a checksum today: the UniProt files live under a
+# rolling "current_release" path whose content changes every release, and the
+# sourmash/taxdump hosts publish none alongside the files. The slot exists so a
+# pinned mirror can be verified.
 # build kinds: 'uniprot' (DIAMOND db + SQLite metadata), 'uniref' (TSV metadata),
 # 'taxdump' (extract the tarball), or None (already usable as-is).
 DATASETS = {
@@ -181,20 +185,59 @@ def _urllib_download(url, part, retries=5, chunk=1 << 20):
     raise IOError(f'failed to download {url} after {retries} attempts: {last_error}')
 
 
-def _download_file(url, dest, force=False):
+def _recorded_size(dest):
+    """size_bytes from <dest>.provenance.json, or None when absent/unreadable."""
+    try:
+        with open(dest + '.provenance.json') as fo:
+            size = json.load(fo).get('size_bytes')
+        return size if isinstance(size, int) else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def _existing_is_trustworthy(dest):
+    """Decide whether an already-present `dest` can be skipped. Returns (ok, reason).
+
+    A zero-length file is never trusted. When the file's own provenance sidecar
+    records a size, the two must agree: a file that is shorter than the size
+    recorded when it was saved was truncated afterwards, and one that is longer
+    was appended to or replaced. Without a sidecar the file is accepted as-is
+    (there is nothing to check it against), which is the pre-1.8 behaviour."""
+    size = os.path.getsize(dest)
+    if size == 0:
+        return False, 'exists but is empty'
+    recorded = _recorded_size(dest)
+    if recorded is not None and recorded != size:
+        return False, (f'is {size} bytes but its provenance sidecar recorded {recorded}; '
+                       'the file was changed after it was saved')
+    return True, None
+
+
+def _verify_checksum(dest, expected_sha256):
+    """Raise IOError when `dest` does not hash to `expected_sha256`."""
+    actual = provenance_module.sha256_file(dest)
+    if actual != expected_sha256.lower():
+        raise IOError(f'checksum mismatch for {dest}: expected sha256 {expected_sha256}, '
+                      f'got {actual}')
+
+
+def _download_file(url, dest, force=False, expected_sha256=None):
     """Download `url` to `dest`, resumably and idempotently.
 
-    Skips the download when `dest` already exists (unless force). Writes to a
-    "<dest>.part" sidecar and renames on success. Prefers curl/wget when present,
-    falling back to the stdlib resumable downloader."""
+    Skips the download when `dest` already exists and passes
+    _existing_is_trustworthy (unless force). Writes to a "<dest>.part" sidecar
+    and renames on success. Prefers curl/wget when present, falling back to the
+    stdlib resumable downloader. With `expected_sha256` the finished file is
+    hashed and a mismatch is an error (the registry carries no checksums for the
+    rolling UniProt releases, but a caller that knows one can pass it)."""
     if os.path.exists(dest) and not force:
-        if os.path.getsize(dest) == 0:
-            log.warning(f'{dest} exists but is empty; re-downloading')
-            os.remove(dest)
-        else:
+        ok, reason = _existing_is_trustworthy(dest)
+        if ok:
             log.info(f'already present, skipping: {dest} '
                      f'({_human(os.path.getsize(dest))}; use --force to re-fetch)')
             return dest
+        log.warning(f'{dest} {reason}; re-downloading')
+        os.remove(dest)
     part = dest + '.part'
     if force and os.path.exists(part):
         os.remove(part)
@@ -206,6 +249,8 @@ def _download_file(url, dest, force=False):
             raise IOError(f'{cmd[0]} failed (exit {rc}) downloading {url}')
     else:
         _urllib_download(url, part)
+    if expected_sha256:
+        _verify_checksum(part, expected_sha256)
     os.replace(part, dest)
     log.info(f'saved {dest} ({_human(os.path.getsize(dest))})')
     _write_download_provenance(url, dest)
@@ -364,9 +409,12 @@ def main(argv=None):
 
     ## download every file for the dataset
     downloaded = []
-    for url, filename in spec['files']:
+    for entry in spec['files']:
+        url, filename = entry[0], entry[1]
+        expected = entry[2] if len(entry) > 2 else None   # optional sha256
         try:
-            downloaded.append(_download_file(url, os.path.join(outdir, filename), force=args.force))
+            downloaded.append(_download_file(url, os.path.join(outdir, filename),
+                                             force=args.force, expected_sha256=expected))
         except (IOError, OSError) as e:
             log.error(f'download failed: {e}')
             return 1
