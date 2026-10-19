@@ -15,6 +15,26 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   targeted at regions chosen with parse's defaults whatever the user asked for.
   Runs that leave the three at their defaults are unchanged.
 
+- The DIAMOND-gated tests run DIAMOND with two threads instead of every core,
+  and the suite has a per-test timeout (`timeout = 600`): under host load a
+  `diamond blastx` stalled in its thread join and hung the suite until killed.
+- **`--threads` works on macOS.** Per-contig assignment used to fall back to
+  sequential there, with the flag silently ignored, because spawn workers could
+  not see `parse`'s module globals. Those globals are gone, so workers now
+  receive an explicit `ParseContext` and macOS uses spawn while Linux keeps
+  fork. Output is byte-identical across start methods and thread counts,
+  verified on a 22-contig benchmark case. The gain is modest and saturates
+  early: about 1.5x, reached at `--threads 2`, because one long contig bounds
+  the run. Values above 4 added serialisation cost without further gain in
+  measurement, so raising `--threads` past a handful is not useful here.
+- The worker pool sends its context once per worker via an initializer instead
+  of once per task. `Pool` pickles every task's arguments, so with the context
+  in the argument tuple and `chunksize=1` it was serialised once per contig --
+  52.7 MB per task on the Francisella benchmark case. This affects the Linux
+  fork path as much as the new macOS one.
+- `run_info.json`'s `execution_mode` now reads `fork xN` or `spawn xN` rather
+  than always `fork xN`.
+
 ### Fixed
 - Numeric command-line options are range-checked. Every `type=int`/`type=float`
   option accepted any value: `--composition_step 0` crashed inside the
@@ -32,19 +52,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   constant input. A spread below a relative epsilon is now treated as zero.
   Found by a property-based test; affects the composition scan and the
   tetranucleotide z on low-complexity windows.
+- `_robust_location_scale` keeps the median as the location when the fallback
+  spread is numerical noise. The mean of three copies of a value can differ from
+  it by one ulp, so a spread-free input reported a location that was not one of
+  its values. Found by the property test; z-scores are unchanged (zero either way).
 
-### Added
-- Property-based tests (`tests/test_properties.py`, hypothesis) for the pure
-  statistics: Benjamini-Hochberg bounds and monotonicity, robust z finiteness,
-  insertion-confidence bounds and label/threshold consistency, GC fraction,
-  `union_bp` and `overlaps_any` invariants, and the composition scan on
-  arbitrary positive window/step. `hypothesis` and `pytest-timeout` join the
-  `test` extra.
-
-### Changed
-- The DIAMOND-gated tests run DIAMOND with two threads instead of every core,
-  and the suite has a per-test timeout (`timeout = 600`): under host load a
-  `diamond blastx` stalled in its thread join and hung the suite until killed.
 - Calibration files are validated. The loader silently dropped unknown keys (a
   misspelt parameter looked applied), accepted `NaN`/`Infinity`, and raised an
   uncaught `AttributeError` when the file's top level was not an object. It now
@@ -149,23 +161,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   if mypy ever stops early again. Found by running the suite in a Linux container
   while GitHub Actions was unavailable.
 
-### Changed
-- **`--threads` works on macOS.** Per-contig assignment used to fall back to
-  sequential there, with the flag silently ignored, because spawn workers could
-  not see `parse`'s module globals. Those globals are gone, so workers now
-  receive an explicit `ParseContext` and macOS uses spawn while Linux keeps
-  fork. Output is byte-identical across start methods and thread counts,
-  verified on a 22-contig benchmark case. The gain is modest and saturates
-  early: about 1.5x, reached at `--threads 2`, because one long contig bounds
-  the run. Values above 4 added serialisation cost without further gain in
-  measurement, so raising `--threads` past a handful is not useful here.
-- The worker pool sends its context once per worker via an initializer instead
-  of once per task. `Pool` pickles every task's arguments, so with the context
-  in the argument tuple and `chunksize=1` it was serialised once per contig --
-  52.7 MB per task on the Francisella benchmark case. This affects the Linux
-  fork path as much as the new macOS one.
-- `run_info.json`'s `execution_mode` now reads `fork xN` or `spawn xN` rather
-  than always `fork xN`.
+### Added
+- Property-based tests (`tests/test_properties.py`, hypothesis) for the pure
+  statistics: Benjamini-Hochberg bounds and monotonicity, robust z finiteness,
+  insertion-confidence bounds and label/threshold consistency, GC fraction,
+  `union_bp` and `overlaps_any` invariants, and the composition scan on
+  arbitrary positive window/step. `hypothesis` and `pytest-timeout` join the
+  `test` extra.
 
 ## [1.7.3] - 2026-08-29
 
