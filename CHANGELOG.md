@@ -7,6 +7,42 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Fixed
+- Numeric command-line options are range-checked. Every `type=int`/`type=float`
+  option accepted any value: `--composition_step 0` crashed inside the
+  composition scan with a bare `ValueError`, a negative step with an
+  `IndexError`, `--threads 0` silently ran sequentially, and `--composition_fdr
+  1.5` or `--expected_ident 150` were taken at face value. The shared validators
+  in `cli_args` (positive/non-negative integers, percent, unit interval) now
+  reject these at the command line with a message naming the option, across
+  `parse`, `screen`, `align`, `build`, `cluster`, `download` and `classify`.
+  `composition_anomalies` also guards its own window/step arguments.
+- Calibration files are validated. The loader silently dropped unknown keys (a
+  misspelt parameter looked applied), accepted `NaN`/`Infinity`, and raised an
+  uncaught `AttributeError` when the file's top level was not an object. It now
+  warns on each of these, and after overlaying checks the combined parameters
+  (`validate_calibration`): a non-positive weight sum, a zero saturate, a
+  `medium` threshold above `high`, or an out-of-range FDR resets the offending
+  key to its default with a warning instead of producing silently wrong scores.
+  `calibrate` refuses to write a file that would fail these checks.
+- `insertion_confidence` no longer divides by zero when every present signal
+  carries zero weight or a saturate parameter is zero; the signal is dropped
+  instead.
+- An insert consisting only of ambiguous bases (an assembly gap) no longer gets
+  a GC deviation of `0 - host_gc`; the GC signal is left absent and drops out of
+  the confidence blend.
+- `tetranucleotide_zscore` uses the same robust-scale estimator as the
+  composition scan: when the MAD of the host chunk distances is zero it falls
+  back to their standard deviation, so an atypical insert on a host whose chunks
+  are mostly identical is scored rather than returned as 0. Golden fixtures and
+  a controlled re-parse of the benchmark cases are unchanged.
+- The TSV metadata loader no longer crashes on a short row. The `id` and
+  `organism_classification` fields were read before the guarded block, so when
+  `id` was not the first column a row with fewer fields raised an uncaught
+  `IndexError` and aborted the run. Every positional read is now guarded, short
+  rows are counted in the existing "malformed" warning, blank lines are skipped
+  silently, and the file handle is closed if parsing raises.
+- The SQLite metadata loader closes its connection when the query raises (a
+  corrupt or non-SQLite file), instead of leaking the handle behind the error.
 - Output files are written atomically. `parse` wrote its nine outputs in place,
   `align` and `download` their provenance sidecars, and `screen` its merged
   alignment, so an interrupted run left a truncated TSV or a half-merged

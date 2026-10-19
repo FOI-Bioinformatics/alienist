@@ -328,3 +328,13 @@ def test_calibration_overlay_path_handles_a_bare_filename(monkeypatch):
     monkeypatch.setenv('ALIENIST_CALIBRATION', 'cal.json')
     overlay = gf._calibration_overlay_path()
     os.makedirs(os.path.dirname(overlay) or '.', exist_ok=True)   # must not raise
+
+
+def test_write_calibration_refuses_an_unsound_parameter_set(tmp_path):
+    # the loader would reset these with a warning at import; the writer must not
+    # produce a file that triggers that in the first place
+    import pytest as _pytest
+    out = tmp_path / 'bad.json'
+    with _pytest.raises(ValueError, match='unsound calibration'):
+        calibrate.write_calibration({'confidence_medium': 0.9, 'confidence_high': 0.5}, path=str(out))
+    assert not out.exists()
