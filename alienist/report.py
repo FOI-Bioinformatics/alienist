@@ -631,6 +631,9 @@ def _methods_panel():
         'likely reference-bias limit (the nearest relative present, not necessarily the true taxon).',
         f'Tetranucleotide signals are gated to inserts &ge; {P["tetra_min_length"]} bp; shorter '
         'inserts rely on taxonomy and identity only.',
+        f'A flanking direct repeat counts as a target-site duplication (region evidence and '
+        f'bonus) only at &ge; {P["tsd_min_length"]} bp; shorter repeats are reported in '
+        '<span class="mono">flank_direct_repeat</span> but are common by chance.',
         'Scan windows overlap (autocorrelated), so the FDR is approximate, not exact; contigs too '
         'short to estimate a background are reported as <b>untestable</b>, not clean.',
     ]

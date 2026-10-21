@@ -115,7 +115,7 @@ Per run, written to `<output>/<basename>.*`:
 | ---- | -------- |
 | `<basename>.query.tsv` | Per-contig organism assignments (incl. `lca`, `resolved_rank`, `assignment_confidence`) |
 | `<basename>.foreign_regions.tsv` | Unified ranked list of foreign regions, fusing insertions, organism conflicts, compositional anomalies, protein-free (unassigned) regions and mobility genes into one `confidence`/`call` per region; also records a flanking target-site duplication (`tsd`) and, after `alienist classify`, the nucleotide-layer taxon and its host relation (`nucleotide_taxon`/`nucleotide_relation`) |
-| `<basename>.ins.tsv` | Identified foreign insertions with a graded `foreign_call`, a `confidence`/`call`, a `mobility_evidence` tag, a flanking direct repeat length (`flank_direct_repeat`, the transposon/IS target-site duplication) and a `codon_bias` (synonymous codon-usage distance vs the host; both need `--query`) |
+| `<basename>.ins.tsv` | Identified foreign insertions with a graded `foreign_call`, a `confidence`/`call`, a `mobility_evidence` tag, a flanking direct repeat length (`flank_direct_repeat`, the transposon/IS target-site duplication; it counts as region evidence from `tsd_min_length` bp, default 5) and a `codon_bias` (synonymous codon-usage distance vs the host; both need `--query`) |
 | `<basename>.query_conflicts.tsv` | Contigs assigned to more than one family/genus |
 | `<basename>.calls.tsv` | INS/DEL calls (short/large) sorted by coordinate |
 | `<basename>.calls_overview.tsv` | Call counts |

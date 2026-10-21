@@ -268,6 +268,13 @@ _STAT_DEFAULTS = {
     'composition_max_n': 0.5,                # windows with > this N-fraction are excluded (assembly gaps)
     # minimum insert length (bp) below which tetranucleotide signals are too noisy
     'tetra_min_length': 1000,
+    # minimum flanking direct-repeat length (bp) for a target-site duplication to
+    # count as region evidence (the `tsd` column and `region_tsd_bonus`). Shorter
+    # repeats are still reported in `.ins.tsv` (`flank_direct_repeat`) but carry
+    # no bonus: on real bacterial DNA a 3 bp flanking repeat arises by chance in
+    # about 1 insert in 40, 4 bp in 1 in 120, 5 bp in 1 in 380 (measured over
+    # 380,000 random spans of the calibration-benchmark genomes).
+    'tsd_min_length': 5,
     # unified foreign-region caller (regions.py): the primary blend renormalises
     # taxonomy + composition; mobility and nucleotide-taxonomy add bounded bonuses
     # so a corroborating-only signal cannot on its own reach a high call.
@@ -333,6 +340,9 @@ def validate_calibration(values):
         v = num(key)
         if v is not None and v < 0:
             problems.append((key, f'must be >= 0, got {v}'))
+    v = num('tsd_min_length')
+    if v is not None and v < 2:
+        problems.append(('tsd_min_length', f'must be >= 2, got {v}'))
     fdr = num('composition_fdr')
     if fdr is not None and not (0 < fdr <= 1):
         problems.append(('composition_fdr', f'must be in (0, 1], got {fdr}'))
@@ -550,7 +560,9 @@ def flanking_direct_repeat(sequence, ins_start, ins_end, min_len=3, max_len=12):
     "repeat" that is merely periodic background continuing into the element (the flank
     equals the element's leading bases, as in a tandem-repeat region) is rejected -- a
     real TSD boundary has different element sequence adjacent to the duplicated site.
-    Pure/testable; reporting-only signal (not fed into the confidence score)."""
+    Pure/testable. The length is reported as is in `.ins.tsv`; only a repeat of at
+    least STAT_PARAMS['tsd_min_length'] bp (see `tsd_supported`) is passed to the
+    region caller as evidence, since short repeats are common by chance."""
     seq = str(sequence).upper()
     n = len(seq)
     left_end = ins_start - 1          # element occupies 0-based [left_end, ins_end)
@@ -571,6 +583,17 @@ def flanking_direct_repeat(sequence, ins_start, ins_end, min_len=3, max_len=12):
             continue
         return k
     return 0
+
+
+def tsd_supported(repeat_len, params=None):
+    """True when a flanking direct repeat is long enough to count as a target-site
+    duplication for the region caller (repeat_len >= STAT_PARAMS['tsd_min_length']).
+    Accepts the `.ins.tsv` value as written ('' or an int)."""
+    P = params if params is not None else STAT_PARAMS
+    try:
+        return int(repeat_len) >= P['tsd_min_length']
+    except (TypeError, ValueError):
+        return False
 
 
 ### Codon-usage bias (a synonymous-codon HGT signal, complementary to GC/tetranucleotide)

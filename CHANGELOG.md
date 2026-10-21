@@ -7,6 +7,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Changed
+- A flanking direct repeat counts as a target-site duplication for the
+  foreign-region caller (the `tsd` column and `region_tsd_bonus`) only from a new
+  calibratable minimum length, `tsd_min_length` (default 5 bp). Shorter repeats are
+  still reported in `.ins.tsv` (`flank_direct_repeat`). Measured over 380,000
+  random spans of the calibration-benchmark genomes, a 3 bp flanking repeat arises
+  by chance in about 1 insert in 40, 4 bp in 1 in 120 and 5 bp in 1 in 380, so
+  the former 3 bp minimum handed the bonus to chance repeats (audit finding F19).
+  The benchmark's labelled regions carry no repeat, so its precision and recall
+  are unchanged; `run_info.json` now lists the new parameter.
 - `parse.main` is split into named stage functions (`validate_inputs`,
   `load_taxonomy`, `load_query_sequences`, `assign_contigs`,
   `print_identified_insertions`, `build_host_codon_reference`,

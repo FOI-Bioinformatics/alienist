@@ -84,6 +84,23 @@ def test_tsd_detected_at_element_boundaries(tmp_path):
     assert row['flank_direct_repeat'] not in ('', '0'), \
         'planted target-site duplication at the element boundaries not detected'
     assert int(row['flank_direct_repeat']) == 6
+    region = next(r for r in out.foreign_regions if 'insertion' in r.get('evidence_types', ''))
+    assert region['tsd'] == 'yes', 'a 6 bp repeat is above tsd_min_length and counts as evidence'
+
+
+def test_short_direct_repeat_is_reported_but_not_region_evidence(tmp_path):
+    # a 3 bp flanking repeat arises by chance in about 1 insert in 40, so it is
+    # written to .ins.tsv as an observation but does not flag the region or add
+    # the TSD bonus (F19)
+    case = InsertionCase()
+    case.add_insertion('ctg1', 'HOSTP', ECO, 'DONORP', BAC,
+                       plant_tsd='GTC', donor_codons=(10, 20))
+    out = case.run(str(tmp_path))
+    row = out.insertion('DONORP')
+    assert row is not None and int(row['flank_direct_repeat']) == 3
+    region = next(r for r in out.foreign_regions if 'insertion' in r.get('evidence_types', ''))
+    assert region['tsd'] == ''
+    assert 'tsd' not in region.get('evidence_types', '')
 
 
 def test_foreign_region_span_matches_ins_span(tmp_path):

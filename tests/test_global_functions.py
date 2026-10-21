@@ -355,6 +355,16 @@ def test_tsd_out_of_bounds_is_safe():
     assert gf.flanking_direct_repeat('', 1, 1) == 0
 
 
+def test_tsd_supported_gates_on_the_calibratable_minimum_length():
+    # the .ins.tsv value is '' (no --query) or an int
+    assert gf.tsd_supported('') is False
+    assert gf.tsd_supported(0) is False
+    assert gf.tsd_supported(gf.STAT_PARAMS['tsd_min_length'] - 1) is False
+    assert gf.tsd_supported(gf.STAT_PARAMS['tsd_min_length']) is True
+    assert gf.tsd_supported(3, params={'tsd_min_length': 3}) is True
+    assert gf.tsd_supported('12') is True
+
+
 def test_tsd_rejects_periodic_background():
     # a perfectly periodic region (tandem 'ACGT') must not be read as a TSD: the
     # flanks match only because the whole region repeats, not because of a duplication
@@ -692,10 +702,10 @@ def test_validate_calibration_reports_each_class_of_problem():
     bad.update({'confidence_weight_taxonomy': 0.0, 'confidence_weight_composition': 0.0,
                 'confidence_weight_quality': 0.0, 'gc_deviation_saturate': 0.0,
                 'confidence_medium': 0.9, 'confidence_high': 0.5, 'composition_fdr': 1.5,
-                'region_tsd_bonus': -0.1})
+                'region_tsd_bonus': -0.1, 'tsd_min_length': 1})
     keys = {k for k, _m in gf.validate_calibration(bad)}
     assert {'confidence_weight_taxonomy', 'gc_deviation_saturate', 'confidence_medium',
-            'composition_fdr', 'region_tsd_bonus'} <= keys
+            'composition_fdr', 'region_tsd_bonus', 'tsd_min_length'} <= keys
 
 
 def _load_with_overlay(tmp_path, monkeypatch, text):
