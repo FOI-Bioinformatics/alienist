@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-10-21
+
 ### Removed
 - CI is reduced to the jobs that gate a merge: tests on Python 3.13, the DIAMOND
   integration run on 3.12, ruff, and the wheel smoke test, on pull requests only.
@@ -747,7 +749,8 @@ findings were fixed across seven staged changes.
   `alienist` Python package replace the former names, with no backward-compatible
   aliases retained.
 
-[Unreleased]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.8.0...HEAD
+[Unreleased]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.9.0...HEAD
+[1.9.0]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.7.3...v1.8.0
 [1.7.3]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.7.2...v1.7.3
 [1.7.2]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.7.1...v1.7.2
