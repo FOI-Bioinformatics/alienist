@@ -6,6 +6,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Removed
+- Support for Python 3.10 and 3.11. The package now requires Python 3.12 or
+  later (`requires-python`), and CI tests 3.12 and 3.13. The tarfile extraction
+  fallback for interpreters without the `filter` argument is gone with it.
+
 ### Changed
 - `parse.main` is split into named stage functions (`validate_inputs`,
   `load_taxonomy`, `load_query_sequences`, `assign_contigs`,

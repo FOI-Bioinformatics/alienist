@@ -174,7 +174,7 @@ tiling + coordinate remap), an alternative to the exhaustive default.
 ## Testing
 
 A pytest suite lives in `tests/`. Run with `python -m pytest`. CI
-(`.github/workflows/ci.yml`) runs the non-DIAMOND tests on Python 3.10-3.12 and a
+(`.github/workflows/ci.yml`) runs the non-DIAMOND tests on Python 3.12 and 3.13 and a
 separate `integration` job installs DIAMOND to run the gated ones.
 
 - `tests/_synth.py` - shared, deterministic (LCG-seeded) builder for synthetic

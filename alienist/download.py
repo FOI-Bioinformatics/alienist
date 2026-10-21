@@ -294,12 +294,7 @@ def _extract_taxdump(tarball, outdir):
         members = [m for m in tf.getmembers() if os.path.basename(m.name) in ('nodes.dmp', 'names.dmp')]
         for m in members:
             m.name = os.path.basename(m.name)  # flatten; avoid path traversal
-            try:
-                tf.extract(m, dest, filter='data')
-            except TypeError:
-                # Python before 3.10.12/3.11.4 lacks the filter parameter; the
-                # basename flatten above already neutralises path traversal
-                tf.extract(m, dest)
+            tf.extract(m, dest, filter='data')
     log.info(f'extracted taxdump to {dest}')
     return dest
 

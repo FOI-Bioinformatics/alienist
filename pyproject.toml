@@ -7,7 +7,7 @@ name = "alienist"
 version = "1.8.0"
 description = "Alienist: locate foreign insertions in a genome assembly and identify their origin"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 authors = [{ name = "jaclew" }]
 license = { text = "MIT" }
 keywords = ["bioinformatics", "contamination", "horizontal-gene-transfer", "genomic-islands", "diamond", "uniprot"]
@@ -17,6 +17,8 @@ classifiers = [
     "License :: OSI Approved :: MIT License",
     "Operating System :: POSIX",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Scientific/Engineering :: Bio-Informatics",
 ]
 dependencies = [
@@ -69,7 +71,7 @@ markers = [
 # Long argparse help strings are the dominant "violation" and reflowing them
 # would be pure churn, so the line limit is generous rather than enforced.
 line-length = 200
-target-version = "py310"
+target-version = "py312"
 
 [tool.ruff.lint]
 # Deliberately the bug-finding rules only: F (real errors: unused imports,
