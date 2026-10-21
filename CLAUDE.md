@@ -175,8 +175,10 @@ tiling + coordinate remap), an alternative to the exhaustive default.
 ## Testing
 
 A pytest suite lives in `tests/`. Run with `python -m pytest`. CI
-(`.github/workflows/ci.yml`) runs the non-DIAMOND tests on Python 3.12 and 3.13 and a
-separate `integration` job installs DIAMOND to run the gated ones.
+(`.github/workflows/ci.yml`) runs on pull requests only: the non-DIAMOND tests on
+Python 3.13, an `integration` job that installs DIAMOND and runs the whole suite on
+3.12, ruff, and a wheel build with an installed-package smoke test. The macOS spawn
+path is not run in CI; run the suite locally on macOS before a release.
 
 - `tests/_synth.py` - shared, deterministic (LCG-seeded) builder for synthetic
   sequences: proteins, GC-controllable synonymous back-translation, non-coding DNA,

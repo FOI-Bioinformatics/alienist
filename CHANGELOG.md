@@ -7,6 +7,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Removed
+- CI is reduced to the jobs that gate a merge: tests on Python 3.13, the DIAMOND
+  integration run on 3.12, ruff, and the wheel smoke test, on pull requests only.
+  The macOS job, the advisory mypy job and the run on every push to main are
+  gone; a run bills about 4 minutes instead of 21.
 - Support for Python 3.10 and 3.11. The package now requires Python 3.12 or
   later (`requires-python`), and CI tests 3.12 and 3.13. The tarfile extraction
   fallback for interpreters without the `filter` argument is gone with it.

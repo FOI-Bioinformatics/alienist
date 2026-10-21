@@ -1,25 +1,32 @@
 name: CI
 
+# Minimal set, chosen for billed minutes (2026-10-21 audit): a pull request
+# runs four Linux jobs, about 4 billed minutes. Runs on main pushes were
+# dropped because a merge commit re-tests code the pull request already
+# tested; the macOS job (10x billing, 60% of the cost) and the advisory mypy
+# job were dropped; the Python matrix is replaced by the integration job on
+# the minimum version plus one no-DIAMOND run on the newest. A superseded run
+# on the same pull request is cancelled.
 on:
-  push:
-    branches: [main]
   pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
+    # Newest supported Python, without DIAMOND. The minimum version is covered
+    # by the integration job, which runs the whole suite.
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.12", "3.13"]
-
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Python ${{ matrix.python-version }}
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: "3.13"
           cache: pip
 
       - name: Install package and test dependencies
@@ -37,28 +44,6 @@ jobs:
         # patch=["subprocess"], so the floor reflects real measured coverage
         # (~79% locally without DIAMOND).
         run: python -m pytest -q --cov=alienist --cov-report=term-missing --cov-fail-under=70
-
-  test-macos:
-    # macOS runs the sequential multiprocessing fallback (fork is unreliable
-    # there and deliberately disabled in parse); this path was previously never
-    # exercised in CI. No DIAMOND: the gated tests skip.
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: pip
-
-      - name: Install package and test dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[test]"
-
-      - name: Run test suite
-        run: python -m pytest -q
 
   lint:
     # ruff was absent entirely: the v1.6.0 audit found unused imports, dead
@@ -79,42 +64,6 @@ jobs:
 
       - name: Lint
         run: ruff check alienist/ tests/
-
-  types:
-    # ADVISORY, never gating: continue-on-error is deliberate. The data model is
-    # dict-of-dict, so a full clean bill of health is not the goal and chasing
-    # one would mean annotating 189 functions. The job exists to surface a
-    # misspelled key in the typed shapes (alienist/types.py) before a user finds
-    # it as a blank TSV column. Read the log; do not let it block a merge.
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: pip
-
-      - name: Install mypy
-        # install the package too, so mypy sees real dependency stubs rather
-        # than treating every import as untyped
-        run: pip install mypy -e .
-
-      - name: Type check (advisory)
-        # An advisory job that checked NOTHING looks exactly like one that
-        # passed. mypy stops on a syntax error in any stub it parses and reports
-        # "errors prevented further checking" -- which happened with a
-        # python_version pin against numpy's 3.12 stubs. Surface that state as a
-        # warning annotation instead of letting continue-on-error swallow it.
-        run: |
-          set +e
-          mypy alienist/ | tee mypy.log
-          if grep -q 'prevented further checking' mypy.log; then
-            echo "::warning::mypy stopped early and did not check alienist/ -- the advisory result is meaningless"
-          fi
-          exit 0
 
   package:
     # Builds a wheel and smoke-tests the INSTALLED package (not an editable
