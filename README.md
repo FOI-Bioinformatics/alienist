@@ -9,8 +9,8 @@ compositional anomalies, and mobility genes, each with a confidence and a call.
 
 ## Installation
 
-DIAMOND is an external dependency and is installed through conda/mamba; the Python
-package is installed with pip.
+Alienist requires Python 3.12 or later. DIAMOND is an external dependency and is
+installed through conda/mamba; the Python package is installed with pip.
 
 ```
 mamba create -n alienist diamond biopython
