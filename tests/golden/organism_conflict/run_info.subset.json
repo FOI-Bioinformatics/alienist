@@ -61,7 +61,8 @@
     "region_weight_composition": 0.4,
     "region_weight_taxonomy": 0.6,
     "tetra_min_length": 1000,
-    "tetra_z_saturate": 3.0
+    "tetra_z_saturate": 3.0,
+    "tsd_min_length": 5
   },
   "tool": "alienist parse"
 }

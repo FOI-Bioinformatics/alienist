@@ -1257,8 +1257,9 @@ def build_assignment_outputs(ctx, ctgs_organisms_assignments_data, lineages_data
                     foreign_call = 'native'
                 tetra_out = tetra_z if tetra_z is not None else ''
                 # target-site duplication: a direct repeat flanking the inserted element
-                # is a hallmark of transposon/IS-element integration. Reporting-only
-                # (a structural corroboration column; not fed into the confidence score).
+                # is a hallmark of transposon/IS-element integration. The length is
+                # reported as is; only a repeat of at least `tsd_min_length` bp reaches
+                # the region caller as evidence (short repeats are common by chance).
                 tsd = ''
                 if query_sequences and qname in query_sequences and qcoords:
                     tsd = global_functions.flanking_direct_repeat(
@@ -1294,7 +1295,8 @@ def build_assignment_outputs(ctx, ctgs_organisms_assignments_data, lineages_data
                                             'etype':'insertion','tax_distance':tax_distance,
                                             'donor_org':ins_taxid_name,'donor_family':ins_family,
                                             'tetra_z':tetra_z,'mobility':mobility,
-                                            'tsd':bool(tsd),'ins_name':insertion_name})
+                                            'tsd':global_functions.tsd_supported(tsd),
+                                            'ins_name':insertion_name})
     return AssignmentOutputs(
         query_columns=query_columns, query_rows=query_rows,
         ins_columns=ins_columns, ins_rows=ins_rows,
