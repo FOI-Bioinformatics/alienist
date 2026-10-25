@@ -72,6 +72,13 @@ def _region_feature_producers():
     what gets read.
     """
     import ast
+
+    def _is_region_features(target):
+        # a local list, or the accumulator's attribute (`acc.region_features`)
+        if isinstance(target, ast.Name):
+            return target.id == 'region_features'
+        return isinstance(target, ast.Attribute) and target.attr == 'region_features'
+
     src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                        'alienist', 'parse.py')
     tree = ast.parse(open(src).read())
@@ -80,8 +87,7 @@ def _region_feature_producers():
         if not (isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr == 'append'
-                and isinstance(node.func.value, ast.Name)
-                and node.func.value.id == 'region_features'):
+                and _is_region_features(node.func.value)):
             continue
         arg = node.args[0] if node.args else None
         if not isinstance(arg, ast.Dict):

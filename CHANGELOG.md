@@ -6,6 +6,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+- `parse.build_assignment_outputs` and `parse.detect_insertions_deletions` are
+  split into named helpers: per-winner summary, conflict row and conflict
+  features, the foreign flag and sequence signals of an identified insert, and
+  per-alignment gap classification, donor search, window identity and
+  compositional signals. Extraction only: the golden outputs and the real-data
+  run are unchanged. Cyclomatic complexity falls from 49 and 37 to at most 14
+  (the donor search); the two were the last functions in `parse.py` above 25.
+
 ## [1.9.0] - 2026-10-21
 
 ### Removed
