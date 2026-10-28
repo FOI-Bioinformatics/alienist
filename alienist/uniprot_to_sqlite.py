@@ -280,6 +280,13 @@ def main(argv=None):
     # do final commit
     if num_accumulated > 0:
         conn.commit()
+    # index the lookup key AFTER the bulk load (cheaper than maintaining it per
+    # row): parse joins its subject IDs against entry_name, and without an index
+    # that join scanned the whole table -- the full TrEMBL table, per run
+    if 'entry_name' in sqlite_table_keys:
+        print('Indexing entry_name')
+        cursor.execute('CREATE INDEX IF NOT EXISTS idx_uniprot_entry_name ON uniprot (entry_name)')
+        conn.commit()
     # close file handle
     uniprotdb_fo_raw.close()
     # close sqlite database handle

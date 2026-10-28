@@ -29,11 +29,15 @@ def _read_fasta(path):
     name = None
     buf = []
     with global_functions.open_maybe_gzip(path) as fo:
-        for line in fo:
+        for ln, line in enumerate(fo, 1):
             if line.startswith('>'):
                 if name is not None:
                     seqs[name] = ''.join(buf)
-                name = line[1:].split()[0]
+                parts = line[1:].split()
+                if not parts:
+                    # a bare '>' used to raise an IndexError traceback from here
+                    raise ValueError(f'{path}: empty FASTA header on line {ln}')
+                name = parts[0]
                 buf = []
             else:
                 buf.append(line.strip())
@@ -132,7 +136,7 @@ def build_parser():
     argparser.add_argument('-d','-db','--database','--db',required=True,help='Path to Diamond database')
     argparser.add_argument('-o','--output',required=True,help='Path to output alignment file')
     argparser.add_argument('-t','--threads',required=False,default=None,type=cli_args.positive_int,help='Threads to pass to Diamond aligner (default: all available cores)')
-    argparser.add_argument('--sensitivity',required=False,default='sensitive',choices=('fast','default','mid-sensitive','sensitive','more-sensitive','very-sensitive','ultra-sensitive'),help='DIAMOND sensitivity mode (default: "sensitive"). Lower sensitivity is much faster against large databases')
+    argparser.add_argument('--sensitivity',required=False,default='sensitive',choices=('fast','default','mid-sensitive','sensitive','more-sensitive','very-sensitive','ultra-sensitive'),help='DIAMOND sensitivity mode (default: "sensitive"). Lower sensitivity is much faster against large databases. "fast" is DIAMOND\'s --fast mode (faster than "default", DIAMOND >= 2.0.12)')
     argparser.add_argument('--evalue',required=False,default=1e-5,type=cli_args.positive_float,help='E-value threshold for DIAMOND (default: 1e-5)')
     argparser.add_argument('--max_target_seqs',required=False,default=0,type=cli_args.non_negative_int,help='Maximum target sequences reported PER QUERY SEQUENCE; 0 = exhaustive. For a whole-genome contig this is per-contig (not per-gene), so a low value drops real hits -> default 0. For speed on whole genomes use --tile (per-tile coverage) or the "screen" two-pass workflow (default: 0 = exhaustive)')
     # Fast whole-genome mode: tile long contigs so the per-query cap applies per tile (per region),
@@ -193,7 +197,11 @@ def main(argv=None):
     tile_overlap = args.tile_overlap if tile_overlap_explicit else _TILE_AUTO_OVERLAP
     seqs = None
     if args.tile is not None:
-        seqs = _read_fasta(query_file_path)
+        try:
+            seqs = _read_fasta(query_file_path)
+        except ValueError as exc:
+            log.error(str(exc))
+            return 1
         if str(args.tile).lower() == 'auto':
             tile_size, auto_overlap = choose_tiling([len(s) for s in seqs.values()])
             if tile_size is None:
@@ -251,9 +259,15 @@ def main(argv=None):
                 start += step
         records, tile_origin = global_functions.extract_regions(seqs, regions, padding=0)
         tmp_tiles = tempfile.NamedTemporaryFile('w', suffix='.tiles.fasta', delete=False, dir=os.path.dirname(os.path.abspath(alignment_output_path)) or '.')
-        for header, sub in records:
-            tmp_tiles.write(f'>{header}\n{sub}\n')
-        tmp_tiles.close()
+        try:
+            for header, sub in records:
+                tmp_tiles.write(f'>{header}\n{sub}\n')
+            tmp_tiles.close()
+        except OSError:
+            # a disk-full while writing the tiles used to leave the temp file behind
+            tmp_tiles.close()
+            os.remove(tmp_tiles.name)
+            raise
         diamond_query = tmp_tiles.name
         log.info(f'Tiling: {len(seqs)} contig(s) -> {len(regions)} tiles of {tile_size} bp (overlap {tile_overlap})')
 
@@ -268,8 +282,12 @@ def main(argv=None):
                           '--evalue',str(evalue_threshold),
                           '--outfmt','6','qseqid','sseqid','pident','length','mismatch','gapopen','qstart','qend','sstart','send','evalue','bitscore','qstrand','qseq_gapped','sseq_gapped']
 
-    # add sensitivity mode (skip if 'default' to use DIAMOND's built-in default, or 'fast' which is the same)
-    if sensitivity_mode not in ('default','fast'):
+    # add sensitivity mode: 'default' is DIAMOND's unflagged mode; every other
+    # value is a DIAMOND flag, INCLUDING 'fast' (--fast, a distinct mode faster
+    # than the default since DIAMOND 2.0.12). 'fast' used to be treated as the
+    # default too, so screen's fast pass ran in default mode while its sidecar
+    # recorded "fast".
+    if sensitivity_mode != 'default':
         cmd_diamond_blastx += ['--'+sensitivity_mode]
     # threads (default: all cores)
     if threads_to_use is not None:

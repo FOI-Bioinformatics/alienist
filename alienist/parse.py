@@ -8,7 +8,6 @@ import sqlite3
 import json
 import ast
 from Bio import SwissProt
-from Bio import SeqIO
 from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import dataclass
@@ -747,11 +746,13 @@ def _load_metadata_dat(swissprot_db_file, swissprot_ids_to_import):
             swissprot_ids_not_imported.add(sID)
             continue
 
-        # check if this swissprot id was already added
+        # check if this swissprot id was already added. Raise like the other
+        # loaders: this used to `return 1`, which main() then took for the
+        # metadata dict and died on with a TypeError traceback
         if sID in swissprot_data:
-            print('WARNING: already had an entry for swissprot entry_name (ID) '+sID+'. This is not expected')
-            print('Terminating!')
-            return 1
+            swissdb_fo_raw.close()
+            raise MetadataError(f'duplicate entry_name {sID!r} in {swissprot_db_file}; '
+                                'entry names must be unique (is the file a concatenation?)')
 
         # save only the fields used downstream
         swissprot_data[sID] = {
@@ -1676,7 +1677,7 @@ def load_query_sequences(fasta_query_file):
         return query_sequences
     print('Loading query FASTA for GC content analysis...',flush=True)
     num_dup_query_ids = 0
-    for record in SeqIO.parse(fasta_query_file, 'fasta'):
+    for record in global_functions.iter_fasta_records(fasta_query_file):
         if record.id in query_sequences:
             num_dup_query_ids += 1
         query_sequences[record.id] = record.seq
@@ -1890,8 +1891,14 @@ def run_composition_scan(path, output_basename, query_sequences, diamond_idx_hit
     # the pool: they cannot be anomalous but would inflate the correction's n
     # on N-rich assemblies, making it needlessly conservative.
     testable_windows = [w for w in pooled if w.get('reason') != 'too_many_n']
+    # --composition_zthreshold is a |z|; the dias score is 0-3 points, so the
+    # threshold is mapped onto the same scale (2.5 -> 2 points) rather than
+    # compared across units
+    z_secondary = settings.zthreshold
+    if z_secondary is not None and settings.score == 'dias':
+        z_secondary = abs(global_functions._dias_score(z_secondary))
     global_functions.fdr_label_windows(testable_windows, fdr=settings.fdr,
-                                       z_secondary=settings.zthreshold)
+                                       z_secondary=z_secondary)
     for w in pooled:
         if w.get('reason') == 'too_many_n':
             w['q_value'] = ''
@@ -1916,9 +1923,12 @@ def run_composition_scan(path, output_basename, query_sequences, diamond_idx_hit
             loci = global_functions.merge_intervals(foreign_loci.get(ctg, []))
             mob_loci = global_functions.merge_intervals(mobility_loci.get(ctg, []))
             protein_cov = global_functions.merge_intervals(ctg_protein_ranges.get(ctg, []))
+            loci_ends = global_functions.interval_ends(loci)
+            mob_ends = global_functions.interval_ends(mob_loci)
+            cov_ends = global_functions.interval_ends(protein_cov)
             for w in windows:
-                overlaps = global_functions.overlaps_any(loci, w['start'], w['end'])
-                mob = global_functions.overlaps_any(mob_loci, w['start'], w['end'])
+                overlaps = global_functions.overlaps_any(loci, w['start'], w['end'], loci_ends)
+                mob = global_functions.overlaps_any(mob_loci, w['start'], w['end'], mob_ends)
                 if not w['anomalous']:
                     tier = 'background'
                 elif overlaps or mob:
@@ -1932,7 +1942,7 @@ def run_composition_scan(path, output_basename, query_sequences, diamond_idx_hit
                 # an anomalous window is a candidate-region feature (protein-independent);
                 # tag it 'unassigned' when no protein hit covers it (reference-bias signal)
                 if w['anomalous']:
-                    covered = global_functions.overlaps_any(protein_cov, w['start'], w['end'])
+                    covered = global_functions.overlaps_any(protein_cov, w['start'], w['end'], cov_ends)
                     region_features.append({'contig': ctg, 'start': w['start'], 'end': w['end'],
                                             'etype': 'composition' if covered else 'unassigned',
                                             'gc_z': w['gc_z'], 'tetra_z': w['tetra_z']})

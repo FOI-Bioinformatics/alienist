@@ -376,3 +376,40 @@ def test_regions_that_cannot_be_extracted_are_warned_about(tmp_path, monkeypatch
     assert rc == 0
     assert calls == ['align', 'parse', 'parse'], 'no sensitive align without extractable regions'
     assert any('none could be extracted' in r.message for r in caplog.records)
+
+
+def test_screen_accepts_a_database_path_without_the_dmnd_suffix(tmp_path, monkeypatch):
+    """B9: `screen -d mydb` with mydb.dmnd on disk was 'Could not locate'; align
+    resolves the implicit suffix and screen now does the same."""
+    q = tmp_path / 'q.fasta'; q.write_text('>c1\nACGT\n')
+    (tmp_path / 'mydb.dmnd').write_text('x')
+    s = tmp_path / 'meta.tsv'; s.write_text('id\n')
+    seen = {}
+
+    class _Done(Exception):
+        pass
+
+    def _capture(module, module_args):
+        seen['args'] = module_args
+        raise _Done()
+    monkeypatch.setattr(screen_mod, '_run_module', _capture)
+    import pytest
+    with pytest.raises(_Done):
+        screen_mod.main(['-q', str(q), '-d', str(tmp_path / 'mydb'), '-s', str(s),
+                         '-o', str(tmp_path / 'out')])
+    # the resolved path (with the suffix) is what the alignment pass receives
+    assert str(tmp_path / 'mydb.dmnd') in seen['args']
+
+
+def test_screen_pass2_duplicates_of_fast_pass_hits_are_dropped(tmp_path):
+    """B8: the padded flanks re-align the neighbouring genes; their hits must not
+    be appended a second time."""
+    def row(q, s, qs, qe):
+        return [q, s, '99', '100', '0', '0', str(qs), str(qe), '1', '100', '1e-50', '200', '+', 'M', 'M']
+    p1 = tmp_path / 'pass1.blast'
+    p1.write_text('\t'.join(row('c1', 'HOSTGENE', 1000, 1300)) + '\n'
+                  + '\t'.join(row('c1', 'OTHER', 9000, 9300)) + '\n')
+    remapped = [row('c1', 'HOSTGENE', 1005, 1295),   # the flank gene again
+                row('c1', 'DONOR', 1400, 1700)]       # the sensitive-pass find
+    kept = screen_mod._drop_fast_pass_duplicates(str(p1), remapped)
+    assert [r[1] for r in kept] == ['DONOR']

@@ -417,3 +417,13 @@ def test_composition_anomalies_rejects_non_positive_step():
         gf.composition_anomalies('ACGT' * 5000, window=1000, step=0)
     with pytest.raises(ValueError, match='positive'):
         gf.composition_anomalies('ACGT' * 5000, window=1000, step=-5)
+
+
+def test_align_reports_an_empty_fasta_header_instead_of_a_traceback(tmp_path):
+    """B10: a bare '>' raised IndexError from _read_fasta under --tile."""
+    import pytest
+    from alienist import align
+    fa = tmp_path / 'q.fasta'
+    fa.write_text('>\nACGT\n')
+    with pytest.raises(ValueError, match='empty FASTA header on line 1'):
+        align._read_fasta(str(fa))

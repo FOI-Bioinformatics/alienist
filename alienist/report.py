@@ -172,10 +172,14 @@ def _composition_figure(go, query_rows):
 
 def _confidence_figure(go, ins_rows):
     fig = go.Figure()
-    # threshold guide lines / bands for the call levels
-    fig.add_hrect(y0=0.66, y1=1.02, fillcolor=_CALL_COLORS['high'], opacity=0.05, line_width=0, layer='below')
-    fig.add_hrect(y0=0.40, y1=0.66, fillcolor=_CALL_COLORS['medium'], opacity=0.05, line_width=0, layer='below')
-    for thr, label, color in ((0.66, 'high', _CALL_COLORS['high']), (0.40, 'medium', _CALL_COLORS['medium'])):
+    # threshold guide lines / bands for the call levels, from the calibrated
+    # parameters (the badges and the methods panel read the same values; the
+    # bands used to hard-code 0.66/0.40 and would have drifted after a calibration)
+    high = global_functions.STAT_PARAMS['confidence_high']
+    medium = global_functions.STAT_PARAMS['confidence_medium']
+    fig.add_hrect(y0=high, y1=1.02, fillcolor=_CALL_COLORS['high'], opacity=0.05, line_width=0, layer='below')
+    fig.add_hrect(y0=medium, y1=high, fillcolor=_CALL_COLORS['medium'], opacity=0.05, line_width=0, layer='below')
+    for thr, label, color in ((high, 'high', _CALL_COLORS['high']), (medium, 'medium', _CALL_COLORS['medium'])):
         fig.add_hline(y=thr, line=dict(color=color, width=1, dash='dot'),
                       annotation_text=f'{label} ≥ {thr:.2f}', annotation_position='top left',
                       annotation_font=dict(size=10, color=color))
@@ -467,7 +471,8 @@ def _foreign_table(ins_rows, comp_rows=None):
     for r in foreign:
         q = _min_overlapping_q(r.get('ins_loci_name', ''), r.get('ins_loci_coordinates', ''), qlookup)
         q_cell = '<span class="muted">&ndash;</span>' if q is None else (
-            f'<span class="qsig">{q:.3f}</span>' if q <= 0.05 else f'{q:.3f}')
+            f'<span class="qsig">{q:.3f}</span>'
+            if q <= global_functions.STAT_PARAMS['composition_fdr'] else f'{q:.3f}')
         evidence = _esc(r.get('evidence', '')).replace(',', ', ')
         n_sig = _esc(r.get('n_signals', ''))
         mob = _esc(r.get('mobility_evidence', ''))
@@ -873,7 +878,9 @@ def build_report(input_dir, basename, output_path, offline=True):
                        _composition_figure(go, query_rows)))
     if ins_rows:
         charts.append(('Insertion confidence vs taxonomic distance',
-                       'Each identified insertion; shaded bands mark the high (≥0.66) and medium (≥0.40) calls.',
+                       'Each identified insertion; shaded bands mark the high '
+                       f"(≥{global_functions.STAT_PARAMS['confidence_high']:.2f}) and medium "
+                       f"(≥{global_functions.STAT_PARAMS['confidence_medium']:.2f}) calls.",
                        _confidence_figure(go, ins_rows)))
         charts.append(('Insertion locations along contigs',
                        'Position of each identified insertion on its contig.',

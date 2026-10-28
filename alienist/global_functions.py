@@ -123,17 +123,26 @@ def merge_intervals(ranges) -> list[tuple[int, int]]:
     return merged
 
 
-def overlaps_any(merged: list[tuple[int, int]], start: int, end: int) -> bool:
+def interval_ends(merged: list[tuple[int, int]]) -> list[int]:
+    """The end coordinates of a merged interval list, for overlaps_any: compute
+    once per set, not once per probe."""
+    return [m[1] for m in merged]
+
+
+def overlaps_any(merged: list[tuple[int, int]], start: int, end: int, ends=None) -> bool:
     """Whether [start, end] overlaps any interval in a merged, sorted list.
 
-    O(log n) via bisect, against the O(n) linear scan it replaces. Callers that
-    test many probes against the same set -- e.g. every composition window against
-    every protein hit on a contig -- were quadratic."""
+    O(log n) via bisect when the caller passes `ends` (interval_ends(merged))
+    computed once; without it the end list is rebuilt per call, which made the
+    documented bisect an O(n) scan in disguise -- every composition window
+    against every protein hit on a contig was still quadratic."""
     import bisect
     if not merged:
         return False
+    if ends is None:
+        ends = interval_ends(merged)
     # first interval whose END is >= start
-    i = bisect.bisect_left([m[1] for m in merged], start)
+    i = bisect.bisect_left(ends, start)
     return i < len(merged) and merged[i][0] <= end
 
 
@@ -168,6 +177,46 @@ def open_maybe_gzip(path):
     """Open a file for text reading, using gzip when the path ends in .gz."""
     import gzip
     return gzip.open(path, 'rt') if path.endswith('.gz') else open(path, 'r')
+
+
+def iter_fasta_records(path):
+    """Yield Bio.SeqIO records from a FASTA that may be gzipped (by extension).
+
+    `align` has always accepted a `.fasta.gz` query (DIAMOND reads it, and its
+    own reader decompresses), but `screen` and `parse --query` opened the path
+    in text mode and died with a UnicodeDecodeError -- in `screen` only after
+    the whole fast pass had run. One reader for every FASTA the package opens."""
+    from Bio import SeqIO
+    with open_maybe_gzip(path) as fo:
+        yield from SeqIO.parse(fo, 'fasta')
+
+
+def rows_duplicating_spans(rows, spans, overlap_frac=0.5):
+    """Which of `rows` (DIAMOND outfmt-6 field lists: qseqid 0, sseqid 1, qstart 6,
+    qend 7) duplicate a hit already present in `spans`, a dict
+    (qseqid, sseqid) -> [(qstart, qend), ...]. Returns a set of row indices.
+
+    A row is a duplicate when a span with the same query and subject overlaps
+    its query span by at least overlap_frac of the shorter of the two -- the
+    same rule as dedupe_tiled_hits. screen's sensitive pass re-aligns the
+    insertion regions WITH their flanks (--region_padding), so the flanking
+    genes' hits come back a second time and were appended verbatim to the fast
+    pass's rows; parse indexes every row, so those genes were counted twice."""
+    duplicates = set()
+    for i, row in enumerate(rows):
+        existing = spans.get((row[0], row[1]))
+        if not existing:
+            continue
+        qs, qe = int(row[6]), int(row[7])
+        lo, hi = min(qs, qe), max(qs, qe)
+        for s, e in existing:
+            s, e = min(s, e), max(s, e)
+            ovlp = min(hi, e) - max(lo, s) + 1
+            shorter = min(hi - lo + 1, e - s + 1)
+            if ovlp > 0 and ovlp >= overlap_frac * shorter:
+                duplicates.add(i)
+                break
+    return duplicates
 
 ### Read a parse .ins_regions.tsv into (contig, start, end) tuples
 def read_ins_regions(path):
@@ -762,13 +811,14 @@ def get_seq2_content_ranges_in_seq1_gaps(seq1,seq2,msa_base_coord=0,seq1_base_co
         rangee[1]['content_start'] = seq2_base_coord + (units_first - 1) * seq2_step
         rangee[1]['content_end'] = seq2_base_coord + units_last * seq2_step - 1
         rangee_adjusted = [rangee[0]+msa_base_coord, rangee[1], rangee[-1]+msa_base_coord+2]
-        if seq1_base_coord:
-            rangee_adjusted[1]['seq1_start'] = rangee[1]['seq1_start']+seq1_base_coord
-            rangee_adjusted[1]['seq1_end'] = rangee[1]['seq1_end']+seq1_base_coord
-            if rangee_adjusted[1]['seq1_end'] != rangee_adjusted[1]['seq1_start']:      rangee_adjusted[1]['seq1_end'] += 2
-        if seq2_base_coord:
-            rangee_adjusted[1]['seq2_start'] = rangee[1]['seq2_start']+seq2_base_coord
-            rangee_adjusted[1]['seq2_end'] = rangee[1]['seq2_end']+seq2_base_coord+2
+        # unconditional: `if seq1_base_coord:` skipped the +2 end adjustment for a
+        # base coordinate of 0, so base-0 output disagreed with base-1 output by
+        # more than the base shift
+        rangee_adjusted[1]['seq1_start'] = rangee[1]['seq1_start']+seq1_base_coord
+        rangee_adjusted[1]['seq1_end'] = rangee[1]['seq1_end']+seq1_base_coord
+        if rangee_adjusted[1]['seq1_end'] != rangee_adjusted[1]['seq1_start']:      rangee_adjusted[1]['seq1_end'] += 2
+        rangee_adjusted[1]['seq2_start'] = rangee[1]['seq2_start']+seq2_base_coord
+        rangee_adjusted[1]['seq2_end'] = rangee[1]['seq2_end']+seq2_base_coord+2
         seq2_gap_content_ranges_coord_adjusted.append(rangee_adjusted)
     return seq2_gap_content_ranges_coord_adjusted
 

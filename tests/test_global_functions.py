@@ -879,3 +879,33 @@ def test_insert_is_left_out_of_its_own_host_background():
     z_without = gf.tetranucleotide_zscore(ins, host)
     assert z_without > z_with
     assert gf.gc_content(host) < gf.gc_content(contig) < gf.gc_content(ins)
+
+
+# ---- audit 2026-10-28, B8 / B12 / P2 ----------------------------------------
+
+def test_rows_duplicating_spans_drops_flank_hits_the_fast_pass_already_holds():
+    def row(q, s, qs, qe):
+        return [q, s, '99', '100', '0', '0', str(qs), str(qe), '1', '100', '1e-50', '200', '+', 'M', 'M']
+    spans = {('c1', 'P1'): [(1000, 1300)], ('c1', 'P2'): [(5000, 5300)]}
+    rows = [row('c1', 'P1', 1010, 1290),      # the same gene again (padded flank)
+            row('c1', 'P1', 1290, 1600),      # mostly new sequence: kept
+            row('c1', 'P3', 1000, 1300),      # new subject: kept
+            row('c1', 'P2', 5300, 5000)]      # minus strand, same hit
+    dup = gf.rows_duplicating_spans(rows, spans)
+    assert dup == {0, 3}
+
+
+def test_overlaps_any_with_precomputed_ends_matches_the_plain_call():
+    merged = gf.merge_intervals([(10, 20), (30, 40), (100, 200)])
+    ends = gf.interval_ends(merged)
+    for s, e in ((1, 5), (5, 10), (21, 29), (35, 36), (150, 300), (201, 202)):
+        assert gf.overlaps_any(merged, s, e, ends) == gf.overlaps_any(merged, s, e)
+
+
+def test_gap_content_ranges_base_zero_is_the_base_one_frame_shifted():
+    """B12: a base coordinate of 0 used to skip the +2 end adjustment, so base-0
+    output disagreed with base-1 output by more than the shift."""
+    r0 = gf.get_seq2_content_ranges_in_seq1_gaps('AB--CD', 'ABXYCD', 0, 0, 0, 3)[0][1]
+    r1 = gf.get_seq2_content_ranges_in_seq1_gaps('AB--CD', 'ABXYCD', 1, 1, 1, 3)[0][1]
+    for key in ('seq1_start', 'seq1_end', 'seq2_start', 'seq2_end', 'content_start', 'content_end'):
+        assert r1[key] - r0[key] == 1, key

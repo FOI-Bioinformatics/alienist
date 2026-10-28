@@ -127,3 +127,25 @@ What the documentation promises or the tool's purpose implies, against what the 
 4. A4 (leave-one-out host composition) and P1 (O(n log n) robust z); re-run the calibration benchmark afterwards since both move the composition signal.
 5. A5–A7 (calibration metrics), then re-derive `_calibration.json` and update the recalibration docs.
 6. B3, B4, B7, B9, B10, B8; the S4 items as drive-bys.
+
+## 6. Remediation record (2026-10-28, branch `fix/audit-2026-10-28`)
+
+Six commits, in the order of section 5, each with a failing-then-passing test and
+`ruff` clean. Suite after the last commit: 538 passed, 18 skipped (DIAMOND and
+sourmash absent on the build host). Goldens are byte-identical except where A4
+moves `host_gc`/`gc_deviation` in `.ins.tsv` (regenerated, reviewed line by line).
+
+| Step | Findings | What changed |
+|---|---|---|
+| 1 | A1, A2 | `uniref_metadata` writes an OC-style lineage (cut at the species) plus rank-resolved `family`/`genus` columns; `parse` reads them (`rank_family`/`rank_genus`) and `families_differ` never counts an unresolved placeholder as a mismatch; `taxonomic_distance` returns `None` for ancestor/descendant or empty lineages. |
+| 2 | B1, B2 | `download` records the upstream identity in `<file>.part.json`, validates a resume against a HEAD of the upstream (and sends `If-Range`), treats a complete partial as done, restarts on 416, removes a partial that fails its checksum; `curl --retry 5`. |
+| 3 | A3, B5, B6 | `classify` compares genus (stop-listed, accession-free), calls every viral match foreign, leaves unrecognisable names blank; identical ROI sequences sketched once; `--sourmash_db` made absolute. |
+| 4 | A4, P1 | Insert composition measured against the contig with the insert excised; `_robust_z` is O(n log n) with bit-identical output (0.1 s at 40,000 windows). |
+| 5 | A5, A6, A7, A8 | Step-wise average precision in threshold order; `confidence_high` at the middle of the max-F1 plateau and a data-derived medium cut; AUC `None` on one class; `evaluate` refuses a contig-less truth on a multi-contig case. |
+| 6 | B3, B4, B7, B8, B9, B10, B11, B12, B13, B14, P2, P3 | gz query in `screen`/`parse`; `.dat` duplicate raises `MetadataError`; DIAMOND `--fast`; pass-2 flank duplicates dropped; `.dmnd` suffix resolved in `screen`; empty header reported; tiling temp file cleaned; base-0 frame fixed; report reads calibrated thresholds; DIAS threshold units; `overlaps_any` takes precomputed ends; `entry_name` index. |
+
+Not done here, deliberately: re-deriving `_calibration.json` (A6 changes how thresholds
+are chosen and A4 moves the composition signal; both call for a re-run of
+`calibrate` on the benchmark, which is not in the repository), and the design
+observations of section 2 (coverage/identity split, host choice, truth matching),
+which are decisions for the maintainer rather than fixes.

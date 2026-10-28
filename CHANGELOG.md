@@ -6,6 +6,37 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed (smaller audit items)
+- `screen` and `parse --query` accept a gzipped query FASTA, as `align` always
+  did (audit B3); they opened it in text mode and died with a
+  `UnicodeDecodeError`, in `screen` only after the whole fast pass had run.
+- A duplicate `entry_name` in a UniProt `.dat` is a clean `MetadataError`
+  (audit B4); the loader returned the integer 1, which `parse` then took for the
+  metadata and died on with a `TypeError` traceback.
+- `align --sensitivity fast` passes DIAMOND's `--fast` flag (audit B7). It was
+  treated as the unflagged default, so `screen`'s fast pass ran in DIAMOND's
+  default mode while its sidecar recorded "fast".
+- `screen` drops sensitive-pass hits that duplicate fast-pass hits over the
+  padded flanks (audit B8): the regions are re-aligned with `--region_padding`
+  of context, so the flanking genes came back a second time and `parse`
+  counted them twice.
+- `screen -d mydb` resolves the implicit `.dmnd` suffix like `align` does
+  (audit B9); a bare `>` FASTA header is reported with its line number instead
+  of an `IndexError` traceback under `--tile` (audit B10); a failure while
+  writing the tiling temp file removes it (audit B11).
+- `get_seq2_content_ranges_in_seq1_gaps` applies the same end adjustment for a
+  base coordinate of 0 as for any other (audit B12); the report's confidence
+  bands, caption and composition q-value highlight read the calibrated
+  thresholds instead of hard-coded 0.66 / 0.40 / 0.05 (audit B13);
+  `--composition_zthreshold` is mapped onto the DIAS point scale under
+  `--composition_score dias` instead of being compared across units (B14).
+- `overlaps_any` takes precomputed interval ends, so the composition scan's
+  window-versus-protein tests are the O(log n) bisect the docstring claimed and
+  not a per-probe O(n) list rebuild (audit P2); `metadata` indexes
+  `uniprot.entry_name` after the bulk load, so `parse`'s subject-ID join no
+  longer scans the whole (TrEMBL-sized) table (audit P3). The merged alignment's
+  provenance sidecar in `screen` is written atomically like every other sidecar.
+
 ### Changed
 - `calibrate` / `evaluate` report the area under the precision-recall curve as
   the step-wise average precision, in threshold order (audit A5). The points were

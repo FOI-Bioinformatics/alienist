@@ -818,3 +818,25 @@ def test_assign_contigs_sequential_preserves_input_order(monkeypatch):
     assignments, mode = parse.assign_contigs(ctx, {'z': {1, 2}, 'a': {3}}, 1)
     assert mode == 'sequential'
     assert list(assignments) == ['z', 'a'] and assignments['z'] == {'n': 2}
+
+
+def test_load_query_sequences_reads_a_gzipped_fasta(tmp_path):
+    """B3: align accepted .fasta.gz; parse --query died with UnicodeDecodeError."""
+    import gzip
+    fa = tmp_path / 'q.fasta.gz'
+    with gzip.open(str(fa), 'wt') as fo:
+        fo.write('>c1\nACGTACGT\n>c2\nGGCC\n')
+    seqs = parse.load_query_sequences(str(fa))
+    assert {k: str(v) for k, v in seqs.items()} == {'c1': 'ACGTACGT', 'c2': 'GGCC'}
+
+
+def test_load_metadata_dat_duplicate_entry_is_a_metadata_error(tmp_path):
+    """B4: the loader returned the integer 1, which main() took for the metadata
+    dict and died on with a TypeError traceback."""
+    from test_uniprot_to_sqlite import _write_dat
+    p = tmp_path / 'meta.dat'
+    _write_dat(p)
+    text = p.read_text()
+    p.write_text(text + text)      # the same entry twice
+    with pytest.raises(parse.MetadataError, match='duplicate entry_name'):
+        parse.load_metadata(str(p), 'uniprot_dat', {'HOSTP'})
