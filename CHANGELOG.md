@@ -7,6 +7,27 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Changed
+- `calibrate` / `evaluate` report the area under the precision-recall curve as
+  the step-wise average precision, in threshold order (audit A5). The points were
+  sorted lexicographically and integrated with the trapezoid rule; the PR curve is
+  not monotone in recall, so at a repeated recall the segment was always taken
+  from the lowest precision and the area below the smallest recall was dropped
+  (0.375 reported for a set whose average precision is 0.833). The markdown
+  label reads "PR average precision". The value is `None` with no positives.
+- `calibrate` chooses `confidence_high` as the middle of the max-F1 plateau
+  rather than its lowest threshold (one grid step above the highest negative, the
+  least possible margin), and `confidence_medium`, when the recall target is
+  already met at the high cut, as the midpoint between the highest-scoring
+  negative and the high cut instead of the constant `high - 0.2`, which landed
+  below every negative on a separable set (audit A6). The shipped
+  `_calibration.json` is not re-derived here; re-run `calibrate` on the benchmark
+  to pick up the new choice.
+- A ROC AUC is `None` ("undefined") when the labelled set holds a single class
+  (audit A7); it was reported as 1.0 for an all-positive set.
+- `evaluate` refuses a truth file that names no contig on a multi-contig case
+  (audit A8) instead of keying every truth locus to the contig of the first
+  `.ins.tsv` row, which silently scored recall 0 and all false positives whenever
+  that row sat on another contig. A single-contig case still takes the fallback.
 - An identified insertion's composition signals are measured against the contig
   WITHOUT the insert (audit A4). The host sequence passed to the GC and
   tetranucleotide comparison was the whole contig, insert included, so the insert

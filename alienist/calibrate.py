@@ -123,7 +123,11 @@ def _auc(points):
 
 
 def roc_points(scored):
-    """ROC (false-positive-rate, true-positive-rate) points plus AUC."""
+    """ROC (false-positive-rate, true-positive-rate) points plus AUC.
+
+    The AUC is None when the labelled set holds a single class: with no negatives
+    (or no positives) there is no ranking to measure, and reporting 1.0 (or 0.0)
+    for it read as a perfect (or inverted) classifier."""
     pos = sum(1 for _, y in scored if y)
     neg = len(scored) - pos
     pts = [(0.0, 0.0), (1.0, 1.0)]
@@ -134,23 +138,55 @@ def roc_points(scored):
         fpr = fp / neg if neg else 0.0
         pts.append((round(fpr, 4), round(tpr, 4)))
     pts = sorted(set(pts))
-    return {'points': pts, 'auc': _auc(pts)}
+    return {'points': pts, 'auc': _auc(pts) if pos and neg else None}
 
 
 def pr_points(scored):
-    """Precision-recall points plus average precision (area under the PR curve)."""
-    pts = []
-    for thr in sorted(set(s for s, _ in scored)):
-        m = precision_recall_at(thr, scored)
-        pts.append((m['recall'], m['precision']))
-    pts = sorted(set(pts))
-    return {'points': pts, 'auprc': _auc(pts)}
+    """Precision-recall points, in threshold order (descending threshold, so
+    recall is non-decreasing along the list), plus the average precision.
+
+    `auprc` is the step-wise average precision, sum over thresholds of
+    (recall gain) x precision -- the standard, interpolation-free area under the
+    PR curve. The previous version sorted the (recall, precision) pairs
+    lexicographically and ran the trapezoid rule over them; the PR curve is not
+    monotone in recall, so at a repeated recall the segment was always taken
+    from the lowest precision, and the area below the smallest observed recall
+    was dropped (0.375 for a set whose average precision is 0.833). None when
+    there is no positive to recall."""
+    pos = sum(1 for _, y in scored if y)
+    pts = [(0.0, 1.0)]
+    ap = 0.0
+    prev_recall = 0.0
+    for thr in sorted(set(s for s, _ in scored), reverse=True):
+        tp = sum(1 for s, y in scored if s >= thr and y)
+        fp = sum(1 for s, y in scored if s >= thr and not y)
+        precision = tp / (tp + fp) if (tp + fp) else 0.0
+        recall = tp / pos if pos else 0.0
+        pts.append((round(recall, 4), round(precision, 4)))
+        # from the unrounded values: rounding the precision first put the area
+        # off in the fourth decimal
+        ap += (recall - prev_recall) * precision
+        prev_recall = recall
+    return {'points': pts, 'auprc': round(ap, 4) if pos else None}
 
 
 def choose_thresholds(scored, medium_recall_target=0.95, grid_step=0.01):
-    """Pick the 'high' cut-off (max F1) and 'medium' cut-off (lowest threshold still
-    reaching the recall target). Falls back to the documented defaults when there is
-    no signal. Returns {'confidence_high', 'confidence_medium'} ordered medium<high."""
+    """Pick the 'high' and 'medium' cut-offs from labelled scores. Falls back to
+    the documented defaults when there is no signal. Returns
+    {'confidence_high', 'confidence_medium'} ordered medium < high.
+
+    high: the middle of the plateau of thresholds that reach the maximum F1.
+    `max(grid, key=f1)` returned the plateau's LOWEST threshold, i.e. one grid
+    step above the highest-scoring negative, the least possible margin; the
+    middle of the plateau is the maximum-margin cut between the negatives below
+    it and the positives above.
+
+    medium: the highest threshold that still reaches the recall target, when
+    that lies below high. When high itself already reaches the target (the usual
+    case for well-separated data) the medium cut is placed in the gap between the
+    highest-scoring negative below high and high, so "medium" means "above every
+    known negative but short of the max-F1 margin". It was `high - 0.2`, a
+    constant that landed below every negative in a separable set."""
     from . import global_functions as gf
     if not any(y for _, y in scored):
         return {'confidence_high': gf._STAT_DEFAULTS['confidence_high'],
@@ -158,11 +194,22 @@ def choose_thresholds(scored, medium_recall_target=0.95, grid_step=0.01):
     # round: 35*0.01 is 0.35000000000000003, which would fail a >= against an
     # exact 0.35 score
     grid = [round(i * grid_step, 10) for i in range(int(1 / grid_step) + 1)]
-    best_high = max(grid, key=lambda t: precision_recall_at(t, scored)['f1'])
-    medium_candidates = [t for t in grid if precision_recall_at(t, scored)['recall'] >= medium_recall_target]
-    best_medium = max(medium_candidates) if medium_candidates else min(grid)
-    if best_medium >= best_high:
-        best_medium = max(0.0, best_high - 0.2)
+    f1_at = {t: precision_recall_at(t, scored)['f1'] for t in grid}
+    best_f1 = max(f1_at.values())
+    plateau = [t for t in grid if f1_at[t] == best_f1]
+    best_high = plateau[len(plateau) // 2]
+    if precision_recall_at(best_high, scored)['recall'] < medium_recall_target:
+        # the high cut misses too many positives: medium is the highest threshold
+        # that still reaches the recall target (below high by construction)
+        medium_candidates = [t for t in grid
+                             if precision_recall_at(t, scored)['recall'] >= medium_recall_target]
+        best_medium = max(medium_candidates) if medium_candidates else min(grid)
+    else:
+        negatives_below = [s for s, y in scored if not y and s < best_high]
+        if negatives_below:
+            best_medium = (max(negatives_below) + best_high) / 2.0
+        else:
+            best_medium = max(0.0, best_high - 0.2)
     return {'confidence_high': round(best_high, 3),
             'confidence_medium': round(best_medium, 3)}
 
@@ -377,8 +424,10 @@ def render_markdown(result):
     lines.append(f"- Labelled insertions: {result['n_labelled_insertions']} "
                  f"({result['n_true_foreign']} true foreign)")
     if result['roc']:
-        lines.append(f"- ROC AUC: {result['roc']['auc']}")
-        lines.append(f"- PR AUPRC: {result['pr']['auprc']}")
+        auc = result['roc']['auc']
+        lines.append(f"- ROC AUC: {auc if auc is not None else 'undefined (one labelled class)'}")
+        ap = result['pr']['auprc']
+        lines.append(f"- PR average precision: {ap if ap is not None else 'undefined (no positives)'}")
     chosen = result['chosen_thresholds']
     if chosen:
         lines.append('')

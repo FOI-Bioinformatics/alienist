@@ -262,11 +262,25 @@ def evaluate_case(case_dir, basename=None, truth_name='truth.json'):
         basename = ins[0][:-len('.ins.tsv')] if ins else 'out'
     truth_path = os.path.join(case_dir, truth_name)
     raw = json.load(open(truth_path)) if os.path.exists(truth_path) else {'insertions': []}
-    # the contig the truth maps to: prefer an explicit field, else the ins.tsv contig
+    # the contig the truth maps to: prefer an explicit field, else the case's one
+    # contig. Keying every truth locus to the contig of the FIRST .ins.tsv row
+    # was silent mis-scoring on a multi-contig case: whenever the first reported
+    # insertion sat on another contig, recall became 0 and every call a false
+    # positive, with nothing said. The fallback is now used only when the case
+    # names exactly one contig; otherwise the truth must say.
     contig = raw.get('contig') if isinstance(raw, dict) else None
     ins_rows = read_tsv(os.path.join(case_dir, basename + '.ins.tsv'))
-    if contig is None and ins_rows:
-        contig = ins_rows[0].get('ins_loci_name')
+    if contig is None:
+        contigs = {r.get('ins_loci_name') for r in ins_rows if r.get('ins_loci_name')}
+        contigs |= {r.get('query') for r in read_tsv(os.path.join(case_dir, basename + '.query.tsv'))
+                    if r.get('query')}
+        if len(contigs) == 1:
+            contig = next(iter(contigs))
+        elif len(contigs) > 1 and _truth_needs_contig(raw):
+            raise ValueError(
+                f'{truth_path}: the truth names no contig and the case has '
+                f'{len(contigs)} contigs ({", ".join(sorted(contigs)[:5])}...); add a '
+                f'"contig" field to the truth file or to each locus')
     truth = read_truth_normalised(raw, contig)
 
     result = {'case': os.path.basename(case_dir.rstrip('/')), 'basename': basename}
@@ -297,6 +311,20 @@ def evaluate_case(case_dir, basename=None, truth_name='truth.json'):
     return result
 
 
+def _truth_needs_contig(raw):
+    """Whether any truth locus would be keyed to the fallback contig (no contig
+    of its own). Loci that already carry one need no fallback."""
+    if isinstance(raw, list):
+        return any(not locus.get('contig') for locus in raw if isinstance(locus, dict))
+    if not isinstance(raw, dict):
+        return False
+    loci = raw.get('insertions') or raw.get('foreign') or raw.get('loci')
+    if loci is not None:
+        return any(not locus.get('contig') for locus in loci if isinstance(locus, dict))
+    # the GFP and genomic-island shapes carry no contig at all
+    return 'insertion' in raw or 'gis' in raw
+
+
 def read_truth_normalised(raw, contig):
     """normalise_truth() then read_truth() -> {contig: [(s, e, foreign)]}."""
     norm = normalise_truth(raw, contig)
@@ -319,9 +347,11 @@ def render_markdown(results):
                      f"{d['n_truth_foreign']} truth foreign loci)")
         if d['mean_overlap_jaccard'] is not None:
             lines.append(f"- Boundary overlap (Jaccard): {d['mean_overlap_jaccard']}")
-        if r.get('confidence_roc_auc') is not None:
-            lines.append(f"- Confidence ROC AUC: {r['confidence_roc_auc']}, "
-                         f"PR AUPRC: {r['confidence_pr_auprc']}")
+        if r.get('confidence_roc_auc') is not None or r.get('confidence_pr_auprc') is not None:
+            auc = r.get('confidence_roc_auc')
+            ap = r.get('confidence_pr_auprc')
+            lines.append(f"- Confidence ROC AUC: {auc if auc is not None else 'undefined (one labelled class)'}, "
+                         f"PR average precision: {ap if ap is not None else 'undefined (no positives)'}")
         if 'assignment' in r:
             a = r['assignment']
             lines.append(f"- Assignment: {a['n_contigs']} contigs; "

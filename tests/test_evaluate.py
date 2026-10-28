@@ -193,3 +193,35 @@ def test_detection_min_overlap_rejects_a_marginal_insertion():
     truth = {'c1': [(1000, 2000, True)]}
     assert ev.detection_metrics(rows, truth)['tp'] == 1
     assert ev.detection_metrics(rows, truth, min_overlap=50)['tp'] == 0
+
+
+def test_truth_without_contig_is_refused_on_a_multi_contig_case(tmp_path):
+    """A8: every truth locus was keyed to the contig of the FIRST .ins.tsv row,
+    so a multi-contig case whose first insertion sat elsewhere scored recall 0
+    and all false positives, silently."""
+    import json
+    import pytest
+    from alienist import evaluate
+    d = tmp_path
+    (d / 'x.ins.tsv').write_text(
+        'ins_name\tins_loci_name\tins_loci_coordinates\tforeign_insertion\tconfidence\n'
+        'A\tctgB\t100-200\tTrue\t0.9\n'
+        'B\tctgA\t100-200\tTrue\t0.9\n')
+    (d / 'truth.json').write_text(json.dumps({'gis': [{'region': [100, 200], 'id': 'g1'}]}))
+    with pytest.raises(ValueError, match='names no contig'):
+        evaluate.evaluate_case(str(d), basename='x')
+    # a single-contig case still takes the fallback
+    (d / 'x.ins.tsv').write_text(
+        'ins_name\tins_loci_name\tins_loci_coordinates\tforeign_insertion\tconfidence\n'
+        'A\tctgA\t100-200\tTrue\t0.9\n')
+    r = evaluate.evaluate_case(str(d), basename='x')
+    assert r['detection']['tp'] == 1
+    # loci that carry their own contig need no fallback
+    (d / 'x.ins.tsv').write_text(
+        'ins_name\tins_loci_name\tins_loci_coordinates\tforeign_insertion\tconfidence\n'
+        'A\tctgB\t100-200\tTrue\t0.9\n'
+        'B\tctgA\t100-200\tTrue\t0.9\n')
+    (d / 'truth.json').write_text(json.dumps(
+        {'insertions': [{'contig': 'ctgA', 'start': 100, 'end': 200, 'foreign': True}]}))
+    r = evaluate.evaluate_case(str(d), basename='x')
+    assert r['detection']['tp'] == 1

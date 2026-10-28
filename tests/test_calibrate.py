@@ -338,3 +338,46 @@ def test_write_calibration_refuses_an_unsound_parameter_set(tmp_path):
     with _pytest.raises(ValueError, match='unsound calibration'):
         calibrate.write_calibration({'confidence_medium': 0.9, 'confidence_high': 0.5}, path=str(out))
     assert not out.exists()
+
+
+# ---- audit 2026-10-28, A5-A7 ------------------------------------------------
+
+def test_pr_average_precision_follows_threshold_order():
+    """A5: points sorted lexicographically and integrated by trapezoid gave 0.375
+    for this set; the step-wise average precision is 0.8333."""
+    scored = [(0.9, True), (0.8, False), (0.7, True), (0.1, False)]
+    pr = calibrate.pr_points(scored)
+    assert pr['auprc'] == 0.8333
+    recalls = [r for r, _ in pr['points']]
+    assert recalls == sorted(recalls) and pr['points'][0] == (0.0, 1.0)
+    perfect = [(0.9, True), (0.8, True), (0.2, False), (0.1, False)]
+    assert calibrate.pr_points(perfect)['auprc'] == 1.0
+    assert calibrate.pr_points([(0.5, False)])['auprc'] is None
+
+
+def test_roc_auc_is_undefined_for_a_single_class():
+    """A7: all-positive sets reported AUC 1.0 (a 'perfect classifier')."""
+    assert calibrate.roc_points([(0.9, True), (0.5, True), (0.2, True)])['auc'] is None
+    assert calibrate.roc_points([(0.9, False), (0.5, False)])['auc'] is None
+
+
+def test_choose_thresholds_takes_the_middle_of_the_f1_plateau():
+    """A6: the lowest F1-tied threshold sat 0.01 above the highest negative, and
+    the medium cut was high - 0.2, below every negative."""
+    scored = [(0.25, False), (0.30, False), (0.60, True), (0.65, True)]
+    chosen = calibrate.choose_thresholds(scored)
+    # F1 = 1 for every threshold in (0.30, 0.60]: the middle, not 0.31
+    assert 0.44 <= chosen['confidence_high'] <= 0.46, chosen
+    # medium sits between the highest negative and the high cut
+    assert 0.30 < chosen['confidence_medium'] < chosen['confidence_high'], chosen
+
+
+def test_choose_thresholds_medium_is_the_recall_target_when_high_misses_it():
+    # nine positives above every negative and one below: max F1 (0.947) is the
+    # clean cut at recall 0.9, which misses the 0.95 target, so medium is the
+    # highest threshold that reaches it -- every positive, i.e. t <= 0.3
+    scored = [(s, True) for s in (0.9, 0.85, 0.8, 0.75, 0.7, 0.65, 0.6, 0.55, 0.5, 0.3)]
+    scored += [(s, False) for s in (0.45, 0.4, 0.35, 0.2)]
+    chosen = calibrate.choose_thresholds(scored, medium_recall_target=0.95)
+    assert 0.46 <= chosen['confidence_high'] <= 0.5, chosen
+    assert chosen['confidence_medium'] == 0.3, chosen
