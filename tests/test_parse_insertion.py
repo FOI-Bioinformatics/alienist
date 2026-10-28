@@ -328,3 +328,26 @@ def test_organism_conflict_is_reported(tmp_path):
     info = json.loads((outdir / 'chimera.run_info.json').read_text())
     assert info['counts']['conflict_contigs'] >= 1
     assert 'Organism conflicts:      1' in (outdir / 'chimera.summary.txt').read_text()
+
+
+def test_host_gc_excludes_the_insert(tmp_path):
+    """A4 in parse: host_gc is the contig without the insert, so the deviation is
+    measured against the host, not against host-plus-insert."""
+    from alienist import global_functions as gf
+    from Bio import SeqIO
+    FRA = _synth.Organism('Francisella tularensis', 263,
+                          ['Bacteria', 'Proteobacteria', 'Gammaproteobacteria', 'Thiotrichales',
+                           'Francisellaceae', 'Francisella'])
+    ECO = _synth.Organism('Escherichia coli', 562,
+                          ['Bacteria', 'Proteobacteria', 'Gammaproteobacteria', 'Enterobacterales',
+                           'Enterobacteriaceae', 'Escherichia'])
+    case = _synth.InsertionCase()
+    case.add_insertion('ctg', 'HOST_FRA', FRA, 'DONOR_ECO', ECO, host_gc=0.30, ins_gc=0.70)
+    out = case.run(str(tmp_path))
+    row = out.insertion('DONOR_ECO')
+    assert row is not None
+    contig = str(next(SeqIO.parse(str(tmp_path / 'genome.fasta'), 'fasta')).seq)
+    start, end = (int(x) for x in row['ins_loci_coordinates'].split('-'))
+    expected = gf.gc_content(contig[:start - 1] + contig[end:])
+    assert float(row['host_gc']) == expected
+    assert float(row['host_gc']) < gf.gc_content(contig)

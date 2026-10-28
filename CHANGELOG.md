@@ -6,7 +6,26 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+- An identified insertion's composition signals are measured against the contig
+  WITHOUT the insert (audit A4). The host sequence passed to the GC and
+  tetranucleotide comparison was the whole contig, insert included, so the insert
+  shaped its own background: the host GC, the host tetranucleotide profile and the
+  chunk null all contained it, which deflated the signal most on short contigs and
+  large islands (a 5 kb insert in a 200 kb contig scored z 0.07 against itself,
+  0.52 against the rest of the contig). Same leave-one-out principle the
+  composition scan already applies per window. `host_gc` and `gc_deviation` in
+  `.ins.tsv` move accordingly (goldens regenerated; the confidence of the golden
+  cases is unchanged because their GC deviation already saturated the signal).
+
 ### Fixed
+- The composition scan scales to large assemblies (audit P1). The leave-one-out
+  robust z recomputed the median and MAD from scratch for every window,
+  O(n^2 log n): 21 s for 8,000 windows (a 20 Mb assembly at the default step) and
+  about a day for 1 Gb. The leave-one-out median is now read off a single sorted
+  array, and the MAD off the deviations sorted once per distinct median (there are
+  at most three), O(n log n): 0.1 s for 40,000 windows. The arithmetic is the
+  same, so every z-score is bit-identical and the goldens are unchanged by it.
 - `classify` decides the host relation of a classified region by genus, not by
   any shared word (audit A3). The old rule called a taxon "host" when its name
   shared any token longer than three characters with the host organism's, with

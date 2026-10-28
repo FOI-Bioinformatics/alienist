@@ -453,6 +453,19 @@ def _robust_location_scale(values):
     return med, scale
 
 
+def _loo_median(sorted_values, removed_pos):
+    """Median of a sorted list with the element at `removed_pos` left out, in O(1)."""
+    m = len(sorted_values) - 1
+    mid = m // 2
+
+    def at(j):
+        return sorted_values[j] if j < removed_pos else sorted_values[j + 1]
+
+    if m % 2:
+        return at(mid)
+    return (at(mid - 1) + at(mid)) / 2.0
+
+
 def _robust_z(values):
     """Leave-one-out robust z-scores via median / MAD.
 
@@ -467,10 +480,38 @@ def _robust_z(values):
     n = len(values)
     if n < 2:
         return [0.0] * n
+    # O(n log n) rather than O(n^2 log n): the leave-one-out median of a sorted
+    # array is read off in O(1) once the removed element's sorted position is
+    # known, and it takes at most three distinct values (the removed element is
+    # below, inside or above the middle), so the absolute deviations are sorted
+    # once per distinct median and the leave-one-out MAD is read off the same
+    # way. Recomputing both from scratch per element cost 21 s at 8,000 windows
+    # (a 20 Mb assembly at the default step) and a day at 1 Gb. The arithmetic is
+    # the same expressions as _robust_location_scale, so the values are identical.
+    order = sorted(range(n), key=lambda i: values[i])
+    s = [values[i] for i in order]
+    pos = [0] * n
+    for p, i in enumerate(order):
+        pos[i] = p
+    dev_cache = {}   # leave-one-out median -> (sorted |v - med| of all values, positions)
     zs = []
     for i in range(n):
-        rest = values[:i] + values[i+1:]
-        med, scale = _robust_location_scale(rest)
+        med = _loo_median(s, pos[i])
+        cached = dev_cache.get(med)
+        if cached is None:
+            devs = [abs(v - med) for v in values]
+            dorder = sorted(range(n), key=lambda k: devs[k])
+            dpos = [0] * n
+            for q, k in enumerate(dorder):
+                dpos[k] = q
+            cached = dev_cache[med] = ([devs[k] for k in dorder], dpos)
+        ds, dpos = cached
+        scale = 1.4826 * _loo_median(ds, dpos[i])
+        if scale <= 1e-9 * max(1.0, abs(med)):
+            # a zero (or rounding-noise) MAD: the standard-deviation fallback,
+            # computed exactly as _robust_location_scale does. Rare (more than
+            # half the other values identical), so its O(n) cost is immaterial.
+            med, scale = _robust_location_scale(values[:i] + values[i+1:])
         if scale == 0:
             zs.append(0.0)
             continue

@@ -811,3 +811,71 @@ def test_robust_z_is_finite_on_a_subnormal_spread_and_a_huge_deviation():
     zs = gf._robust_z([0.0, 1e-8, 2e-8, 1e308])
     assert all(math.isfinite(z) for z in zs) and zs[-1] > 1e300
     assert 0.0 <= gf._two_sided_p(zs[-1]) <= 1e-300
+
+
+# ---- audit 2026-10-28, A4 / P1 ----------------------------------------------
+
+def _slow_robust_z(values):
+    """The pre-P1 O(n^2) estimator, kept as the reference the fast one must equal."""
+    import math
+    n = len(values)
+    if n < 2:
+        return [0.0] * n
+    zs = []
+    for i in range(n):
+        rest = values[:i] + values[i + 1:]
+        med, scale = gf._robust_location_scale(rest)
+        if scale == 0:
+            zs.append(0.0)
+            continue
+        z = (values[i] - med) / scale
+        if math.isinf(z):
+            z = math.copysign(1e308, z)
+        zs.append(z)
+    return zs
+
+
+def test_robust_z_fast_path_equals_the_leave_one_out_definition():
+    import random
+    rng = random.Random(7)
+    for n in (2, 3, 4, 5, 8, 9, 50, 301):
+        for _ in range(20):
+            kind = rng.random()
+            if kind < 0.3:
+                vals = [rng.choice([0.4, 0.41, 0.5]) for _ in range(n)]   # many ties, MAD often 0
+            elif kind < 0.45:
+                vals = [0.4] * n
+            else:
+                vals = [rng.gauss(0.4, 0.02) for _ in range(n)]
+            assert gf._robust_z(vals) == _slow_robust_z(vals), (n, vals[:5])
+
+
+def test_robust_z_scales_to_a_large_genome():
+    """40,000 windows (a 100 Mb assembly at the default step) took ~10 min per
+    signal with the per-element recomputation; it must be seconds, not minutes."""
+    import random, time
+    rng = random.Random(1)
+    vals = [rng.gauss(0.4, 0.02) for _ in range(40000)]
+    t0 = time.time()
+    gf._robust_z(vals)
+    assert time.time() - t0 < 10.0
+
+
+def test_insert_is_left_out_of_its_own_host_background():
+    """A4: with the insert inside the host sequence it shaped its own null and
+    the tetranucleotide z was deflated; parse now passes the contig with the
+    insert span excised. This pins the magnitude of that effect at the function
+    level on a planted island."""
+    import random
+    rng = random.Random(11)
+
+    def dna(n, gc):
+        return ''.join((rng.choice('GC') if rng.random() < gc else rng.choice('AT')) for _ in range(n))
+
+    host = dna(200000, 0.35)
+    ins = dna(5000, 0.60)
+    contig = host[:100000] + ins + host[100000:]
+    z_with = gf.tetranucleotide_zscore(ins, contig)
+    z_without = gf.tetranucleotide_zscore(ins, host)
+    assert z_without > z_with
+    assert gf.gc_content(host) < gf.gc_content(contig) < gf.gc_content(ins)

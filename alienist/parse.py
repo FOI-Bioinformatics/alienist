@@ -1570,8 +1570,17 @@ def detect_insertions_deletions(ctx, ctgs_organisms_assignments_data,
                         ins_qstart = ins_range[1]['content_start']
                         ins_qend = ins_range[1]['content_end']
                         if qname in query_sequences and 0 < ins_qstart <= ins_qend <= len(query_sequences[qname]):
-                            host_seq = query_sequences[qname]
-                            ins_seq = host_seq[ins_qstart-1:ins_qend]
+                            contig_seq = str(query_sequences[qname])
+                            ins_seq = contig_seq[ins_qstart-1:ins_qend]
+                            # leave-one-out host: the contig WITHOUT the insert. With
+                            # the insert left in, it shaped its own background (the
+                            # host GC, the host tetranucleotide profile and the chunk
+                            # null all contained it), which deflated the signal most
+                            # on short contigs and large islands -- a 5 kb insert in
+                            # a 200 kb contig scored z 0.07 against itself and 0.52
+                            # against the rest of the contig. Same principle as the
+                            # leave-one-out z of the composition scan.
+                            host_seq = contig_seq[:ins_qstart-1] + contig_seq[ins_qend:]
                             tmp_save['host_gc'] = global_functions.gc_content(host_seq)
                             # an insert with no unambiguous base (an assembly gap) has no GC
                             # content; leaving the signal absent drops it from the confidence
