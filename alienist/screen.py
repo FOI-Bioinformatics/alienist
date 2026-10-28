@@ -28,7 +28,6 @@ import subprocess
 import logging
 import shutil
 
-from Bio import SeqIO
 
 from alienist import cli_args
 from alienist import global_functions
@@ -82,7 +81,7 @@ def _write_merged_sidecar(merged_blast, pass1_blast, pass2_blast):
         'passes': passes,
     }
     try:
-        with open(merged_blast + '.align_info.json', 'w') as fo:
+        with global_functions.atomic_write(merged_blast + '.align_info.json') as fo:
             json.dump(info, fo, indent=2)
     except OSError as exc:
         log.warning(f'could not write merged alignment provenance sidecar: {exc}')
@@ -102,6 +101,27 @@ def _read_blast_rows(path):
             if line:
                 rows.append(line.split('\t'))
     return rows
+
+
+def _drop_fast_pass_duplicates(pass1_blast, remapped_rows):
+    """Remove sensitive-pass rows that duplicate a fast-pass hit (same query and
+    subject, overlapping query span). Streams the fast-pass file once, keeping
+    only the spans of the (query, subject) pairs the sensitive pass reported, so
+    the (large) fast-pass alignment is never held in memory."""
+    keys = {(r[0], r[1]) for r in remapped_rows}
+    if not keys:
+        return remapped_rows
+    spans = {}
+    with open(pass1_blast) as fo:
+        for line in fo:
+            fields = line.rstrip('\n').split('\t')
+            if len(fields) < 8:
+                continue
+            key = (fields[0], fields[1])
+            if key in keys:
+                spans.setdefault(key, []).append((int(fields[6]), int(fields[7])))
+    dup = global_functions.rows_duplicating_spans(remapped_rows, spans)
+    return [r for i, r in enumerate(remapped_rows) if i not in dup]
 
 
 # parse options screen forwards verbatim to the FINAL parse when given (None = use
@@ -244,15 +264,23 @@ def main(argv=None):
     args = argparser.parse_args(argv)
 
     ## validate inputs
-    for label, path in (('query', args.query), ('database', args.database), ('metadata', args.metadata)):
+    for label, path in (('query', args.query), ('metadata', args.metadata)):
         if not os.path.exists(path):
             log.error(f'Could not locate {label} at path: {path}')
             return 1
+    # DIAMOND databases: accept the implicit .dmnd suffix like `align` does
+    # (`screen -d mydb` with mydb.dmnd on disk used to be "Could not locate")
+    for label in ('database', 'fast_database'):
+        given = getattr(args, label)
+        if given is None:
+            continue
+        resolved = global_functions.resolve_dmnd_path(given)
+        if resolved is None:
+            log.error(f'Could not locate {label} at path: {given}')
+            return 1
+        setattr(args, label, resolved)
     # the fast pass uses the reduced database if provided, otherwise the full one
     fast_database = args.fast_database if args.fast_database is not None else args.database
-    if args.fast_database is not None and not os.path.exists(args.fast_database):
-        log.error(f'Could not locate fast_database at path: {args.fast_database}')
-        return 1
     if args.taxdump is not None and not os.path.isdir(args.taxdump):
         log.error(f'Could not locate taxdump directory at path: {args.taxdump}')
         return 1
@@ -333,7 +361,7 @@ def _run_pipeline(args, fast_database, workdir):
     remapped_rows = []
     if regions:
         log.info(f'Found {len(regions)} unidentified insertion region(s); running sensitive second pass')
-        sequences = {rec.id: rec.seq for rec in SeqIO.parse(args.query, 'fasta')}
+        sequences = {rec.id: rec.seq for rec in global_functions.iter_fasta_records(args.query)}
         records, origin_map = global_functions.extract_regions(sequences, regions, padding=args.region_padding)
         if records:
             _write_fasta(records, regions_fasta)
@@ -345,6 +373,14 @@ def _run_pipeline(args, fast_database, workdir):
                 return rc
             if os.path.exists(pass2_blast) and os.path.getsize(pass2_blast) > 0:
                 remapped_rows = global_functions.remap_blast_coordinates(_read_blast_rows(pass2_blast), origin_map)
+                # the regions were extracted with their flanks, so the flanking
+                # genes' hits come back again; drop the ones the fast pass already
+                # holds (parse indexes every row and would count them twice)
+                n_before = len(remapped_rows)
+                remapped_rows = _drop_fast_pass_duplicates(pass1_blast, remapped_rows)
+                if n_before != len(remapped_rows):
+                    log.info(f'{n_before - len(remapped_rows)} sensitive-pass alignment(s) '
+                             'duplicate fast-pass hits over the padded flanks; dropped')
                 log.info(f'Sensitive pass produced {len(remapped_rows)} additional alignment(s)')
             else:
                 log.info('Sensitive pass produced no additional alignments (continuing with the fast-pass alignments)')

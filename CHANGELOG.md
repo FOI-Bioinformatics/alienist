@@ -6,6 +6,144 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed (CI)
+- The workflow is one job definition instead of four. It runs on the minimum
+  (3.12) and newest (3.13) supported Python; each run lints with ruff and runs
+  the whole suite with DIAMOND and sourmash installed, and the 3.12 run builds
+  the wheel and smoke-tests the installed package. The former no-DIAMOND test
+  job, lint job, package job and integration job each paid for their own
+  checkout and setup and together exercised less (the newest Python never saw
+  the DIAMOND or sourmash paths). The coverage floor is the integration job's 75.
+
+### Fixed (smaller audit items)
+- `screen` and `parse --query` accept a gzipped query FASTA, as `align` always
+  did (audit B3); they opened it in text mode and died with a
+  `UnicodeDecodeError`, in `screen` only after the whole fast pass had run.
+- A duplicate `entry_name` in a UniProt `.dat` is a clean `MetadataError`
+  (audit B4); the loader returned the integer 1, which `parse` then took for the
+  metadata and died on with a `TypeError` traceback.
+- `align --sensitivity fast` passes DIAMOND's `--fast` flag (audit B7). It was
+  treated as the unflagged default, so `screen`'s fast pass ran in DIAMOND's
+  default mode while its sidecar recorded "fast".
+- `screen` drops sensitive-pass hits that duplicate fast-pass hits over the
+  padded flanks (audit B8): the regions are re-aligned with `--region_padding`
+  of context, so the flanking genes came back a second time and `parse`
+  counted them twice.
+- `screen -d mydb` resolves the implicit `.dmnd` suffix like `align` does
+  (audit B9); a bare `>` FASTA header is reported with its line number instead
+  of an `IndexError` traceback under `--tile` (audit B10); a failure while
+  writing the tiling temp file removes it (audit B11).
+- `get_seq2_content_ranges_in_seq1_gaps` applies the same end adjustment for a
+  base coordinate of 0 as for any other (audit B12); the report's confidence
+  bands, caption and composition q-value highlight read the calibrated
+  thresholds instead of hard-coded 0.66 / 0.40 / 0.05 (audit B13);
+  `--composition_zthreshold` is mapped onto the DIAS point scale under
+  `--composition_score dias` instead of being compared across units (B14).
+- `overlaps_any` takes precomputed interval ends, so the composition scan's
+  window-versus-protein tests are the O(log n) bisect the docstring claimed and
+  not a per-probe O(n) list rebuild (audit P2); `metadata` indexes
+  `uniprot.entry_name` after the bulk load, so `parse`'s subject-ID join no
+  longer scans the whole (TrEMBL-sized) table (audit P3). The merged alignment's
+  provenance sidecar in `screen` is written atomically like every other sidecar.
+
+### Changed
+- `calibrate` / `evaluate` report the area under the precision-recall curve as
+  the step-wise average precision, in threshold order (audit A5). The points were
+  sorted lexicographically and integrated with the trapezoid rule; the PR curve is
+  not monotone in recall, so at a repeated recall the segment was always taken
+  from the lowest precision and the area below the smallest recall was dropped
+  (0.375 reported for a set whose average precision is 0.833). The markdown
+  label reads "PR average precision". The value is `None` with no positives.
+- `calibrate` chooses `confidence_high` as the middle of the max-F1 plateau
+  rather than its lowest threshold (one grid step above the highest negative, the
+  least possible margin), and `confidence_medium`, when the recall target is
+  already met at the high cut, as the midpoint between the highest-scoring
+  negative and the high cut instead of the constant `high - 0.2`, which landed
+  below every negative on a separable set (audit A6). The shipped
+  `_calibration.json` is not re-derived here; re-run `calibrate` on the benchmark
+  to pick up the new choice.
+- A ROC AUC is `None` ("undefined") when the labelled set holds a single class
+  (audit A7); it was reported as 1.0 for an all-positive set.
+- `evaluate` refuses a truth file that names no contig on a multi-contig case
+  (audit A8) instead of keying every truth locus to the contig of the first
+  `.ins.tsv` row, which silently scored recall 0 and all false positives whenever
+  that row sat on another contig. A single-contig case still takes the fallback.
+- An identified insertion's composition signals are measured against the contig
+  WITHOUT the insert (audit A4). The host sequence passed to the GC and
+  tetranucleotide comparison was the whole contig, insert included, so the insert
+  shaped its own background: the host GC, the host tetranucleotide profile and the
+  chunk null all contained it, which deflated the signal most on short contigs and
+  large islands (a 5 kb insert in a 200 kb contig scored z 0.07 against itself,
+  0.52 against the rest of the contig). Same leave-one-out principle the
+  composition scan already applies per window. `host_gc` and `gc_deviation` in
+  `.ins.tsv` move accordingly (goldens regenerated; the confidence of the golden
+  cases is unchanged because their GC deviation already saturated the signal).
+
+### Fixed
+- The composition scan scales to large assemblies (audit P1). The leave-one-out
+  robust z recomputed the median and MAD from scratch for every window,
+  O(n^2 log n): 21 s for 8,000 windows (a 20 Mb assembly at the default step) and
+  about a day for 1 Gb. The leave-one-out median is now read off a single sorted
+  array, and the MAD off the deviations sorted once per distinct median (there are
+  at most three), O(n log n): 0.1 s for 40,000 windows. The arithmetic is the
+  same, so every z-score is bit-identical and the goldens are unchanged by it.
+- `classify` decides the host relation of a classified region by genus, not by
+  any shared word (audit A3). The old rule called a taxon "host" when its name
+  shared any token longer than three characters with the host organism's, with
+  no stop-list, so `subsp.` or `strain` in a *Francisella tularensis subsp.
+  holarctica (strain LVS)* host made *Bacillus subtilis subsp. subtilis* and
+  *Salmonella enterica strain LT2* "host"; the `region_nucleotide_bonus` then
+  never fired. The genus is now the first name token that is not an accession,
+  a rank/qualifier word or a viral word, and a different genus is foreign. A
+  phage or virus match is foreign whatever genus its name carries: phage are
+  named after their host (*Escherichia phage Lambda*), so the prophage case the
+  viral database exists for could never be called foreign before. A name with no
+  recognisable genus is undetermined (blank) rather than foreign.
+- `classify` no longer fails when two flagged regions have the same sequence
+  (audit B5): two copies of one IS element sketch to the same md5, and
+  `sourmash multigather -U` names its outputs by md5 and refuses to overwrite.
+  A duplicate sequence is sketched once and its result shared.
+- `classify` resolves `--sourmash_db` paths to absolute before running sourmash
+  in its temporary working directory (audit B6); a relative path passed the
+  existence check and then failed inside sourmash after sketching.
+- `download` no longer continues a partial file with the bytes of a different
+  upstream file (audit B1). The UniProt files live under a rolling
+  `current_release` tree; a `.part` left from one release was resumed against the
+  next with a plain Range request, the server answered 206, and the size check
+  passed, so a corrupt gzip of exactly the expected size was saved with a
+  provenance sidecar. A transfer now records the upstream identity (ETag,
+  Last-Modified, size, URL) in `<file>.part.json`; before a resume the upstream
+  is HEADed and a partial whose record disagrees, has no record (an older
+  alienist) or is larger than the upstream is discarded and fetched afresh. The
+  stdlib path also sends `If-Range`, so the server itself refuses a stale
+  append. The final `.provenance.json` records the ETag and Last-Modified.
+- A partial download can no longer wedge every later run (audit B2). A complete
+  `.part` (a kill between the end of the transfer and the rename) produced HTTP
+  416 on each resume attempt until deleted by hand; it is now verified and
+  renamed, and a 416 from the server discards the partial and restarts. A
+  `.part` that fails its checksum is removed instead of being resumed, and
+  re-hashed, on every run. `curl` is invoked with `--retry 5`.
+- UniRef metadata no longer produces false cross-family calls without a taxdump
+  at parse time (audit A1). `uniref_metadata` wrote a leaf-inclusive lineage
+  (`...;Escherichia;Escherichia coli`) while `parse` reads family and genus
+  positionally from the last two entries, the UniProt OC convention that ends at
+  the genus; two clusters of one species (E. coli vs E. coli K-12) therefore sat
+  in different "families". The lineage now ends at the genus, and the TSV gains
+  `family`/`genus` columns resolved by true rank, which `parse` prefers over the
+  positional guess (optional columns; an existing TSV without them still loads).
+  A cluster whose common taxon sits above the family is reported as unresolved
+  (`no_fam`) and never counted as a family mismatch, so a UniRef50 donor resolved
+  only to an order is not called foreign on that ground.
+- `taxonomic_distance` treats an ancestor/descendant pair, or an empty lineage,
+  as no evidence (`None`, the signal is dropped and the remaining weights
+  renormalised) instead of scoring the depth difference as distance (audit A2):
+  a donor resolved only to a phylum scored 0.67 against a six-rank host and was
+  reported as a distant donor in `taxonomic_distance`, the insertion confidence
+  and the foreign-region features, even though it may be the host's own lineage,
+  unresolved. A lineage that truly diverges is scored as before. The `.ins.tsv`
+  `taxonomic_distance` cell is blank rather than `None` when it is dropped.
+  Golden outputs are byte-identical (their lineages all diverge or match).
+
 ## [1.9.0] - 2026-10-21
 
 ### Removed

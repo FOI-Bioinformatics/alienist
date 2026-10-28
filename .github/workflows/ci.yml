@@ -1,12 +1,15 @@
 name: CI
 
-# Minimal set, chosen for billed minutes (2026-10-21 audit): a pull request
-# runs four Linux jobs, about 4 billed minutes. Runs on main pushes were
-# dropped because a merge commit re-tests code the pull request already
-# tested; the macOS job (10x billing, 60% of the cost) and the advisory mypy
-# job were dropped; the Python matrix is replaced by the integration job on
-# the minimum version plus one no-DIAMOND run on the newest. A superseded run
-# on the same pull request is cancelled.
+# One job, run on the minimum and the newest supported Python. Each run lints,
+# runs the WHOLE suite with a real DIAMOND and sourmash (so the align / build /
+# cluster / screen / classify paths are exercised instead of skipped), and on
+# the minimum version builds the wheel and smoke-tests the installed package
+# (the one check that catches package data missing from the wheel). This
+# replaces four jobs -- a no-DIAMOND test run, a lint run, a package run and a
+# DIAMOND integration run -- that each paid for their own checkout and setup
+# and together tested less than this does. Pull requests only: a merge commit
+# re-tests code the pull request already tested. A superseded run on the same
+# pull request is cancelled.
 on:
   pull_request:
   workflow_dispatch:
@@ -16,78 +19,51 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
-    # Newest supported Python, without DIAMOND. The minimum version is covered
-    # by the integration job, which runs the whole suite.
+  ci:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Python
+      - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@v5
         with:
-          python-version: "3.13"
+          python-version: ${{ matrix.python-version }}
           cache: pip
 
-      - name: Install package and test dependencies
+      - name: Install DIAMOND
+        run: |
+          DIAMOND_VERSION=v2.1.9
+          wget -q https://github.com/bbuchfink/diamond/releases/download/${DIAMOND_VERSION}/diamond-linux64.tar.gz
+          tar xzf diamond-linux64.tar.gz
+          sudo mv diamond /usr/local/bin/
+          diamond version
+
+      - name: Install package, test and classify extras, ruff and build
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[test]"
-
-      - name: Byte-compile all modules
-        run: python -m py_compile alienist/*.py
-
-      - name: Run test suite
-        # Unit/CLI/parse-fixture tests use synthetic fixtures and do not require
-        # DIAMOND; the diamond-gated two-pass tests are skipped in this job.
-        # Subprocess-driven execution is attributed via [tool.coverage.run]
-        # patch=["subprocess"], so the floor reflects real measured coverage
-        # (~79% locally without DIAMOND).
-        run: python -m pytest -q --cov=alienist --cov-report=term-missing --cov-fail-under=70
-
-  lint:
-    # ruff was absent entirely: the v1.6.0 audit found unused imports, dead
-    # parameters and a mutable default BY HAND that this job catches in seconds.
-    # Bug-finding rules only (F/B/ARG) -- see the rationale in pyproject.toml.
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: pip
-
-      - name: Install ruff
-        run: pip install ruff
+          pip install -e ".[test,classify]" ruff build
 
       - name: Lint
+        # bug-finding rules only (F/B/ARG); see the rationale in pyproject.toml
         run: ruff check alienist/ tests/
 
-  package:
-    # Builds a wheel and smoke-tests the INSTALLED package (not an editable
-    # install). This is the only job that can catch missing package data:
-    # the calibrated _calibration.json must ship in the wheel, otherwise
-    # installed builds silently score with the uncalibrated defaults.
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
+      - name: Test
+        # the full suite, DIAMOND- and sourmash-gated tests included; the
+        # coverage floor is the one measured with those tools present
+        run: python -m pytest -q --cov=alienist --cov-report=term-missing --cov-fail-under=75
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Build wheel and sdist
-        run: |
-          python -m pip install --upgrade pip build
-          python -m build
-
-      - name: Install wheel and smoke-test outside the repo
+      - name: Build wheel and smoke-test the installed package
+        if: matrix.python-version == '3.12'
         # cd out of the repo so `import alienist` resolves to the installed
-        # wheel, not the source tree.
+        # wheel, not the source tree. The calibrated _calibration.json must
+        # ship in the wheel, otherwise installed builds silently score with
+        # the uncalibrated defaults.
         run: |
+          python -m build
           pip install dist/*.whl
           cd "$RUNNER_TEMP"
           python - <<'EOF'
@@ -102,35 +78,3 @@ jobs:
           assert gf.STAT_PARAMS['region_mobility_bonus'] == 0.25, gf.STAT_PARAMS
           print('installed-package smoke OK, version', alienist.__version__)
           EOF
-
-  integration:
-    # Exercises the two-pass `screen` workflow against a real DIAMOND binary.
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install DIAMOND
-        run: |
-          DIAMOND_VERSION=v2.1.9
-          wget -q https://github.com/bbuchfink/diamond/releases/download/${DIAMOND_VERSION}/diamond-linux64.tar.gz
-          tar xzf diamond-linux64.tar.gz
-          sudo mv diamond /usr/local/bin/
-          diamond version
-
-      - name: Install package and test dependencies (with the classify extra)
-        # sourmash from the classify extra so the nucleotide-layer end-to-end
-        # tests run somewhere in CI rather than always skipping
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[test,classify]"
-
-      - name: Run full test suite (including two-pass integration)
-        # With a real DIAMOND and sourmash the align/build/cluster/screen and
-        # classify paths are exercised too, so this job carries a higher floor
-        # than the no-DIAMOND `test` job (~83% measured locally with DIAMOND).
-        run: python -m pytest -q --cov=alienist --cov-report=term-missing --cov-fail-under=75

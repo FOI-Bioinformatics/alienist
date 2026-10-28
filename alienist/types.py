@@ -56,7 +56,7 @@ class DiamondHit(TypedDict):
     qseq: str
 
 
-#: the evidence kinds the region caller fuses; `parse` produces all five
+#: the evidence kinds the region caller fuses; `parse` produces all six
 EvidenceType = Literal['insertion', 'conflict', 'composition', 'unassigned',
                        'mobility', 'foreign_contig']
 

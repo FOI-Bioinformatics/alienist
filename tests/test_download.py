@@ -374,3 +374,179 @@ def test_next_step_hint_covers_every_build_kind(tmp_path, caplog):
     text = '\n'.join(r.message for r in caplog.records)
     assert 'alienist build' in text and 'alienist parse' in text
     assert 'uniref_metadata' in text and 'metadata_format tsv' in text and 'classify' in text
+
+
+# ---- audit 2026-10-28, B1/B2: resume validation and sticky partials --------
+
+class _VersionedHandler(_RangeHandler):
+    """A server whose file can change between runs (a rolling UniProt release):
+    answers HEAD with Content-Length/ETag/Last-Modified, honours If-Range, and
+    returns 416 for a range at or past the end like a real server."""
+    payload = PAYLOAD
+    etag = '"v1"'
+    last_modified = 'Mon, 01 Jan 2024 00:00:00 GMT'
+
+    def _identity_headers(self):
+        self.send_header('Content-Length', str(len(self.payload)))
+        self.send_header('ETag', self.etag)
+        self.send_header('Last-Modified', self.last_modified)
+
+    def do_HEAD(self):
+        self.send_response(200)
+        self._identity_headers()
+        self.end_headers()
+
+    def do_GET(self):
+        data = self.payload
+        rng = self.headers.get('Range')
+        if_range = self.headers.get('If-Range')
+        if rng and rng.startswith('bytes=') and (if_range is None or if_range == self.etag):
+            start = int(rng.split('=', 1)[1].split('-')[0])
+            if start >= len(data):
+                self.send_response(416)
+                self.send_header('Content-Range', f'bytes */{len(data)}')
+                self.end_headers()
+                return
+            chunk = data[start:]
+            self.send_response(206)
+            self.send_header('Content-Range', f'bytes {start}-{len(data) - 1}/{len(data)}')
+            self.send_header('Content-Length', str(len(chunk)))
+            self.end_headers()
+            self.wfile.write(chunk)
+        else:
+            self.send_response(200)
+            self._identity_headers()
+            self.end_headers()
+            self.wfile.write(data)
+
+
+NEW_PAYLOAD = b'next-release-content-' * 600   # 12600 bytes, a different file
+
+
+@pytest.fixture
+def versioned():
+    _VersionedHandler.payload = PAYLOAD
+    _VersionedHandler.etag = '"v1"'
+    _VersionedHandler.last_modified = 'Mon, 01 Jan 2024 00:00:00 GMT'
+    httpd, url = _serve(_VersionedHandler)
+    yield url
+    httpd.shutdown(); httpd.server_close()
+
+
+def _stdlib_only(monkeypatch):
+    monkeypatch.setattr(dl, '_external_downloader_cmd', lambda url, part: None)
+
+
+def _publish_new_release():
+    _VersionedHandler.payload = NEW_PAYLOAD
+    _VersionedHandler.etag = '"v2"'
+    _VersionedHandler.last_modified = 'Tue, 02 Jan 2024 00:00:00 GMT'
+
+
+def test_resume_is_restarted_when_the_upstream_file_changed(versioned, tmp_path, monkeypatch, caplog):
+    """A partial from release N must not be continued with the bytes of release
+    N+1: the old code appended them (the server answers 206 regardless) and the
+    size check passed, so a corrupt file of exactly the right size was saved."""
+    import logging
+    _stdlib_only(monkeypatch)
+    dest = tmp_path / 'data.bin'
+    part = tmp_path / 'data.bin.part'
+    # a transfer of release 1 that stopped after 4000 bytes, with its record
+    dl._write_part_meta(str(part), versioned, dl._remote_identity(versioned))
+    part.write_bytes(PAYLOAD[:4000])
+    _publish_new_release()
+    with caplog.at_level(logging.WARNING):
+        dl._download_file(versioned, str(dest))
+    assert dest.read_bytes() == NEW_PAYLOAD
+    assert any('upstream file changed' in r.message for r in caplog.records)
+    assert not part.exists() and not os.path.exists(str(part) + '.json')
+
+
+def test_resume_continues_an_unchanged_upstream_file(versioned, tmp_path, monkeypatch):
+    _stdlib_only(monkeypatch)
+    dest = tmp_path / 'data.bin'
+    part = tmp_path / 'data.bin.part'
+    dl._write_part_meta(str(part), versioned, dl._remote_identity(versioned))
+    part.write_bytes(PAYLOAD[:4000])
+    dl._download_file(versioned, str(dest))
+    assert dest.read_bytes() == PAYLOAD
+
+
+def test_if_range_makes_the_server_refuse_a_stale_append(versioned, tmp_path):
+    """Even without the HEAD validation, the urllib path sends If-Range with the
+    recorded ETag; a changed file comes back as a full 200 and is restarted."""
+    part = tmp_path / 'data.bin.part'
+    part.write_bytes(PAYLOAD[:4000])
+    _publish_new_release()
+    dl._urllib_download(versioned, str(part), if_range='"v1"')
+    assert part.read_bytes() == NEW_PAYLOAD
+
+
+def test_partial_without_a_record_is_not_trusted(versioned, tmp_path, monkeypatch, caplog):
+    import logging
+    _stdlib_only(monkeypatch)
+    dest = tmp_path / 'data.bin'
+    (tmp_path / 'data.bin.part').write_bytes(b'from an older alienist, origin unknown')
+    with caplog.at_level(logging.WARNING):
+        dl._download_file(versioned, str(dest))
+    assert dest.read_bytes() == PAYLOAD
+    assert any('no record of the upstream file' in r.message for r in caplog.records)
+
+
+def test_a_complete_partial_is_verified_and_renamed_not_416(versioned, tmp_path, monkeypatch):
+    """A kill between the end of the transfer and the rename left a complete
+    .part; the next run asked for bytes=<size>- and got 416 five times, then
+    failed, on every run until the file was deleted by hand."""
+    _stdlib_only(monkeypatch)
+    monkeypatch.setattr(dl.time, 'sleep', lambda s: None)
+    dest = tmp_path / 'data.bin'
+    part = tmp_path / 'data.bin.part'
+    dl._write_part_meta(str(part), versioned, dl._remote_identity(versioned))
+    part.write_bytes(PAYLOAD)
+    dl._download_file(versioned, str(dest))
+    assert dest.read_bytes() == PAYLOAD and not part.exists()
+
+
+def test_urllib_restarts_on_416(versioned, tmp_path, monkeypatch):
+    monkeypatch.setattr(dl.time, 'sleep', lambda s: None)
+    part = tmp_path / 'data.bin.part'
+    part.write_bytes(b'x' * (len(PAYLOAD) + 10))     # past the end of the upstream file
+    dl._urllib_download(versioned, str(part))
+    assert part.read_bytes() == PAYLOAD
+
+
+def test_checksum_mismatch_removes_the_partial(versioned, tmp_path, monkeypatch):
+    """The bad .part used to stay, so every later run resumed it (416) or
+    re-hashed the same bytes and failed again; only --force escaped."""
+    _stdlib_only(monkeypatch)
+    dest = tmp_path / 'data.bin'
+    with pytest.raises(IOError, match='checksum mismatch'):
+        dl._download_file(versioned, str(dest), expected_sha256='0' * 64)
+    assert not (tmp_path / 'data.bin.part').exists()
+    assert not (tmp_path / 'data.bin.part.json').exists()
+
+
+def test_download_records_the_upstream_identity(versioned, tmp_path, monkeypatch):
+    import json
+    _stdlib_only(monkeypatch)
+    dest = tmp_path / 'data.bin'
+    dl._download_file(versioned, str(dest))
+    info = json.load(open(str(dest) + '.provenance.json'))
+    assert info['etag'] == '"v1"' and info['last_modified'].startswith('Mon')
+
+
+def test_part_is_resumable_rules(tmp_path):
+    part = tmp_path / 'x.part'
+    part.write_bytes(b'12345')
+    url = 'http://h/x'
+    assert dl._part_is_resumable(str(part), url, None)[0] is False      # no record
+    dl._write_part_meta(str(part), url, {'size': 10, 'etag': 'a', 'last_modified': None})
+    assert dl._part_is_resumable(str(part), url, None) == (True, None, False)   # cannot validate
+    assert dl._part_is_resumable(str(part), url, {'size': 10, 'etag': 'a'}) == (True, None, False)
+    assert dl._part_is_resumable(str(part), url, {'size': 5, 'etag': 'a'})[2] is False  # size changed
+    assert dl._part_is_resumable(str(part), url, {'size': 10, 'etag': 'b'})[0] is False
+    assert dl._part_is_resumable(str(part), 'http://h/y', None)[0] is False
+    dl._write_part_meta(str(part), url, {'size': 5, 'etag': 'a'})
+    assert dl._part_is_resumable(str(part), url, {'size': 5, 'etag': 'a'}) == (True, None, True)
+    part.write_bytes(b'123456')
+    assert 'larger' in dl._part_is_resumable(str(part), url, {'size': 5, 'etag': 'a'})[1]

@@ -97,9 +97,16 @@ higher values add serialisation cost without further gain.
 **UniRef option**: UniRef (UniRef100/90/50) is pre-clustered UniProt and a ready-made
 reduced database for the fast pass of `screen` (an alternative to running `cluster`
 on TrEMBL). UniRef ships FASTA/XML rather than `.dat`, so `uniref_metadata` converts
-a UniRef FASTA into the TSV metadata `parse` accepts. UniRef taxonomy is the cluster's
-common (LCA) taxon, so genus/family labels reflect that rank -- UniRef90 stays
-specific, UniRef50 is coarser.
+a UniRef FASTA into the TSV metadata `parse` accepts. The lineage it writes follows
+the UniProt OC convention (ends at the genus; the species and below are dropped) so
+`parse`'s positional family/genus rule reads the right ranks, and it adds `family`/
+`genus` columns resolved by true rank, which `parse` prefers (`rank_family`/
+`rank_genus` entry keys; an empty value is "unresolved", the `no_fam`/`no_genus`
+placeholder, and `families_differ` never counts a placeholder as a mismatch). UniRef
+taxonomy is the cluster's common (LCA) taxon, so a cluster can have no genus or even
+no family -- UniRef90 stays specific, UniRef50 is coarser. `taxonomic_distance`
+returns None (no evidence, signal dropped) when one lineage is an ancestor of the
+other or empty, rather than scoring the depth difference as distance.
 
 ## External Dependencies
 
@@ -159,6 +166,11 @@ Per run, written to `<output>/<basename>.*`:
 - `.region_taxonomy.tsv` - only with `alienist classify` (or `screen --sourmash_db`):
   per-flagged-region sourmash best-match organism, containment, and a `host_relation`
   (foreign/host) flag - the nucleotide identity for foreign DNA with no protein hit.
+  The relation compares the match's genus (first name token that is not an
+  accession, a rank/qualifier word or a viral word) with the dominant organism's;
+  a phage/virus match is always foreign (phage are named after their host); a
+  name with no recognisable genus is blank. Regions with identical sequence are
+  sketched once (sourmash names outputs by md5).
   `--sourmash_db` accepts several databases at once; the recommended pair is GTDB R226
   (bacteria/archaea, scaled=1000) + NCBI-viruses 2025.01 (phage, scaled=50, use
   `--scaled 50`), since islands are often prophage. Download URLs are in
@@ -175,10 +187,10 @@ tiling + coordinate remap), an alternative to the exhaustive default.
 ## Testing
 
 A pytest suite lives in `tests/`. Run with `python -m pytest`. CI
-(`.github/workflows/ci.yml`) runs on pull requests only: the non-DIAMOND tests on
-Python 3.13, an `integration` job that installs DIAMOND and runs the whole suite on
-3.12, ruff, and a wheel build with an installed-package smoke test. The macOS spawn
-path is not run in CI; run the suite locally on macOS before a release.
+(`.github/workflows/ci.yml`) runs on pull requests only, as one job on Python 3.12
+and 3.13: ruff, then the whole suite with DIAMOND and sourmash installed (coverage
+floor 75), and on 3.12 a wheel build with an installed-package smoke test. The macOS
+spawn path is not run in CI; run the suite locally on macOS before a release.
 
 - `tests/_synth.py` - shared, deterministic (LCG-seeded) builder for synthetic
   sequences: proteins, GC-controllable synonymous back-translation, non-coding DNA,

@@ -8,7 +8,6 @@ import sqlite3
 import json
 import ast
 from Bio import SwissProt
-from Bio import SeqIO
 from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import dataclass
@@ -320,6 +319,25 @@ def _assign_winners_for_contig(args_tuple):
 
 
 ##### Functions to get family/genus from a taxid (single) or taxids (dict/array)
+# Placeholders for a family/genus that could not be resolved: a lineage too
+# short to hold one, or (UniRef) a cluster whose common taxon sits above that
+# rank. A placeholder never counts as a family *mismatch* (see families_differ).
+UNRESOLVED_FAMILY = 'no_fam'
+UNRESOLVED_GENUS = 'no_genus'
+
+
+def families_differ(family_a, family_b):
+    """True when two resolved families are different. An unresolved placeholder
+    on either side is no evidence of a mismatch, so it never calls foreign: a
+    UniRef50 donor whose cluster is resolved only to an order may be the host's
+    own family, unresolved."""
+    if not family_a or not family_b:
+        return False
+    if family_a == UNRESOLVED_FAMILY or family_b == UNRESOLVED_FAMILY:
+        return False
+    return family_a != family_b
+
+
 def get_family_genus_from_taxids_input(ctx,input_taxids,return_dict_keys=False,input_is_single=False):
     #
     # Input: a list/set/dict of taxids. If a dictionary is supplied with "return_dict_keys" then the output will have the "value" from the input output in the return as "value"
@@ -336,12 +354,22 @@ def get_family_genus_from_taxids_input(ctx,input_taxids,return_dict_keys=False,i
     for taxid in input_taxids:
         # copy: the stored lineage is shared via taxids_sID_entry, and appending
         # the placeholder in place would corrupt it for every later reader
-        lineage = list(ctx.taxids_sID_entry[taxid]['organism_classification'])
-        if len(lineage) < 1: lineage = ['no_fam','no_genus']
-        if len(lineage) < 2: lineage.append('no_genus')
+        entry = ctx.taxids_sID_entry[taxid]
+        lineage = list(entry['organism_classification'])
+        if len(lineage) < 1: lineage = [UNRESOLVED_FAMILY, UNRESOLVED_GENUS]
+        if len(lineage) < 2: lineage.append(UNRESOLVED_GENUS)
         # positional default (last two lineage entries)
         genus = lineage[-1]
         family = lineage[-2]
+        # rank-resolved labels carried by the metadata itself (the family/genus
+        # columns uniref_metadata writes from a taxdump). They beat the positional
+        # guess, which assumes the lineage ends at the genus; an empty value means
+        # the taxon (a cluster's common ancestor) sits above that rank, which is
+        # "unresolved", not whatever name happens to sit in that slot.
+        if 'rank_family' in entry:
+            family = entry['rank_family'] or UNRESOLVED_FAMILY
+        if 'rank_genus' in entry:
+            genus = entry['rank_genus'] or UNRESOLVED_GENUS
         # rank-aware override when a taxdump is loaded: resolve the true family/genus
         # by rank, falling back to the positional value if the rank is undefined.
         if ctx.taxonomy_db is not None:
@@ -718,11 +746,13 @@ def _load_metadata_dat(swissprot_db_file, swissprot_ids_to_import):
             swissprot_ids_not_imported.add(sID)
             continue
 
-        # check if this swissprot id was already added
+        # check if this swissprot id was already added. Raise like the other
+        # loaders: this used to `return 1`, which main() then took for the
+        # metadata dict and died on with a TypeError traceback
         if sID in swissprot_data:
-            print('WARNING: already had an entry for swissprot entry_name (ID) '+sID+'. This is not expected')
-            print('Terminating!')
-            return 1
+            swissdb_fo_raw.close()
+            raise MetadataError(f'duplicate entry_name {sID!r} in {swissprot_db_file}; '
+                                'entry names must be unique (is the file a concatenation?)')
 
         # save only the fields used downstream
         swissprot_data[sID] = {
@@ -812,6 +842,13 @@ def _load_metadata_tsv(swissprot_db_file, swissprot_ids_to_import):
                 'sequence_length': sequence_length,
                 'description': desc
             }
+            # optional rank-resolved family/genus (uniref_metadata --taxdump).
+            # Present-but-empty is meaningful (unresolved at that rank), so the
+            # key is set whenever the column exists.
+            for rank_col, key in (('family', 'rank_family'), ('genus', 'rank_genus')):
+                if rank_col in col_idx:
+                    idx = col_idx[rank_col]
+                    swissprot_data[sID][key] = fields[idx].strip() if idx < len(fields) else ''
     finally:
         tsv_fo.close()
     print(f'Imported {len(swissprot_data)} entries from TSV metadata, skipped {num_ids_not_imported} without alignments')
@@ -1148,6 +1185,11 @@ def build_assignment_outputs(ctx, ctgs_organisms_assignments_data, lineages_data
                 continue
             donor_lineage = ctg_family_lineage.get(fam) or []
             tax_dist = global_functions.taxonomic_distance(host_lineage, donor_lineage) if donor_lineage else None
+            # an unresolved family whose lineage does not diverge from the host's
+            # (an ancestor, or no lineage at all) is no evidence of a second
+            # organism: skip it rather than emit a "conflict" with the host
+            if tax_dist is None and not families_differ(fam, host_family):
+                continue
             for rangee in franges:
                 region_features.append({'contig': ctg, 'start': rangee[0], 'end': rangee[-1],
                                         'etype': 'conflict', 'tax_distance': tax_dist,
@@ -1210,9 +1252,9 @@ def build_assignment_outputs(ctx, ctgs_organisms_assignments_data, lineages_data
                         # taxid absent from the taxdump: fail OPEN to the positional
                         # family comparison rather than silently calling it native,
                         # so adding a taxdump never reduces sensitivity.
-                        ins_and_target_different_family = (ins_family != target_family)
+                        ins_and_target_different_family = families_differ(ins_family, target_family)
                 else:
-                    ins_and_target_different_family = (ins_family != target_family)
+                    ins_and_target_different_family = families_differ(ins_family, target_family)
                 #
                 qname = INS['insertion_data']['qname'] # query name of insertion loci
                 # drift-free query span of the inserted ELEMENT. The donor HSP's own
@@ -1281,7 +1323,8 @@ def build_assignment_outputs(ctx, ctgs_organisms_assignments_data, lineages_data
                             ins_and_target_different_family,divergence_rank,foreign_call,
                             ident,alen_AA,alen_nucl,
                             ins_gc,host_gc,gc_dev,tetra_out,
-                            tax_distance,confidence,call,n_signals,evidence,mobility,tsd,codon_bias ]
+                            tax_distance if tax_distance is not None else '',
+                            confidence,call,n_signals,evidence,mobility,tsd,codon_bias ]
 
                 ins_rows.append(list(writeArr))
                 # accumulate for run-summary insertion ranking
@@ -1528,8 +1571,17 @@ def detect_insertions_deletions(ctx, ctgs_organisms_assignments_data,
                         ins_qstart = ins_range[1]['content_start']
                         ins_qend = ins_range[1]['content_end']
                         if qname in query_sequences and 0 < ins_qstart <= ins_qend <= len(query_sequences[qname]):
-                            host_seq = query_sequences[qname]
-                            ins_seq = host_seq[ins_qstart-1:ins_qend]
+                            contig_seq = str(query_sequences[qname])
+                            ins_seq = contig_seq[ins_qstart-1:ins_qend]
+                            # leave-one-out host: the contig WITHOUT the insert. With
+                            # the insert left in, it shaped its own background (the
+                            # host GC, the host tetranucleotide profile and the chunk
+                            # null all contained it), which deflated the signal most
+                            # on short contigs and large islands -- a 5 kb insert in
+                            # a 200 kb contig scored z 0.07 against itself and 0.52
+                            # against the rest of the contig. Same principle as the
+                            # leave-one-out z of the composition scan.
+                            host_seq = contig_seq[:ins_qstart-1] + contig_seq[ins_qend:]
                             tmp_save['host_gc'] = global_functions.gc_content(host_seq)
                             # an insert with no unambiguous base (an assembly gap) has no GC
                             # content; leaving the signal absent drops it from the confidence
@@ -1625,7 +1677,7 @@ def load_query_sequences(fasta_query_file):
         return query_sequences
     print('Loading query FASTA for GC content analysis...',flush=True)
     num_dup_query_ids = 0
-    for record in SeqIO.parse(fasta_query_file, 'fasta'):
+    for record in global_functions.iter_fasta_records(fasta_query_file):
         if record.id in query_sequences:
             num_dup_query_ids += 1
         query_sequences[record.id] = record.seq
@@ -1839,8 +1891,14 @@ def run_composition_scan(path, output_basename, query_sequences, diamond_idx_hit
     # the pool: they cannot be anomalous but would inflate the correction's n
     # on N-rich assemblies, making it needlessly conservative.
     testable_windows = [w for w in pooled if w.get('reason') != 'too_many_n']
+    # --composition_zthreshold is a |z|; the dias score is 0-3 points, so the
+    # threshold is mapped onto the same scale (2.5 -> 2 points) rather than
+    # compared across units
+    z_secondary = settings.zthreshold
+    if z_secondary is not None and settings.score == 'dias':
+        z_secondary = abs(global_functions._dias_score(z_secondary))
     global_functions.fdr_label_windows(testable_windows, fdr=settings.fdr,
-                                       z_secondary=settings.zthreshold)
+                                       z_secondary=z_secondary)
     for w in pooled:
         if w.get('reason') == 'too_many_n':
             w['q_value'] = ''
@@ -1865,9 +1923,12 @@ def run_composition_scan(path, output_basename, query_sequences, diamond_idx_hit
             loci = global_functions.merge_intervals(foreign_loci.get(ctg, []))
             mob_loci = global_functions.merge_intervals(mobility_loci.get(ctg, []))
             protein_cov = global_functions.merge_intervals(ctg_protein_ranges.get(ctg, []))
+            loci_ends = global_functions.interval_ends(loci)
+            mob_ends = global_functions.interval_ends(mob_loci)
+            cov_ends = global_functions.interval_ends(protein_cov)
             for w in windows:
-                overlaps = global_functions.overlaps_any(loci, w['start'], w['end'])
-                mob = global_functions.overlaps_any(mob_loci, w['start'], w['end'])
+                overlaps = global_functions.overlaps_any(loci, w['start'], w['end'], loci_ends)
+                mob = global_functions.overlaps_any(mob_loci, w['start'], w['end'], mob_ends)
                 if not w['anomalous']:
                     tier = 'background'
                 elif overlaps or mob:
@@ -1881,7 +1942,7 @@ def run_composition_scan(path, output_basename, query_sequences, diamond_idx_hit
                 # an anomalous window is a candidate-region feature (protein-independent);
                 # tag it 'unassigned' when no protein hit covers it (reference-bias signal)
                 if w['anomalous']:
-                    covered = global_functions.overlaps_any(protein_cov, w['start'], w['end'])
+                    covered = global_functions.overlaps_any(protein_cov, w['start'], w['end'], cov_ends)
                     region_features.append({'contig': ctg, 'start': w['start'], 'end': w['end'],
                                             'etype': 'composition' if covered else 'unassigned',
                                             'gc_z': w['gc_z'], 'tetra_z': w['tetra_z']})
@@ -1903,7 +1964,7 @@ def add_foreign_contig_features(region_features, outputs):
     genome_lineage = outputs.genome_family_lineage.get(genome_family) or []
     for ctg, host in outputs.ctg_host_info.items():
         host_family = host.get('family')
-        if not host_family or host_family == genome_family:
+        if not families_differ(host_family, genome_family):
             continue
         # only trust a confident assignment (a nearest-relative guess is unreliable)
         if (host.get('confidence') or '').lower() == 'low':

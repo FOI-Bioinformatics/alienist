@@ -75,18 +75,29 @@ class Taxonomy:
                 break
             current = nxt
 
-    def lineage_names(self, taxid, trim=DEFAULT_TRIM_NAMES):
+    def lineage_names(self, taxid, trim=DEFAULT_TRIM_NAMES, drop_species=False):
         """Scientific-name lineage root->leaf (including the leaf taxon).
 
         High-level placeholder nodes in `trim` (root, cellular organisms) are
-        dropped. Returns [] if the taxid is unknown."""
+        dropped. With `drop_species`, the species node and everything below it
+        (subspecies, strain, isolate ...) are dropped too, which is the UniProt
+        OC-line convention: the lineage then ends at the genus, so the positional
+        family/genus rule in `parse` (lineage[-2]/lineage[-1]) reads the ranks it
+        expects. A taxon above species level is unaffected. Returns [] if the
+        taxid is unknown."""
         chain = []
-        for tid, _rk in self._ancestors(taxid):
+        for tid, rk in self._ancestors(taxid):
             name = self.names.get(tid)
             if name and name not in trim:
-                chain.append(name)
+                chain.append((name, rk))
+        if drop_species:
+            # chain runs leaf -> root: cut at the species node (inclusive)
+            for i, (_name, rk) in enumerate(chain):
+                if rk == 'species':
+                    chain = chain[i + 1:]
+                    break
         chain.reverse()
-        return chain
+        return [name for name, _rk in chain]
 
     def rank_ancestor(self, taxid, want_rank):
         """Return the ancestor taxid at want_rank, or None if absent."""
