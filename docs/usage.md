@@ -26,7 +26,11 @@ alienist download gtdb     -o ~/alienist_db          # sourmash DB, no build nee
   `.dat` file, the SQLite metadata (`<name>.sql`).
 - `uniref90` / `uniref50`: build the TSV metadata. UniRef lineage is resolved from
   an NCBI taxdump; supply one with `--taxdump <dir>` or let it be fetched
-  automatically.
+  automatically. The lineage follows the UniProt OC convention (it ends at the
+  genus) and the TSV carries `family` and `genus` columns resolved by true rank,
+  which `parse` prefers over its positional guess. A cluster whose common taxon
+  sits above the family (common in UniRef50) gets an unresolved family, which is
+  never counted as a family mismatch.
 - `taxdump`: extract `nodes.dmp` and `names.dmp` into `<output>/taxdump`.
 - `gtdb` / `ncbi-viruses`: these are already sourmash databases; nothing is built.
 

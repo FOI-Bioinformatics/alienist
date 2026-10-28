@@ -97,9 +97,16 @@ higher values add serialisation cost without further gain.
 **UniRef option**: UniRef (UniRef100/90/50) is pre-clustered UniProt and a ready-made
 reduced database for the fast pass of `screen` (an alternative to running `cluster`
 on TrEMBL). UniRef ships FASTA/XML rather than `.dat`, so `uniref_metadata` converts
-a UniRef FASTA into the TSV metadata `parse` accepts. UniRef taxonomy is the cluster's
-common (LCA) taxon, so genus/family labels reflect that rank -- UniRef90 stays
-specific, UniRef50 is coarser.
+a UniRef FASTA into the TSV metadata `parse` accepts. The lineage it writes follows
+the UniProt OC convention (ends at the genus; the species and below are dropped) so
+`parse`'s positional family/genus rule reads the right ranks, and it adds `family`/
+`genus` columns resolved by true rank, which `parse` prefers (`rank_family`/
+`rank_genus` entry keys; an empty value is "unresolved", the `no_fam`/`no_genus`
+placeholder, and `families_differ` never counts a placeholder as a mismatch). UniRef
+taxonomy is the cluster's common (LCA) taxon, so a cluster can have no genus or even
+no family -- UniRef90 stays specific, UniRef50 is coarser. `taxonomic_distance`
+returns None (no evidence, signal dropped) when one lineage is an ancestor of the
+other or empty, rather than scoring the depth difference as distance.
 
 ## External Dependencies
 

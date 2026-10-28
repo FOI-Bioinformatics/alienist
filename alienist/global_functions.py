@@ -978,16 +978,28 @@ def lca_of_lineages(lineages):
 
 
 def taxonomic_distance(lineage_a, lineage_b) -> float | None:
-    """Distance in [0, 1] between two root->leaf lineages based on shared depth.
-    0 = identical lineage, ~1 = diverge at the root. Empty input -> 1.0."""
+    """Distance in [0, 1] between two root->leaf lineages based on where they
+    diverge: 0 = identical, ~1 = diverge at the root.
+
+    None means "no evidence" rather than "far apart": an empty lineage, or one
+    that is an ancestor of the other (a strict prefix). The second case is a
+    donor resolved only to a coarse taxon -- a UniRef50 cluster whose common
+    taxon is a phylum, a truncated OC line -- that may well be the host's own
+    lineage, unresolved. Scoring it by depth difference (the previous
+    `1 - shared/max(len)`) called every such donor distant (0.67 for a phylum
+    above a six-rank host), so an unresolved donor was treated as a foreign one.
+    Callers drop a None signal and renormalise the remaining weights."""
     if not lineage_a or not lineage_b:
-        return 1.0
+        return None
     shared = 0
     for a, b in zip(lineage_a, lineage_b):
         if a == b:
             shared += 1
         else:
             break
+    if shared == min(len(lineage_a), len(lineage_b)):
+        # identical, or one is an ancestor of the other
+        return 0.0 if len(lineage_a) == len(lineage_b) else None
     return round(1.0 - shared / max(len(lineage_a), len(lineage_b)), 4)
 
 

@@ -250,8 +250,21 @@ def test_taxdistance_early_divergence_is_high():
     assert d > 0.7
 
 
-def test_taxdistance_empty_is_one():
-    assert gf.taxonomic_distance([], ['A']) == 1.0
+def test_taxdistance_empty_is_no_evidence():
+    # an empty lineage is unknown, not "far apart": None drops the signal
+    assert gf.taxonomic_distance([], ['A']) is None
+    assert gf.taxonomic_distance(['A'], []) is None
+
+
+def test_taxdistance_ancestor_is_no_evidence():
+    # a UniRef50 cluster resolved only to the phylum is not a distant donor:
+    # it may be the host's own lineage, unresolved. The old depth formula gave 0.67.
+    host = ['Bacteria', 'Pseudomonadota', 'Gammaproteobacteria', 'Enterobacterales',
+            'Enterobacteriaceae', 'Escherichia']
+    assert gf.taxonomic_distance(host, host[:2]) is None
+    assert gf.taxonomic_distance(host[:2], host) is None
+    # a lineage that truly diverges at the phylum still scores high
+    assert gf.taxonomic_distance(host, ['Bacteria', 'Bacillota']) > 0.7
 
 
 # ---- insertion_confidence -------------------------------------------------

@@ -7,7 +7,7 @@ not ship a `.dat` file, so the SwissProt metadata builder cannot ingest it. This
 helper reads a UniRef FASTA and writes the generic TSV metadata that `parse`
 accepts (`--metadata_format tsv`):
 
-    id	taxonomy_id	organism	organism_classification	sequence_length
+    id	taxonomy_id	organism	organism_classification	sequence_length	protein_name	family	genus
 
 A UniRef FASTA header looks like:
 
@@ -18,10 +18,19 @@ length come straight from the file. The full lineage (organism_classification)
 is NOT in UniRef, so it is resolved from an NCBI taxonomy dump (nodes.dmp +
 names.dmp from taxdump.tar.gz) when one is supplied with --taxdump.
 
+The lineage follows the UniProt OC-line convention (it ends at the genus: the
+species node and everything below it are dropped), because `parse` without a
+taxdump reads family and genus positionally from its last two entries. A
+leaf-inclusive lineage put the species in the "genus" slot and the genus in the
+"family" slot, so two clusters of one species (E. coli vs E. coli K-12) looked
+like a cross-family conflict. The `family` and `genus` columns carry the names
+resolved by true rank from the taxdump (empty when the cluster's common taxon sits
+above that rank); `parse` prefers them over the positional guess.
+
 Caveat: UniRef taxonomy is the *common (LCA) taxon* of the cluster, which may be
-coarser than a species. Alienist derives the genus/family labels from the tail of
-the lineage, so for UniRef those labels reflect the cluster's common-taxon rank.
-UniRef90 keeps this specific; UniRef50 can be much coarser.
+coarser than a species, so a cluster can have no genus or even no family.
+UniRef90 keeps this specific; UniRef50 can be much coarser. An unresolved family
+is reported as such and never counted as a family mismatch.
 """
 
 import argparse
@@ -81,14 +90,28 @@ def load_taxonomy(taxdump_dir):
     """Load NCBI nodes.dmp + names.dmp into (parent: {taxid:parent}, names: {taxid:scientific_name}).
 
     Thin wrapper over alienist.taxonomy.Taxonomy.load (shared with parse) kept for
-    backward compatibility; returns just the parent/names maps this builder uses."""
+    backward compatibility; returns just the parent/names maps. main() uses the
+    full Taxonomy (with ranks) so it can cut the lineage at the species and
+    resolve family/genus by rank."""
     tax = taxonomy_module.Taxonomy.load(taxdump_dir)
     return tax.parent, tax.names
 
 
-def lineage_for(taxid, parent, names):
-    """Return the scientific-name lineage root->leaf (including the leaf taxon)."""
-    return taxonomy_module.Taxonomy(parent, {}, names).lineage_names(taxid, trim=_TRIM_NAMES)
+def lineage_for(taxid, parent, names, rank=None):
+    """Scientific-name lineage root->genus in the UniProt OC-line convention.
+
+    With a `rank` map the species node and everything below it are dropped (see
+    the module docstring); without one (the legacy two-map call) no rank is
+    known and the leaf is kept."""
+    tax = taxonomy_module.Taxonomy(parent, rank or {}, names)
+    return tax.lineage_names(taxid, trim=_TRIM_NAMES, drop_species=rank is not None)
+
+
+def rank_labels(taxid, tax):
+    """(family, genus) names of a taxid resolved by true rank, '' where the
+    taxon (a UniRef cluster's common ancestor) sits above that rank."""
+    return (tax.name_at_rank(taxid, 'family') or '',
+            tax.name_at_rank(taxid, 'genus') or '')
 
 
 def main(argv=None):
@@ -105,18 +128,18 @@ def main(argv=None):
         return 1
 
     ## load taxonomy if provided
-    parent = names = None
+    tax = None
     if args.taxdump is not None:
         if not os.path.isdir(args.taxdump):
             log.error(f'--taxdump must be a directory containing nodes.dmp and names.dmp: {args.taxdump}')
             return 1
         log.info('Loading NCBI taxonomy (nodes.dmp + names.dmp)...')
         try:
-            parent, names = load_taxonomy(args.taxdump)
+            tax = taxonomy_module.Taxonomy.load(args.taxdump)
         except FileNotFoundError as e:
             log.error(str(e))
             return 1
-        log.info(f'Loaded {len(parent)} taxonomy nodes')
+        log.info(f'Loaded {len(tax.parent)} taxonomy nodes')
     else:
         log.warning('No --taxdump provided: organism_classification will contain only the organism name; '
                     'family/genus-based foreign detection will be degraded')
@@ -130,7 +153,13 @@ def main(argv=None):
     # truncated TSV that parse would read without complaint
     tmp_output = args.output + '.tmp'
     with open(tmp_output, 'w') as out:
-        out.write('\t'.join(['id', 'taxonomy_id', 'organism', 'organism_classification', 'sequence_length', 'protein_name']) + '\n')
+        columns = ['id', 'taxonomy_id', 'organism', 'organism_classification',
+                   'sequence_length', 'protein_name']
+        # rank-resolved labels are only meaningful with a taxdump; without one the
+        # columns are left out so parse falls back to its positional rule
+        if tax is not None:
+            columns += ['family', 'genus']
+        out.write('\t'.join(columns) + '\n')
         with global_functions.open_maybe_gzip(args.input) as fin:
             for record in SeqIO.parse(fin, 'fasta'):
                 meta = parse_uniref_header(record.description)
@@ -138,24 +167,30 @@ def main(argv=None):
                     num_skipped += 1
                     continue
 
-                if parent is not None and meta['taxid']:
-                    lineage = lineage_for(meta['taxid'], parent, names)
+                family = genus = ''
+                if tax is not None and meta['taxid']:
+                    lineage = tax.lineage_names(meta['taxid'], trim=_TRIM_NAMES, drop_species=True)
                     if not lineage:
                         lineage = [meta['organism']]
                         num_missing_lineage += 1
+                    else:
+                        family, genus = rank_labels(meta['taxid'], tax)
                 else:
                     lineage = [meta['organism']] if meta['organism'] else []
-                    if parent is not None:
+                    if tax is not None:
                         num_missing_lineage += 1
 
-                out.write('\t'.join([
+                fields = [
                     meta['id'],
                     str(meta['taxid']),
                     meta['organism'],
                     ';'.join(lineage),
                     str(len(record.seq)),
                     meta.get('description', ''),
-                ]) + '\n')
+                ]
+                if tax is not None:
+                    fields += [family, genus]
+                out.write('\t'.join(fields) + '\n')
                 num_written += 1
     os.replace(tmp_output, args.output)
 

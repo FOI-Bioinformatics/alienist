@@ -6,6 +6,28 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+- UniRef metadata no longer produces false cross-family calls without a taxdump
+  at parse time (audit A1). `uniref_metadata` wrote a leaf-inclusive lineage
+  (`...;Escherichia;Escherichia coli`) while `parse` reads family and genus
+  positionally from the last two entries, the UniProt OC convention that ends at
+  the genus; two clusters of one species (E. coli vs E. coli K-12) therefore sat
+  in different "families". The lineage now ends at the genus, and the TSV gains
+  `family`/`genus` columns resolved by true rank, which `parse` prefers over the
+  positional guess (optional columns; an existing TSV without them still loads).
+  A cluster whose common taxon sits above the family is reported as unresolved
+  (`no_fam`) and never counted as a family mismatch, so a UniRef50 donor resolved
+  only to an order is not called foreign on that ground.
+- `taxonomic_distance` treats an ancestor/descendant pair, or an empty lineage,
+  as no evidence (`None`, the signal is dropped and the remaining weights
+  renormalised) instead of scoring the depth difference as distance (audit A2):
+  a donor resolved only to a phylum scored 0.67 against a six-rank host and was
+  reported as a distant donor in `taxonomic_distance`, the insertion confidence
+  and the foreign-region features, even though it may be the host's own lineage,
+  unresolved. A lineage that truly diverges is scored as before. The `.ins.tsv`
+  `taxonomic_distance` cell is blank rather than `None` when it is dropped.
+  Golden outputs are byte-identical (their lineages all diverge or match).
+
 ## [1.9.0] - 2026-10-21
 
 ### Removed

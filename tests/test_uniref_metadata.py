@@ -70,8 +70,28 @@ def test_lineage_resolution(tmp_path):
     _write_taxdump(taxdir)
     parent, names = um.load_taxonomy(taxdir)
     lineage = um.lineage_for(562, parent, names)
-    # root is trimmed; ordered root -> leaf, leaf included
+    # legacy two-map call: no ranks known, so root is trimmed and the leaf kept
     assert lineage == ['Bacteria', 'Proteobacteria', 'Enterobacteriaceae', 'Escherichia', 'Escherichia coli']
+
+
+def test_lineage_follows_the_uniprot_oc_convention_with_ranks(tmp_path):
+    """With ranks the species and everything below it are dropped, so the lineage
+    ends at the genus like a UniProt OC line and parse's positional rule
+    (family = lineage[-2], genus = lineage[-1]) reads the right ranks. A
+    leaf-inclusive lineage put the species in the genus slot."""
+    from alienist import taxonomy as tm
+    taxdir = str(tmp_path)
+    _write_taxdump(taxdir)
+    tax = tm.Taxonomy.load(taxdir)
+    assert um.lineage_for(562, tax.parent, tax.names, tax.rank) == \
+        ['Bacteria', 'Proteobacteria', 'Enterobacteriaceae', 'Escherichia']
+    # a cluster whose common taxon is above species level is unaffected
+    assert um.lineage_for(543, tax.parent, tax.names, tax.rank) == \
+        ['Bacteria', 'Proteobacteria', 'Enterobacteriaceae']
+    # rank-resolved labels: '' above the rank
+    assert um.rank_labels(562, tax) == ('Enterobacteriaceae', 'Escherichia')
+    assert um.rank_labels(543, tax) == ('Enterobacteriaceae', '')
+    assert um.rank_labels(1224, tax) == ('', '')
 
 
 def test_end_to_end_tsv(tmp_path):
@@ -89,19 +109,56 @@ def test_end_to_end_tsv(tmp_path):
     assert r.returncode == 0, f'failed:\n{r.stderr}'
 
     lines = open(out_tsv).read().strip().splitlines()
-    assert lines[0].split('\t') == ['id', 'taxonomy_id', 'organism', 'organism_classification', 'sequence_length', 'protein_name']
+    assert lines[0].split('\t') == ['id', 'taxonomy_id', 'organism', 'organism_classification',
+                                    'sequence_length', 'protein_name', 'family', 'genus']
     rows = {ln.split('\t')[0]: ln.split('\t') for ln in lines[1:]}
 
     t1 = rows['UniRef90_TEST1']
     assert t1[1] == '562'
     assert t1[2] == 'Escherichia coli'
-    assert t1[3] == 'Bacteria;Proteobacteria;Enterobacteriaceae;Escherichia;Escherichia coli'
+    # OC-line convention: ends at the genus, species dropped
+    assert t1[3] == 'Bacteria;Proteobacteria;Enterobacteriaceae;Escherichia'
     assert t1[4] == '80'
+    assert t1[6:8] == ['Enterobacteriaceae', 'Escherichia']
 
     t2 = rows['UniRef90_TEST2']
     assert t2[1] == '1428'
-    assert t2[3] == 'Bacteria;Firmicutes;Bacillaceae;Bacillus;Bacillus thuringiensis'
+    assert t2[3] == 'Bacteria;Firmicutes;Bacillaceae;Bacillus'
     assert t2[4] == '40'
+    assert t2[6:8] == ['Bacillaceae', 'Bacillus']
+
+
+def test_tsv_rank_columns_reach_parse_and_an_unresolved_family_is_not_foreign(tmp_path):
+    """End to end into parse: the family/genus columns beat the positional guess,
+    and a cluster resolved only above the family (UniRef50) is 'no_fam', which
+    never counts as a family mismatch."""
+    from alienist import parse
+    work = str(tmp_path)
+    tsv = os.path.join(work, 'meta.tsv')
+    with open(tsv, 'w') as f:
+        f.write('\t'.join(['id', 'taxonomy_id', 'organism', 'organism_classification',
+                           'sequence_length', 'protein_name', 'family', 'genus']) + '\n')
+        # species-level cluster: lineage ends at genus, ranks resolved
+        f.write('\t'.join(['C1', '562', 'Escherichia coli',
+                           'Bacteria;Proteobacteria;Enterobacteriaceae;Escherichia', '80', 'p',
+                           'Enterobacteriaceae', 'Escherichia']) + '\n')
+        # phylum-level cluster: no family, no genus
+        f.write('\t'.join(['C2', '1224', 'Proteobacteria',
+                           'Bacteria;Proteobacteria', '90', 'q', '', '']) + '\n')
+    data = parse._load_metadata_tsv(tsv, {'C1', 'C2'})
+    assert data['C1']['rank_family'] == 'Enterobacteriaceae'
+    assert data['C2']['rank_family'] == '' and data['C2']['rank_genus'] == ''
+    ctx = parse.ParseContext(hits={}, identity_key='ident_protein', expected_ident=90,
+                             min_donor_ident=90, lca_margin=2.0,
+                             taxids_sID_entry={562: data['C1'], 1224: data['C2']},
+                             taxids_numBP_tot={}, taxid2organism={})
+    assert parse.get_family_genus_from_taxids_input(ctx, 562, input_is_single=True) == \
+        ('Enterobacteriaceae', 'Escherichia')
+    # the positional rule would have said family='Bacteria', genus='Proteobacteria'
+    assert parse.get_family_genus_from_taxids_input(ctx, 1224, input_is_single=True) == \
+        (parse.UNRESOLVED_FAMILY, parse.UNRESOLVED_GENUS)
+    assert not parse.families_differ(parse.UNRESOLVED_FAMILY, 'Enterobacteriaceae')
+    assert parse.families_differ('Bacillaceae', 'Enterobacteriaceae')
 
 
 def test_without_taxdump_degrades_to_organism(tmp_path):

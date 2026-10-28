@@ -320,6 +320,25 @@ def _assign_winners_for_contig(args_tuple):
 
 
 ##### Functions to get family/genus from a taxid (single) or taxids (dict/array)
+# Placeholders for a family/genus that could not be resolved: a lineage too
+# short to hold one, or (UniRef) a cluster whose common taxon sits above that
+# rank. A placeholder never counts as a family *mismatch* (see families_differ).
+UNRESOLVED_FAMILY = 'no_fam'
+UNRESOLVED_GENUS = 'no_genus'
+
+
+def families_differ(family_a, family_b):
+    """True when two resolved families are different. An unresolved placeholder
+    on either side is no evidence of a mismatch, so it never calls foreign: a
+    UniRef50 donor whose cluster is resolved only to an order may be the host's
+    own family, unresolved."""
+    if not family_a or not family_b:
+        return False
+    if family_a == UNRESOLVED_FAMILY or family_b == UNRESOLVED_FAMILY:
+        return False
+    return family_a != family_b
+
+
 def get_family_genus_from_taxids_input(ctx,input_taxids,return_dict_keys=False,input_is_single=False):
     #
     # Input: a list/set/dict of taxids. If a dictionary is supplied with "return_dict_keys" then the output will have the "value" from the input output in the return as "value"
@@ -336,12 +355,22 @@ def get_family_genus_from_taxids_input(ctx,input_taxids,return_dict_keys=False,i
     for taxid in input_taxids:
         # copy: the stored lineage is shared via taxids_sID_entry, and appending
         # the placeholder in place would corrupt it for every later reader
-        lineage = list(ctx.taxids_sID_entry[taxid]['organism_classification'])
-        if len(lineage) < 1: lineage = ['no_fam','no_genus']
-        if len(lineage) < 2: lineage.append('no_genus')
+        entry = ctx.taxids_sID_entry[taxid]
+        lineage = list(entry['organism_classification'])
+        if len(lineage) < 1: lineage = [UNRESOLVED_FAMILY, UNRESOLVED_GENUS]
+        if len(lineage) < 2: lineage.append(UNRESOLVED_GENUS)
         # positional default (last two lineage entries)
         genus = lineage[-1]
         family = lineage[-2]
+        # rank-resolved labels carried by the metadata itself (the family/genus
+        # columns uniref_metadata writes from a taxdump). They beat the positional
+        # guess, which assumes the lineage ends at the genus; an empty value means
+        # the taxon (a cluster's common ancestor) sits above that rank, which is
+        # "unresolved", not whatever name happens to sit in that slot.
+        if 'rank_family' in entry:
+            family = entry['rank_family'] or UNRESOLVED_FAMILY
+        if 'rank_genus' in entry:
+            genus = entry['rank_genus'] or UNRESOLVED_GENUS
         # rank-aware override when a taxdump is loaded: resolve the true family/genus
         # by rank, falling back to the positional value if the rank is undefined.
         if ctx.taxonomy_db is not None:
@@ -812,6 +841,13 @@ def _load_metadata_tsv(swissprot_db_file, swissprot_ids_to_import):
                 'sequence_length': sequence_length,
                 'description': desc
             }
+            # optional rank-resolved family/genus (uniref_metadata --taxdump).
+            # Present-but-empty is meaningful (unresolved at that rank), so the
+            # key is set whenever the column exists.
+            for rank_col, key in (('family', 'rank_family'), ('genus', 'rank_genus')):
+                if rank_col in col_idx:
+                    idx = col_idx[rank_col]
+                    swissprot_data[sID][key] = fields[idx].strip() if idx < len(fields) else ''
     finally:
         tsv_fo.close()
     print(f'Imported {len(swissprot_data)} entries from TSV metadata, skipped {num_ids_not_imported} without alignments')
@@ -1148,6 +1184,11 @@ def build_assignment_outputs(ctx, ctgs_organisms_assignments_data, lineages_data
                 continue
             donor_lineage = ctg_family_lineage.get(fam) or []
             tax_dist = global_functions.taxonomic_distance(host_lineage, donor_lineage) if donor_lineage else None
+            # an unresolved family whose lineage does not diverge from the host's
+            # (an ancestor, or no lineage at all) is no evidence of a second
+            # organism: skip it rather than emit a "conflict" with the host
+            if tax_dist is None and not families_differ(fam, host_family):
+                continue
             for rangee in franges:
                 region_features.append({'contig': ctg, 'start': rangee[0], 'end': rangee[-1],
                                         'etype': 'conflict', 'tax_distance': tax_dist,
@@ -1210,9 +1251,9 @@ def build_assignment_outputs(ctx, ctgs_organisms_assignments_data, lineages_data
                         # taxid absent from the taxdump: fail OPEN to the positional
                         # family comparison rather than silently calling it native,
                         # so adding a taxdump never reduces sensitivity.
-                        ins_and_target_different_family = (ins_family != target_family)
+                        ins_and_target_different_family = families_differ(ins_family, target_family)
                 else:
-                    ins_and_target_different_family = (ins_family != target_family)
+                    ins_and_target_different_family = families_differ(ins_family, target_family)
                 #
                 qname = INS['insertion_data']['qname'] # query name of insertion loci
                 # drift-free query span of the inserted ELEMENT. The donor HSP's own
@@ -1281,7 +1322,8 @@ def build_assignment_outputs(ctx, ctgs_organisms_assignments_data, lineages_data
                             ins_and_target_different_family,divergence_rank,foreign_call,
                             ident,alen_AA,alen_nucl,
                             ins_gc,host_gc,gc_dev,tetra_out,
-                            tax_distance,confidence,call,n_signals,evidence,mobility,tsd,codon_bias ]
+                            tax_distance if tax_distance is not None else '',
+                            confidence,call,n_signals,evidence,mobility,tsd,codon_bias ]
 
                 ins_rows.append(list(writeArr))
                 # accumulate for run-summary insertion ranking
@@ -1903,7 +1945,7 @@ def add_foreign_contig_features(region_features, outputs):
     genome_lineage = outputs.genome_family_lineage.get(genome_family) or []
     for ctg, host in outputs.ctg_host_info.items():
         host_family = host.get('family')
-        if not host_family or host_family == genome_family:
+        if not families_differ(host_family, genome_family):
             continue
         # only trust a confident assignment (a nearest-relative guess is unreliable)
         if (host.get('confidence') or '').lower() == 'low':
