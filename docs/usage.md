@@ -35,7 +35,11 @@ alienist download gtdb     -o ~/alienist_db          # sourmash DB, no build nee
 - `gtdb` / `ncbi-viruses`: these are already sourmash databases; nothing is built.
 
 An already-present file is skipped (after a size check against its own
-`.provenance.json`); `--force` re-fetches it.
+`.provenance.json`); `--force` re-fetches it. A partial download (`<file>.part`)
+is resumed only when the upstream file is still the one it was started from
+(ETag / Last-Modified / size, recorded in `<file>.part.json` and checked with a
+HEAD request before resuming); a partial left from an earlier UniProt release, or
+one with no record, is discarded and fetched afresh.
 
 ### By hand
 

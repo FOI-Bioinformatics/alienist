@@ -7,6 +7,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Fixed
+- `download` no longer continues a partial file with the bytes of a different
+  upstream file (audit B1). The UniProt files live under a rolling
+  `current_release` tree; a `.part` left from one release was resumed against the
+  next with a plain Range request, the server answered 206, and the size check
+  passed, so a corrupt gzip of exactly the expected size was saved with a
+  provenance sidecar. A transfer now records the upstream identity (ETag,
+  Last-Modified, size, URL) in `<file>.part.json`; before a resume the upstream
+  is HEADed and a partial whose record disagrees, has no record (an older
+  alienist) or is larger than the upstream is discarded and fetched afresh. The
+  stdlib path also sends `If-Range`, so the server itself refuses a stale
+  append. The final `.provenance.json` records the ETag and Last-Modified.
+- A partial download can no longer wedge every later run (audit B2). A complete
+  `.part` (a kill between the end of the transfer and the rename) produced HTTP
+  416 on each resume attempt until deleted by hand; it is now verified and
+  renamed, and a 416 from the server discards the partial and restarts. A
+  `.part` that fails its checksum is removed instead of being resumed, and
+  re-hashed, on every run. `curl` is invoked with `--retry 5`.
 - UniRef metadata no longer produces false cross-family calls without a taxdump
   at parse time (audit A1). `uniref_metadata` wrote a leaf-inclusive lineage
   (`...;Escherichia;Escherichia coli`) while `parse` reads family and genus

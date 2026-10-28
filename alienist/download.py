@@ -21,6 +21,19 @@ otherwise a pure-Python urllib fallback resumes via HTTP Range requests. Files
 are written to a ".part" sidecar and renamed only once complete, so an
 interrupted download never leaves a truncated file that looks finished.
 
+A resume is validated before it starts. The UniProt files live under a rolling
+"current_release" tree, so a partial file left from one release must not be
+continued with the bytes of the next (the server answers a Range request with
+206 regardless, and the result is a corrupt file of exactly the expected size).
+When a transfer starts, the upstream file's identity (ETag, Last-Modified, size,
+URL) is recorded in "<file>.part.json"; before resuming, the upstream is HEADed
+and a partial whose record disagrees -- or that has no record (an older
+alienist), or is larger than the upstream -- is discarded and fetched afresh. The
+urllib path additionally sends If-Range so the server itself refuses to append
+to a changed file. A partial that is already complete is verified and renamed
+instead of producing an HTTP 416 that no retry can clear, and a partial that
+fails its checksum is removed rather than left to fail every later run.
+
 The sourmash URLs are kept in sync with the download links in classify.py's
 module docstring.
 """
@@ -34,6 +47,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import urllib.error
 import urllib.request
 
 from alienist import cli_args
@@ -125,25 +139,116 @@ def _external_downloader_cmd(url, part):
     """Return a resumable curl/wget command writing to `part`, or None if neither
     is on PATH. curl -C - and wget -c both resume a partial download."""
     if shutil.which('curl'):
-        return ['curl', '-L', '-f', '-C', '-', '-o', part, url]
+        return ['curl', '-L', '-f', '--retry', '5', '-C', '-', '-o', part, url]
     if shutil.which('wget'):
         return ['wget', '-c', '-O', part, url]
     return None
 
 
-def _urllib_download(url, part, retries=5, chunk=1 << 20):
+def _remote_identity(url, timeout=60):
+    """HEAD `url` and return {'size', 'etag', 'last_modified'} (each None when the
+    server does not say), or None when the request fails -- a server without HEAD
+    support or a network error must not stop the download, only the validation."""
+    req = urllib.request.Request(url, method='HEAD')
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            headers = resp.headers
+            length = headers.get('Content-Length')
+            return {'size': int(length) if length and length.strip().isdigit() else None,
+                    'etag': headers.get('ETag'),
+                    'last_modified': headers.get('Last-Modified')}
+    except Exception as exc:  # noqa: BLE001 - validation is best-effort, the download is not
+        log.info(f'could not query the upstream file identity ({exc}); a partial '
+                 'download cannot be validated against it')
+        return None
+
+
+def _part_meta_path(part):
+    return part + '.json'
+
+
+def _write_part_meta(part, url, remote):
+    """Record what upstream file a partial download belongs to."""
+    info = {'url': url, 'started_utc': provenance_module.utc_timestamp()}
+    info.update(remote or {})
+    with global_functions.atomic_write(_part_meta_path(part)) as fo:
+        json.dump(info, fo, indent=2)
+
+
+def _read_part_meta(part):
+    try:
+        with open(_part_meta_path(part)) as fo:
+            info = json.load(fo)
+        return info if isinstance(info, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _remove_part(part):
+    for path in (part, _part_meta_path(part)):
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+
+
+def _part_is_resumable(part, url, remote):
+    """Whether `part` may be continued with bytes of `url`. Returns
+    (ok, reason, complete): `complete` is True when the partial already holds
+    the whole upstream file (nothing to transfer, only verify and rename).
+
+    The record written when the transfer started must match the upstream now:
+    same URL, same ETag / Last-Modified where both are known, same size where
+    both are known. Without a record there is nothing to validate against and
+    the partial is not trusted: continuing it with the bytes of a different
+    release gave a corrupt file of exactly the expected size."""
+    meta = _read_part_meta(part)
+    if meta is None:
+        return False, 'no record of the upstream file it was fetched from', False
+    if meta.get('url') != url:
+        return False, f"it was fetched from a different URL ({meta.get('url')})", False
+    have = os.path.getsize(part)
+    if remote is None:
+        # cannot validate now; the urllib path still sends If-Range
+        return True, None, False
+    for key, label in (('etag', 'ETag'), ('last_modified', 'Last-Modified')):
+        if meta.get(key) and remote.get(key) and meta[key] != remote[key]:
+            return False, f'the upstream file changed ({label} {meta[key]} -> {remote[key]})', False
+    size = remote.get('size')
+    if size is not None:
+        if meta.get('size') is not None and meta['size'] != size:
+            return False, f"the upstream file changed (size {meta['size']} -> {size})", False
+        if have > size:
+            return False, f'it is larger ({have} bytes) than the upstream file ({size})', False
+        if have == size:
+            return True, None, True
+    return True, None, False
+
+
+def _urllib_download(url, part, retries=5, chunk=1 << 20, if_range=None, total_hint=None):
     """Pure-stdlib resumable download of `url` into `part`.
 
     Resumes from the current size of `part` via an HTTP Range request; a 206
     response is appended to, a 200 (server ignored the range) restarts from
-    scratch. Retries with exponential backoff on transient errors, then verifies
-    the final size against the reported total. Raises on unrecoverable failure."""
+    scratch. With `if_range` (the upstream ETag or Last-Modified recorded when
+    the partial was started) the server is asked to honour the range only if
+    the file is unchanged, and answers 200 otherwise -- a restart, never a
+    corrupt append. A 416 (the range starts at or past the end of the file: the
+    partial is complete or stale) discards the partial and restarts; with
+    `total_hint` a partial of exactly that size is complete and nothing is
+    requested. Retries with exponential backoff on transient errors, then
+    verifies the final size against the reported total. Raises on
+    unrecoverable failure."""
     last_error = None
     for attempt in range(retries):
         have = os.path.getsize(part) if os.path.exists(part) else 0
+        if have and total_hint is not None and have == total_hint:
+            return
         req = urllib.request.Request(url)
         if have:
             req.add_header('Range', f'bytes={have}-')
+            if if_range:
+                req.add_header('If-Range', if_range)
         try:
             # a socket timeout so a stalled connection re-enters the retry loop
             # instead of blocking forever
@@ -177,6 +282,20 @@ def _urllib_download(url, part, retries=5, chunk=1 << 20):
             if total is not None and os.path.getsize(part) != total:
                 raise IOError(f'incomplete download: {os.path.getsize(part)} of {total} bytes')
             return
+        except urllib.error.HTTPError as e:
+            if e.code == 416 and have:
+                # the partial is at or past the end of the (current) upstream file:
+                # complete from a stale release, or stale outright. It can never be
+                # continued, so start over rather than fail every later run too.
+                log.warning(f'server rejected the resume range ({have} bytes already '
+                            'present); discarding the partial download and restarting')
+                os.remove(part)
+                last_error = e
+                continue
+            last_error = e
+            wait = 2 ** attempt
+            log.warning(f'download attempt {attempt + 1}/{retries} failed ({e}); retrying in {wait}s')
+            time.sleep(wait)
         except Exception as e:  # noqa: BLE001 - retry any transient network/IO error
             last_error = e
             wait = 2 ** attempt
@@ -239,21 +358,55 @@ def _download_file(url, dest, force=False, expected_sha256=None):
         log.warning(f'{dest} {reason}; re-downloading')
         os.remove(dest)
     part = dest + '.part'
-    if force and os.path.exists(part):
-        os.remove(part)
-    log.info(f'downloading {url}')
-    cmd = _external_downloader_cmd(url, part)
-    if cmd is not None:
-        rc = subprocess.run(cmd).returncode
-        if rc != 0:
-            raise IOError(f'{cmd[0]} failed (exit {rc}) downloading {url}')
-    else:
-        _urllib_download(url, part)
+    if force:
+        _remove_part(part)
+    remote = _remote_identity(url)
+    complete = False
+    if os.path.exists(part):
+        ok, reason, complete = _part_is_resumable(part, url, remote)
+        if not ok:
+            log.warning(f'discarding partial download {part}: {reason}; fetching afresh')
+            _remove_part(part)
+        elif complete:
+            log.info(f'partial download {part} already holds the whole file; verifying')
+        else:
+            log.info(f'resuming partial download {part} ({_human(os.path.getsize(part))})')
+    if not complete:
+        if not os.path.exists(part):
+            _write_part_meta(part, url, remote)
+        meta = _read_part_meta(part) or {}
+        log.info(f'downloading {url}')
+        try:
+            cmd = _external_downloader_cmd(url, part)
+            if cmd is not None:
+                rc = subprocess.run(cmd).returncode
+                if rc != 0:
+                    raise IOError(f'{cmd[0]} failed (exit {rc}) downloading {url}')
+            else:
+                _urllib_download(url, part, if_range=meta.get('etag') or meta.get('last_modified'),
+                                 total_hint=(remote or {}).get('size'))
+        except BaseException:
+            if not os.path.exists(part):
+                _remove_part(part)     # no bytes to resume: drop the record too
+            raise
+        size = (remote or {}).get('size')
+        if size is not None and os.path.getsize(part) != size:
+            have = os.path.getsize(part)
+            _remove_part(part)
+            raise IOError(f'incomplete download: {have} of {size} bytes for {url}; '
+                          'the partial file was discarded')
     if expected_sha256:
-        _verify_checksum(part, expected_sha256)
+        try:
+            _verify_checksum(part, expected_sha256)
+        except IOError:
+            # a complete file with the wrong content can never be resumed into a
+            # right one; leaving it made every later run fail on the same bytes
+            _remove_part(part)
+            raise
     os.replace(part, dest)
+    _remove_part(part)     # the .part.json record
     log.info(f'saved {dest} ({_human(os.path.getsize(dest))})')
-    _write_download_provenance(url, dest)
+    _write_download_provenance(url, dest, remote)
     return dest
 
 
@@ -262,9 +415,10 @@ def _download_file(url, dest, force=False, expected_sha256=None):
 _MAX_CHECKSUM_BYTES = 5 * 1024 ** 3
 
 
-def _write_download_provenance(url, dest):
-    """Write <dest>.provenance.json recording the source URL, UTC fetch time, size and
-    (for reasonably sized files) SHA-256, so a fetched database's identity is on record.
+def _write_download_provenance(url, dest, remote=None):
+    """Write <dest>.provenance.json recording the source URL, UTC fetch time, size,
+    the upstream ETag / Last-Modified when the server gave them, and (for reasonably
+    sized files) SHA-256, so a fetched database's identity is on record.
     Best-effort: a failure here never fails the download."""
     try:
         size = os.path.getsize(dest)
@@ -274,6 +428,8 @@ def _write_download_provenance(url, dest):
             'url': url,
             'timestamp_utc': provenance_module.utc_timestamp(),
             'size_bytes': size,
+            'etag': (remote or {}).get('etag'),
+            'last_modified': (remote or {}).get('last_modified'),
             'sha256': checksum,
             'sha256_skipped_reason': None if checksum is not None else 'file exceeds checksum size limit',
             'note': 'DIAMOND / sourmash versions are not pinned; record them separately if needed.',
