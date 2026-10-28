@@ -6,6 +6,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed (CI)
+- The workflow is one job definition instead of four. It runs on the minimum
+  (3.12) and newest (3.13) supported Python; each run lints with ruff and runs
+  the whole suite with DIAMOND and sourmash installed, and the 3.12 run builds
+  the wheel and smoke-tests the installed package. The former no-DIAMOND test
+  job, lint job, package job and integration job each paid for their own
+  checkout and setup and together exercised less (the newest Python never saw
+  the DIAMOND or sourmash paths). The coverage floor is the integration job's 75.
+
 ### Fixed (smaller audit items)
 - `screen` and `parse --query` accept a gzipped query FASTA, as `align` always
   did (audit B3); they opened it in text mode and died with a
