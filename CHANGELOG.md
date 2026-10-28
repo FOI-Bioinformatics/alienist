@@ -7,6 +7,25 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Fixed
+- `classify` decides the host relation of a classified region by genus, not by
+  any shared word (audit A3). The old rule called a taxon "host" when its name
+  shared any token longer than three characters with the host organism's, with
+  no stop-list, so `subsp.` or `strain` in a *Francisella tularensis subsp.
+  holarctica (strain LVS)* host made *Bacillus subtilis subsp. subtilis* and
+  *Salmonella enterica strain LT2* "host"; the `region_nucleotide_bonus` then
+  never fired. The genus is now the first name token that is not an accession,
+  a rank/qualifier word or a viral word, and a different genus is foreign. A
+  phage or virus match is foreign whatever genus its name carries: phage are
+  named after their host (*Escherichia phage Lambda*), so the prophage case the
+  viral database exists for could never be called foreign before. A name with no
+  recognisable genus is undetermined (blank) rather than foreign.
+- `classify` no longer fails when two flagged regions have the same sequence
+  (audit B5): two copies of one IS element sketch to the same md5, and
+  `sourmash multigather -U` names its outputs by md5 and refuses to overwrite.
+  A duplicate sequence is sketched once and its result shared.
+- `classify` resolves `--sourmash_db` paths to absolute before running sourmash
+  in its temporary working directory (audit B6); a relative path passed the
+  existence check and then failed inside sourmash after sketching.
 - `download` no longer continues a partial file with the bytes of a different
   upstream file (audit B1). The UniProt files live under a rolling
   `current_release` tree; a `.part` left from one release was resumed against the

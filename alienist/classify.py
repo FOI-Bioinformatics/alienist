@@ -136,6 +136,49 @@ def _sig_md5_to_name(sig_path):
 
 # ---- orchestration ---------------------------------------------------------
 
+def _regions_to_sketch(regions, query_index, min_len=0):
+    """Split the merged ROIs into what gets sketched and what is reported untested.
+
+    Returns (untested_results, entries, name_to_region, aliases): `entries` is one
+    (name, sequence) per DISTINCT sequence, `aliases` maps a region whose sequence
+    duplicates an earlier one to that first region's name. Two regions with the
+    same sequence -- two copies of one IS element, both flagged, the common case
+    for a mobile element -- sketch to the same md5, and `sourmash multigather -U`
+    names its per-query outputs by md5: it detected the overwrite and failed the
+    whole run. The duplicate is classified once and its result shared."""
+    untested = []
+    entries = []
+    name_to_region = {}
+    aliases = {}
+    seq_to_name = {}
+    for contig, s, e, sources in regions:
+        seq = query_index.get(contig)
+        length = e - s + 1
+        if seq is None or length < min_len:
+            untested.append({'contig': contig, 'start': s, 'end': e, 'sources': sources,
+                             'length': length, 'assigned_taxon': '', 'f_match': '',
+                             'reason': 'too_short_or_missing'})
+            continue
+        name = f'{contig}:{s}-{e}'
+        sub = seq[max(0, s - 1):e]
+        if not sub:
+            # an out-of-range region (stale ROI vs a different assembly)
+            # would write a headerless-body FASTA record sourmash rejects
+            untested.append({'contig': contig, 'start': s, 'end': e, 'sources': sources,
+                             'length': length, 'assigned_taxon': '', 'f_match': '',
+                             'reason': 'out_of_range'})
+            continue
+        name_to_region[name] = {'contig': contig, 'start': s, 'end': e,
+                                'sources': sources, 'length': length}
+        first = seq_to_name.get(sub)
+        if first is None:
+            seq_to_name[sub] = name
+            entries.append((name, sub))
+        else:
+            aliases[name] = first
+    return untested, entries, name_to_region, aliases
+
+
 def classify_regions(regions, query_index, dbs, ksize=31, scaled=200, min_len=0):
     """Classify each merged ROI; return a list of result dicts. query_index maps
     contig -> sequence (str). `dbs` is one or more sourmash databases. Regions shorter
@@ -145,32 +188,14 @@ def classify_regions(regions, query_index, dbs, ksize=31, scaled=200, min_len=0)
     so each (large) database is loaded only once -- a flat .sig.zip (e.g. the 230k-sketch
     NCBI-viruses DB) is far too slow to reload per region."""
     dbs = [dbs] if isinstance(dbs, str) else list(dbs)
-    results = []
+    results, entries, name_to_region, aliases = _regions_to_sketch(regions, query_index, min_len)
     workdir = tempfile.mkdtemp(prefix='alienist_classify_')
     try:
-        # build one FASTA of testable regions (header = contig:start-end)
+        # one FASTA of testable regions (header = contig:start-end), one record per
+        # distinct sequence
         rfa = os.path.join(workdir, 'regions.fasta')
-        name_to_region = {}
         with open(rfa, 'w') as fo:
-            for contig, s, e, sources in regions:
-                seq = query_index.get(contig)
-                length = e - s + 1
-                if seq is None or length < min_len:
-                    results.append({'contig': contig, 'start': s, 'end': e, 'sources': sources,
-                                    'length': length, 'assigned_taxon': '', 'f_match': '',
-                                    'reason': 'too_short_or_missing'})
-                    continue
-                name = f'{contig}:{s}-{e}'
-                sub = seq[max(0, s - 1):e]
-                if not sub:
-                    # an out-of-range region (stale ROI vs a different assembly)
-                    # would write a headerless-body FASTA record sourmash rejects
-                    results.append({'contig': contig, 'start': s, 'end': e, 'sources': sources,
-                                    'length': length, 'assigned_taxon': '', 'f_match': '',
-                                    'reason': 'out_of_range'})
-                    continue
-                name_to_region[name] = {'contig': contig, 'start': s, 'end': e,
-                                        'sources': sources, 'length': length}
+            for name, sub in entries:
                 fo.write(f'>{name}\n{sub}\n')
 
         if name_to_region:
@@ -201,7 +226,7 @@ def classify_regions(regions, query_index, dbs, ksize=31, scaled=200, min_len=0)
                 if best and best['name']:
                     matched[name] = best
             for name, region in name_to_region.items():
-                best = matched.get(name)
+                best = matched.get(aliases.get(name, name))
                 if best:
                     region.update({'assigned_taxon': best['name'],
                                    'f_match': round(best['f_match'], 4), 'reason': 'ok'})
@@ -213,9 +238,63 @@ def classify_regions(regions, query_index, dbs, ksize=31, scaled=200, min_len=0)
     return results
 
 
+# Rank and qualifier words that appear in organism names but are not taxa. The
+# host relation used to be "shares any token longer than three characters", with
+# no such list, so 'subsp.' or 'strain' in the host name made Bacillus subtilis
+# subsp. subtilis and Salmonella enterica strain LT2 "host" to a Francisella
+# tularensis subsp. holarctica (strain LVS) genome.
+_NAME_STOPWORDS = {
+    'subsp', 'subspecies', 'strain', 'str', 'sp', 'spp', 'serovar', 'serotype', 'serogroup',
+    'biovar', 'biotype', 'pathovar', 'pv', 'var', 'bv', 'cf', 'aff', 'isolate', 'clone',
+    'candidatus', 'uncultured', 'unclassified', 'unidentified', 'bacterium', 'archaeon',
+    'complete', 'genome', 'chromosome', 'plasmid', 'sequence', 'contig', 'scaffold',
+    'draft', 'assembly', 'dna', 'whole', 'shotgun', 'partial', 'group', 'complex',
+    'symbiont', 'endosymbiont', 'metagenome', 'environmental', 'sample',
+}
+_VIRAL_WORDS = {'phage', 'virus', 'viruses', 'prophage', 'bacteriophage', 'virophage', 'viroid'}
+
+
+def _name_tokens(name):
+    """Lower-case word tokens of an organism/signature name, with punctuation and
+    bracketed qualifiers stripped and accession-like tokens (GCF_000006945.2,
+    NC_001416.1, ASM694v2, LT2) dropped."""
+    text = str(name or '')
+    for ch in '()[]{},;:=/|"\'':
+        text = text.replace(ch, ' ')
+    out = []
+    for tok in text.split():
+        tok = tok.strip('.').lower()
+        if not tok or any(c.isdigit() for c in tok) or '_' in tok:
+            continue
+        out.append(tok)
+    return out
+
+
+def taxon_genus(name):
+    """The genus a sourmash signature / organism name refers to, or None.
+
+    The first token that is neither an accession, a rank or qualifier word
+    (_NAME_STOPWORDS) nor a viral word. 'GCF_000006945.2 Salmonella enterica
+    subsp. enterica serovar Typhimurium str. LT2' -> 'salmonella';
+    'Francisella tularensis subsp. holarctica (strain LVS)' -> 'francisella';
+    'uncultured bacterium' -> None."""
+    for tok in _name_tokens(name):
+        if tok in _NAME_STOPWORDS or tok in _VIRAL_WORDS or len(tok) < 3:
+            continue
+        return tok
+    return None
+
+
+def is_viral_name(name):
+    """Whether a signature name is a virus/phage (NCBI-viruses database entries
+    such as 'NC_001416.1 Escherichia phage Lambda, complete genome')."""
+    return any(tok in _VIRAL_WORDS for tok in _name_tokens(name))
+
+
 def _host_tokens(query_tsv):
-    """Lower-case name tokens of the dominant host organism (from .query.tsv), for the
-    foreign cross-reference. Empty when the file is absent."""
+    """The host genus (as a one-element set, the shape the relation test takes)
+    of the dominant organism in .query.tsv. Empty when the file is absent or the
+    name carries no genus."""
     bp_by_name = {}
     for r in global_functions.read_tsv(query_tsv):    # [] when the file is absent
         try:
@@ -225,15 +304,29 @@ def _host_tokens(query_tsv):
     if not bp_by_name:
         return set()
     host = max(bp_by_name, key=bp_by_name.get)
-    return {t for t in host.lower().replace('(', ' ').replace(')', ' ').split() if len(t) > 3}
+    genus = taxon_genus(host)
+    return {genus} if genus else set()
 
 
 def is_foreign_to_host(taxon, host_tokens):
-    """A region taxon is foreign when its name shares no genus/species token with the host."""
+    """Relation of a classified region's taxon to the host: 'foreign', 'host' or
+    '' (undetermined).
+
+    A viral / phage match is foreign whatever genus its name carries: phage are
+    named after their host ('Escherichia phage Lambda'), so a token rule could
+    never call the prophage -- the case the viral database exists for -- foreign
+    to an Escherichia host. Otherwise the taxon's genus is compared with the
+    host's: a different genus is foreign, the same genus is host (k-mer matches
+    between species of one genus are too common to call foreign). A name with no
+    recognisable genus is undetermined."""
     if not taxon or not host_tokens:
         return ''
-    toks = {t for t in taxon.lower().replace('(', ' ').replace(')', ' ').split() if len(t) > 3}
-    return 'foreign' if toks.isdisjoint(host_tokens) else 'host'
+    if is_viral_name(taxon):
+        return 'foreign'
+    genus = taxon_genus(taxon)
+    if genus is None:
+        return ''
+    return 'host' if genus in host_tokens else 'foreign'
 
 
 def write_results(results, host_tokens, out_path):
@@ -342,6 +435,9 @@ def main(argv=None):
     if missing:
         log.error(f'sourmash database(s) not found: {missing}')
         return 1
+    # sourmash runs in a temporary working directory, so a relative database
+    # path that passed the check above would not be found from there
+    args.sourmash_db = [os.path.abspath(d) for d in args.sourmash_db]
 
     base = os.path.join(args.input, args.basename)
     regions = read_ins_regions(base + '.ins_regions.tsv') + read_anomalous_windows(base + '.composition.tsv')

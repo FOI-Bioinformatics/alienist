@@ -48,11 +48,57 @@ def test_merge_regions_gap():
 
 
 def test_is_foreign_to_host():
-    host = {'escherichia', 'coli'}
+    host = {'escherichia'}
     assert classify.is_foreign_to_host('Bacillus subtilis str 168', host) == 'foreign'
     assert classify.is_foreign_to_host('Escherichia coli O157', host) == 'host'
     assert classify.is_foreign_to_host('', host) == ''
     assert classify.is_foreign_to_host('Bacillus', set()) == ''
+
+
+def test_host_relation_ignores_rank_and_qualifier_words():
+    """Audit A3: 'subsp.' and 'strain' in the host name made unrelated taxa
+    'host' under the old any-shared-token rule."""
+    host = classify.taxon_genus('Francisella tularensis subsp. holarctica (strain LVS)')
+    assert host == 'francisella'
+    assert classify.is_foreign_to_host('Bacillus subtilis subsp. subtilis', {host}) == 'foreign'
+    assert classify.is_foreign_to_host(
+        'GCF_000006945.2 Salmonella enterica subsp. enterica serovar Typhimurium str. LT2 '
+        'strain=LT2, ASM694v2', {host}) == 'foreign'
+    assert classify.is_foreign_to_host('Francisella philomiragia', {host}) == 'host'
+    # no recognisable genus: undetermined, not foreign
+    assert classify.is_foreign_to_host('uncultured bacterium', {host}) == ''
+
+
+def test_a_phage_named_after_the_host_is_foreign():
+    """Phage carry the host genus in their name; the prophage case the viral
+    database exists for could never be called foreign by a token rule."""
+    assert classify.is_foreign_to_host('NC_001416.1 Escherichia phage Lambda, complete genome',
+                                       {'escherichia'}) == 'foreign'
+    assert classify.is_viral_name('Bacillus virus phi29')
+
+
+def test_host_tokens_is_the_dominant_organism_genus(tmp_path):
+    q = tmp_path / 'x.query.tsv'
+    q.write_text('query\tname\tnumBP_uniq\n'
+                 'c1\tFrancisella tularensis subsp. holarctica (strain LVS)\t900000\n'
+                 'c1\tEscherichia coli (strain K12)\t3000\n')
+    assert classify._host_tokens(str(q)) == {'francisella'}
+
+
+def test_duplicate_region_sequences_are_sketched_once_and_share_the_result():
+    """Audit B5: two copies of one IS element sketch to the same md5, and
+    `sourmash multigather -U` names outputs by md5 -> 'detected overwritten
+    outputs', the whole run failed."""
+    seq = 'ACGT' * 500
+    genome = 'TTTT' * 100 + seq + 'GGGG' * 100 + seq + 'CCCC' * 100
+    regions = [('c1', 401, 2400, 'ins'), ('c1', 2801, 4800, 'ins'), ('c1', 1, 400, 'comp'),
+               ('c2', 1, 10, 'ins')]
+    untested, entries, name_to_region, aliases = classify._regions_to_sketch(
+        regions, {'c1': genome}, min_len=100)
+    assert [n for n, _ in entries] == ['c1:401-2400', 'c1:1-400']
+    assert aliases == {'c1:2801-4800': 'c1:401-2400'}
+    assert set(name_to_region) == {'c1:401-2400', 'c1:2801-4800', 'c1:1-400'}
+    assert [u['reason'] for u in untested] == ['too_short_or_missing']
 
 
 # ---- end-to-end (needs sourmash CLI) ---------------------------------------

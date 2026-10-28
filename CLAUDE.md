@@ -166,6 +166,11 @@ Per run, written to `<output>/<basename>.*`:
 - `.region_taxonomy.tsv` - only with `alienist classify` (or `screen --sourmash_db`):
   per-flagged-region sourmash best-match organism, containment, and a `host_relation`
   (foreign/host) flag - the nucleotide identity for foreign DNA with no protein hit.
+  The relation compares the match's genus (first name token that is not an
+  accession, a rank/qualifier word or a viral word) with the dominant organism's;
+  a phage/virus match is always foreign (phage are named after their host); a
+  name with no recognisable genus is blank. Regions with identical sequence are
+  sketched once (sourmash names outputs by md5).
   `--sourmash_db` accepts several databases at once; the recommended pair is GTDB R226
   (bacteria/archaea, scaled=1000) + NCBI-viruses 2025.01 (phage, scaled=50, use
   `--scaled 50`), since islands are often prophage. Download URLs are in
