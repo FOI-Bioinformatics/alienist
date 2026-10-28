@@ -21,8 +21,15 @@ from _synth import make_protein as _make_protein, mutate as _mutate
 
 
 def _seq_count(dmnd):
-    out = subprocess.run(['diamond', 'getseq', '-d', dmnd], capture_output=True, text=True)
-    return sum(1 for ln in out.stdout.splitlines() if ln.startswith('>'))
+    # dbinfo's "Sequences" line is printed by every DIAMOND release the suite
+    # runs against; `getseq` without an output path writes to stdout on 2.1.x
+    # but fails on 2.2.x ("Error opening file ."), which read as 0 sequences
+    out = subprocess.run(['diamond', 'dbinfo', '--db', dmnd], capture_output=True, text=True)
+    for ln in out.stdout.splitlines():
+        key, _, value = ln.strip().rpartition(' ')
+        if key.strip() == 'Sequences' and value.isdigit():
+            return int(value)
+    raise AssertionError(f'could not read the sequence count from diamond dbinfo:\n{out.stdout}\n{out.stderr}')
 
 
 def test_cluster_reduces_database(tmp_path):
