@@ -1620,8 +1620,13 @@ def detect_insertions_deletions(ctx, ctgs_organisms_assignments_data,
                             tmp_save['host_gc'] = global_functions.gc_content(host_seq)
                             # an insert with no unambiguous base (an assembly gap) has no GC
                             # content; leaving the signal absent drops it from the confidence
-                            # blend instead of scoring 0 - host_gc as a large deviation
-                            if global_functions.unambiguous_length(ins_seq) > 0:
+                            # blend instead of scoring 0 - host_gc as a large deviation. Nor
+                            # is there a host GC worth comparing with when the rest of the
+                            # contig is only a short flank: 80 bp of host gave |deviation| >= 0.10
+                            # on 7.8% of native inserts, enough for a spurious "suspect" call
+                            host_ok = (global_functions.unambiguous_length(host_seq)
+                                       >= global_functions.STAT_PARAMS['gc_min_host_length'])
+                            if host_ok and global_functions.unambiguous_length(ins_seq) > 0:
                                 tmp_save['insertion_gc'] = global_functions.gc_content(ins_seq)
                                 tmp_save['gc_deviation'] = round(tmp_save['insertion_gc'] - tmp_save['host_gc'], 4)
                             # tetranucleotide-usage-deviation z of the insert vs the host's own
@@ -1852,12 +1857,19 @@ def write_ins_regions(path, ctgs_organisms_assignments_data):
     with global_functions.atomic_write(path) as nf_regions:
         nf_regions.write('\t'.join(['contig','start','end'])+'\n')
         for ctg,assignment_data in ctgs_organisms_assignments_data.items():
+            # one row per distinct span: each host HSP that spans the same insert
+            # (two database entries for the host protein) reports it again, and
+            # screen re-aligned and appended every copy
+            seen = set()
             for INS in assignment_data.get('INS_large',[]):
                 # drift-free element span: screen's sensitive pass extracts exactly
                 # this region, so an MSA-frame offset here would compound through
                 # the second alignment's coordinate remap
-                qspan = INS['qspan']
-                nf_regions.write('\t'.join(map(str,[ctg,qspan[0],qspan[-1]]))+'\n')
+                qspan = (INS['qspan'][0], INS['qspan'][-1])
+                if qspan in seen:
+                    continue
+                seen.add(qspan)
+                nf_regions.write('\t'.join(map(str,[ctg,qspan[0],qspan[1]]))+'\n')
 
 
 def build_host_codon_reference(diamond_idx_hits, query_sequences):
@@ -1946,12 +1958,9 @@ def run_composition_scan(path, output_basename, query_sequences, diamond_idx_hit
     # the pool: they cannot be anomalous but would inflate the correction's n
     # on N-rich assemblies, making it needlessly conservative.
     testable_windows = [w for w in pooled if w.get('reason') != 'too_many_n']
-    # --composition_zthreshold is a |z|; the dias score is 0-3 points, so the
-    # threshold is mapped onto the same scale (2.5 -> 2 points) rather than
-    # compared across units
+    # --composition_zthreshold is a |z|: fdr_label_windows compares it with each
+    # window's max |z| whichever --composition_score ranks the windows
     z_secondary = settings.zthreshold
-    if z_secondary is not None and settings.score == 'dias':
-        z_secondary = abs(global_functions._dias_score(z_secondary))
     global_functions.fdr_label_windows(testable_windows, fdr=settings.fdr,
                                        z_secondary=z_secondary)
     for w in pooled:
@@ -2088,6 +2097,19 @@ def write_calls(path, ctgs_organisms_assignments_data, diamond_idx_hits):
                 nf.write('\t'.join(map(str,row))+'\n')
 
 
+def _sha256_decompressed(path):
+    import gzip
+    import hashlib
+    h = hashlib.sha256()
+    try:
+        with gzip.open(path, 'rb') as fo:
+            for block in iter(lambda: fo.read(1 << 20), b''):
+                h.update(block)
+    except OSError:
+        return None
+    return h.hexdigest()
+
+
 def alignment_provenance(diamond_file_path):
     """Ingest the alignment's provenance sidecar (written by `alienist align`) if it
     sits next to the alignment file, so the manifest reproduces the DIAMOND step.
@@ -2114,6 +2136,14 @@ def alignment_provenance(diamond_file_path):
     else:
         _prov_status, _prov_detail = provenance_module.alignment_provenance_status(
             align_info, input_alignment)
+        # a gzipped copy of the alignment the sidecar describes (aln.blast ->
+        # aln.blast.gz, found through the extension fallback) differs only in its
+        # compressed bytes; compare the content instead of calling it stale
+        recorded_sha = ((align_info or {}).get('alignment_output') or {}).get('sha256')
+        if (_prov_status == 'stale' and recorded_sha
+                and global_functions.is_gzip_file(diamond_file_path)):
+            if _sha256_decompressed(diamond_file_path) == recorded_sha:
+                _prov_status, _prov_detail = 'matched', 'sha256 of the decompressed alignment equal'
     if _prov_status == 'stale':
         print(f'[WARNING] alignment provenance sidecar is stale: {_prov_detail}. '
               'The recorded DIAMOND command/version describe a different alignment file; '

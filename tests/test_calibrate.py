@@ -381,3 +381,15 @@ def test_choose_thresholds_medium_is_the_recall_target_when_high_misses_it():
     chosen = calibrate.choose_thresholds(scored, medium_recall_target=0.95)
     assert 0.46 <= chosen['confidence_high'] <= 0.5, chosen
     assert chosen['confidence_medium'] == 0.3, chosen
+
+
+def test_write_calibration_warns_when_the_user_overlay_shadows_it(tmp_path, monkeypatch, capsys):
+    """Audit 2026-11-01 L7: the user overlay is loaded last and wins, so values
+    calibrate reported writing were silently not the ones parse used."""
+    overlay = tmp_path / 'overlay.json'
+    overlay.write_text(json.dumps({'region_high': 0.9}))
+    monkeypatch.setenv('ALIENIST_CALIBRATION', str(overlay))
+    target = tmp_path / 'cal.json'
+    calibrate.write_calibration({'region_high': 0.5, 'region_medium': 0.3}, path=str(target))
+    err = capsys.readouterr().err
+    assert 'region_high' in err and 'overlay' in err and 'region_medium' not in err.split('sets')[1].split('and')[0]

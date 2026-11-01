@@ -456,8 +456,19 @@ def main(argv=None):
     if not cases:
         print(f'No benchmark cases (*.ins.tsv + {args.truth_name}) found under {args.benchmark_dir}', file=sys.stderr)
         return 1
-    results = [evaluate_case(c, truth_name=args.truth_name) for c in cases]
+    # one case whose truth cannot be read is reported and skipped, not allowed to
+    # stop every other case; the exit code says a case failed
+    results, failed = [], []
+    for c in cases:
+        try:
+            results.append(evaluate_case(c, truth_name=args.truth_name))
+        except (ValueError, KeyError, OSError) as exc:
+            print(f'ERROR: case {c}: {exc}', file=sys.stderr)
+            failed.append({'case': os.path.basename(c.rstrip('/')), 'error': str(exc)})
     report = render_markdown(results)
+    if failed:
+        report += '\n## Cases not evaluated\n\n' + ''.join(
+            f"- {f['case']}: {f['error']}\n" for f in failed)
     out = args.output or os.path.join(args.benchmark_dir, 'evaluation_report.md')
     with open(out, 'w') as fh:
         fh.write(report)
@@ -467,7 +478,7 @@ def main(argv=None):
         with open(args.json_output, 'w') as fh:
             json.dump(results, fh, indent=2)
         print(f'-> wrote {args.json_output}')
-    return 0
+    return 1 if failed else 0
 
 
 if __name__ == '__main__':

@@ -929,3 +929,32 @@ def test_parse_rerun_without_the_scan_drops_the_old_composition_and_regions(tmp_
     assert not (od / 'x.composition.tsv').exists()       # no --query: no scan this run
     assert not (od / 'x.foreign_regions.tsv').exists()
     assert not (od / 'x.region_taxonomy.tsv').exists()
+
+
+def test_ins_regions_are_written_once_per_span(tmp_path):
+    """Audit 2026-11-01 L10: each host HSP spanning an insert wrote it again, and
+    screen re-aligned and appended every copy."""
+    data = {'c1': {'INS_large': [{'qspan': (100, 300)}, {'qspan': (100, 300)},
+                                 {'qspan': (500, 700)}]}}
+    path = tmp_path / 'x.ins_regions.tsv'
+    parse.write_ins_regions(str(path), data)
+    assert path.read_text().splitlines() == ['contig\tstart\tend', 'c1\t100\t300', 'c1\t500\t700']
+
+
+def test_a_gzipped_copy_of_the_alignment_keeps_its_provenance(tmp_path):
+    """Audit 2026-11-01 L6: gzipping an alignment made its sidecar "stale"
+    (checksum of the compressed bytes)."""
+    import gzip, json
+    from alienist import provenance
+    aln = tmp_path / 'aln.blast'
+    aln.write_text('row\n')
+    (tmp_path / 'aln.blast.align_info.json').write_text(json.dumps(
+        {'alignment_output': provenance.file_provenance(str(aln)), 'diamond_version': '2.1'}))
+    gz = tmp_path / 'aln.blast.gz'
+    with gzip.open(str(gz), 'wt') as fo:
+        fo.write('row\n')
+    _inp, info, status, detail = parse.alignment_provenance(str(gz))
+    assert info and status == 'matched', (status, detail)
+    with gzip.open(str(gz), 'wt') as fo:
+        fo.write('edited\n')
+    assert parse.alignment_provenance(str(gz))[2] == 'stale'

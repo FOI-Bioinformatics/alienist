@@ -222,34 +222,6 @@ def iter_fasta_records(path):
         yield from SeqIO.parse(fo, 'fasta')
 
 
-def rows_duplicating_spans(rows, spans, overlap_frac=0.5):
-    """Which of `rows` (DIAMOND outfmt-6 field lists: qseqid 0, sseqid 1, qstart 6,
-    qend 7) duplicate a hit already present in `spans`, a dict
-    (qseqid, sseqid) -> [(qstart, qend), ...]. Returns a set of row indices.
-
-    A row is a duplicate when a span with the same query and subject overlaps
-    its query span by at least overlap_frac of the shorter of the two -- the
-    same rule as dedupe_tiled_hits. screen's sensitive pass re-aligns the
-    insertion regions WITH their flanks (--region_padding), so the flanking
-    genes' hits come back a second time and were appended verbatim to the fast
-    pass's rows; parse indexes every row, so those genes were counted twice."""
-    duplicates = set()
-    for i, row in enumerate(rows):
-        existing = spans.get((row[0], row[1]))
-        if not existing:
-            continue
-        qs, qe = int(row[6]), int(row[7])
-        lo, hi = min(qs, qe), max(qs, qe)
-        for s, e in existing:
-            s, e = min(s, e), max(s, e)
-            ovlp = min(hi, e) - max(lo, s) + 1
-            shorter = min(hi - lo + 1, e - s + 1)
-            if ovlp > 0 and ovlp >= overlap_frac * shorter:
-                duplicates.add(i)
-                break
-    return duplicates
-
-### Read a parse .ins_regions.tsv into (contig, start, end) tuples
 def read_ins_regions(path):
     """Regions of interest emitted by `parse --emit_ins_regions`.
 
@@ -348,6 +320,10 @@ _STAT_DEFAULTS = {
     'composition_max_n': 0.5,                # windows with > this N-fraction are excluded (assembly gaps)
     # minimum insert length (bp) below which tetranucleotide signals are too noisy
     'tetra_min_length': 1000,
+    # minimum host sequence (bp, the contig minus the insert) for an insert's GC
+    # deviation to be computed: a native 2 kb insert reads |deviation| >= 0.10
+    # against 80 bp of host 7.8% of the time, 200 bp 0.76%, 400 bp 0.03%
+    'gc_min_host_length': 400,
     # minimum flanking direct-repeat length (bp) for a target-site duplication to
     # count as region evidence (the `tsd` column and `region_tsd_bonus`). Shorter
     # repeats are still reported in `.ins.tsv` (`flank_direct_repeat`) but carry
@@ -416,7 +392,8 @@ def validate_calibration(values):
         v = num(key)
         if v is not None and v <= 0:
             problems.append((key, f'must be > 0, got {v}'))
-    for key in ('tetra_min_length', 'composition_min_windows', 'gc_deviation_suspect'):
+    for key in ('tetra_min_length', 'composition_min_windows', 'gc_deviation_suspect',
+                'gc_min_host_length'):
         v = num(key)
         if v is not None and v < 0:
             problems.append((key, f'must be >= 0, got {v}'))
@@ -1362,6 +1339,13 @@ def fdr_label_windows(windows, fdr=None, z_secondary=None):
     qvals = benjamini_hochberg([w['p_value'] for w in windows])
     for w, q in zip(windows, qvals):
         w['q_value'] = round(q, 4)
-        w['anomalous'] = (q <= fdr) and (z_secondary is None or w['score'] >= z_secondary)
+        # on the window's own max |z|, not its score: under --composition_score
+        # dias the score is 0-3 points, and mapping the |z| threshold onto that
+        # scale rounded it down (2.5 admitted |z| 2.1; below 1 disabled the gate)
+        if 'gc_z' in w or 'tetra_z' in w:
+            max_abs_z = max(abs(w.get('gc_z') or 0.0), abs(w.get('tetra_z') or 0.0))
+        else:
+            max_abs_z = w['score']
+        w['anomalous'] = (q <= fdr) and (z_secondary is None or max_abs_z >= z_secondary)
     return windows
 

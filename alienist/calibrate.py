@@ -507,7 +507,29 @@ def write_calibration(chosen, path=None, benchmark_dir=None):
     }
     with open(path, 'w') as fh:
         json.dump(existing, fh, indent=2, sort_keys=True)
+    _warn_if_overlay_overrides(path, chosen)
     return path
+
+
+def _warn_if_overlay_overrides(written_path, chosen):
+    """The user overlay is loaded after the packaged calibration and wins, so a
+    value written to the packaged file can be silently overridden: calibrate
+    reported success while parse kept scoring with the overlay's value."""
+    overlay = _gf._calibration_overlay_path()
+    if os.path.abspath(overlay) == os.path.abspath(written_path) or not os.path.exists(overlay):
+        return
+    try:
+        with open(overlay) as fh:
+            overlay_values = json.load(fh)
+    except (OSError, ValueError):
+        return
+    if not isinstance(overlay_values, dict):
+        return
+    shadowed = sorted(k for k in chosen if k in overlay_values)
+    if shadowed:
+        print(f'[WARNING] the user calibration overlay {overlay} also sets '
+              f'{", ".join(shadowed)} and is loaded last, so parse will use its values, '
+              f'not the ones just written to {written_path}', file=sys.stderr)
 
 
 def _alienist_version():

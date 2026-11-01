@@ -442,3 +442,10 @@ def test_reverse_complement_copies_are_sketched_once():
     _untested, entries, _n2r, aliases = classify._regions_to_sketch(regions, {'c1': genome})
     assert len(entries) == 1
     assert aliases == {f'c1:{s2 + 1}-{s2 + len(element)}': f'c1:501-{500 + len(element)}'}
+
+
+def test_a_phage_is_foreign_even_when_the_host_genus_is_unknown():
+    """Audit 2026-11-01 L9: the viral rule was checked after the host, so a parse
+    with no readable host name left every phage match blank."""
+    assert classify.is_foreign_to_host('Escherichia phage Lambda', set()) == 'foreign'
+    assert classify.is_foreign_to_host('Bacillus subtilis', set()) == ''

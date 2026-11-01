@@ -493,3 +493,21 @@ def test_screen_forwards_classify_region_shaping():
     b = screen_mod.build_parser().parse_args(['-q', 'q', '-d', 'd', '-s', 's', '-o', 'o',
                                               '--sourmash_db', 'db.zip'])
     assert '--min_region_len' not in screen_mod.classify_args_for(b)
+
+
+def test_sensitive_rows_inside_the_insert_are_kept_and_flank_repeats_dropped(tmp_path):
+    """Audit 2026-11-01 L2: the same-subject overlap test measured against the
+    fast-pass HSP span, which includes the insertion gap, so a hit to the same
+    protein INSIDE the insert was dropped; and with --fast_database the flank
+    genes came back under other IDs and were not dropped at all."""
+    def row(q, s, qs, qe):
+        return [q, s, '99', '100', '0', '0', str(qs), str(qe), '1', '100', '1e-50', '200', '+', 'M', 'M']
+    p1 = tmp_path / 'pass1.blast'
+    # the host HSP spans 1000-5000 across a 2000-3500 insert; a flank gene at 5200-5800
+    p1.write_text('\t'.join(row('c1', 'UniRef90_HOST', 1000, 5000)) + '\n'
+                  + '\t'.join(row('c1', 'UniRef90_FLANK', 5200, 5800)) + '\n')
+    remapped = [row('c1', 'UniRef90_HOST', 2100, 3400),     # same protein, inside the insert
+                row('c1', 'sp|P1|FLANK_ECOLI', 5210, 5790),  # the flank gene under its UniProt ID
+                row('c1', 'sp|P2|DONOR', 2000, 3500)]        # the donor
+    kept = screen_mod._drop_fast_pass_duplicates(str(p1), remapped, [('c1', 2000, 3500)])
+    assert [r[1] for r in kept] == ['UniRef90_HOST', 'sp|P2|DONOR']

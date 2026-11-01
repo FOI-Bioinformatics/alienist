@@ -211,6 +211,11 @@ def _part_is_resumable(part, url, remote):
     if remote is None:
         # cannot validate now; the urllib path still sends If-Range
         return True, None, False
+    if not any(meta.get(k) for k in ('etag', 'last_modified', 'size')):
+        # the HEAD request failed when the transfer started, so the record says
+        # nothing about which file the bytes came from; continuing it against
+        # the upstream as it is now is the corrupt-append case this guards
+        return False, 'its record holds no upstream identity to check it against', False
     for key, label in (('etag', 'ETag'), ('last_modified', 'Last-Modified')):
         if meta.get(key) and remote.get(key) and meta[key] != remote[key]:
             return False, f'the upstream file changed ({label} {meta[key]} -> {remote[key]})', False
@@ -455,7 +460,28 @@ def _extract_taxdump(tarball, outdir):
     return dest
 
 
-def _build_dataset(name, spec, outdir, downloaded, taxdump, threads):
+def _up_to_date(output, source):
+    """Whether a built `output` exists, is non-empty and is newer than `source`."""
+    try:
+        return (os.path.getsize(output) > 0
+                and os.path.getmtime(output) >= os.path.getmtime(source))
+    except OSError:
+        return False
+
+
+def _build_step(module, module_args, output, source, force):
+    """Run one build module unless its output is already up to date with its
+    source. Rerunning `download --build` used to rebuild DIAMOND and then fail
+    in `metadata`, which refuses an existing .sql."""
+    if not force and _up_to_date(output, source):
+        log.info(f'already built, skipping: {output} (use --force to rebuild)')
+        return 0
+    if force and os.path.exists(output) and module == 'metadata':
+        os.remove(output)                 # metadata refuses an existing output
+    return _run_module(module, module_args)
+
+
+def _build_dataset(name, spec, outdir, downloaded, taxdump, threads, force=False):
     """Build the ready-to-use database for a downloaded dataset. Returns 0 on success."""
     kind = spec['build']
     if kind is None:
@@ -476,14 +502,14 @@ def _build_dataset(name, spec, outdir, downloaded, taxdump, threads):
         build_args = ['-i', fasta, '-o', dmnd]
         if threads is not None:
             build_args += ['--threads', str(threads)]
-        rc = _run_module('build', build_args)
+        rc = _build_step('build', build_args, dmnd, fasta, force)
         if rc != 0:
             return rc
         dat = next((f for f in downloaded if f.endswith('.dat.gz')), None)
         if dat:
             sql = os.path.join(outdir, name + '.sql')
             log.info(f'building SQLite metadata {sql}')
-            rc = _run_module('metadata', ['-i', dat, '-o', sql])
+            rc = _build_step('metadata', ['-i', dat, '-o', sql], sql, dat, force)
             if rc != 0:
                 return rc
         return 0
@@ -501,12 +527,13 @@ def _build_dataset(name, spec, outdir, downloaded, taxdump, threads):
         build_args = ['-i', fasta, '-o', dmnd]
         if threads is not None:
             build_args += ['--threads', str(threads)]
-        rc = _run_module('build', build_args)
+        rc = _build_step('build', build_args, dmnd, fasta, force)
         if rc != 0:
             return rc
         tsv = os.path.join(outdir, name + '.tsv')
         log.info(f'building UniRef TSV metadata {tsv}')
-        return _run_module('uniref_metadata', ['-i', fasta, '-o', tsv, '--taxdump', taxdump])
+        return _build_step('uniref_metadata', ['-i', fasta, '-o', tsv, '--taxdump', taxdump],
+                           tsv, fasta, force)
 
     log.error(f'unknown build kind: {kind}')
     return 1
@@ -586,7 +613,8 @@ def main(argv=None):
     ## optionally build the ready-to-use database
     built = False
     if args.build:
-        rc = _build_dataset(args.dataset, spec, outdir, downloaded, args.taxdump, args.threads)
+        rc = _build_dataset(args.dataset, spec, outdir, downloaded, args.taxdump, args.threads,
+                            force=args.force)
         if rc != 0:
             log.error('build step failed')
             return rc

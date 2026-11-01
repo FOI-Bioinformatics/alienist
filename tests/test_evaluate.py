@@ -225,3 +225,20 @@ def test_truth_without_contig_is_refused_on_a_multi_contig_case(tmp_path):
         {'insertions': [{'contig': 'ctgA', 'start': 100, 'end': 200, 'foreign': True}]}))
     r = evaluate.evaluate_case(str(d), basename='x')
     assert r['detection']['tp'] == 1
+
+
+def test_one_unreadable_case_does_not_stop_the_benchmark(tmp_path, capsys):
+    """Audit 2026-11-01 L12: a truth file without a contig on a multi-contig case
+    raised, and the whole evaluate run stopped."""
+    good = tmp_path / 'good'; good.mkdir()
+    (good / 'g.ins.tsv').write_text('ins_loci_name\tins_loci_coordinates\tconfidence\tforeign_insertion\n'
+                                    'spike\t100-200\t0.99\tTrue\n')
+    (good / 'truth.json').write_text(json.dumps({'gis': [{'region': [100, 200]}]}))
+    bad = tmp_path / 'bad'; bad.mkdir()
+    (bad / 'b.ins.tsv').write_text('ins_loci_name\tins_loci_coordinates\tconfidence\tforeign_insertion\n'
+                                   'c1\t100-200\t0.9\tTrue\nc2\t300-400\t0.9\tTrue\n')
+    (bad / 'truth.json').write_text(json.dumps({'gis': [{'region': [100, 200]}]}))
+    rc = ev.main(['--benchmark_dir', str(tmp_path), '--output', str(tmp_path / 'r.md')])
+    report = (tmp_path / 'r.md').read_text()
+    assert rc == 1
+    assert '## good' in report and 'Cases not evaluated' in report and 'bad' in report

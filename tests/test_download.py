@@ -344,7 +344,7 @@ def test_main_downloads_every_file_then_builds_and_hints(tmp_path, monkeypatch, 
         got.append((url, os.path.basename(dest), force)); open(dest, 'w').close(); return dest
     monkeypatch.setattr(dl, '_download_file', fake_download)
     built = []
-    monkeypatch.setattr(dl, '_build_dataset', lambda *a: (built.append(a[0]), 0)[1])
+    monkeypatch.setattr(dl, '_build_dataset', lambda *a, **k: (built.append(a[0]), 0)[1])
     with caplog.at_level(logging.INFO):
         rc = dl.main(['swissprot', '-o', str(tmp_path / 'db'), '--build', '--force'])
     assert rc == 0
@@ -358,13 +358,13 @@ def test_main_reports_a_failed_download_and_stops(tmp_path, monkeypatch):
     def failing(url, dest, **k):
         raise IOError('simulated network failure')
     monkeypatch.setattr(dl, '_download_file', failing)
-    monkeypatch.setattr(dl, '_build_dataset', lambda *a: pytest.fail('build must not run'))
+    monkeypatch.setattr(dl, '_build_dataset', lambda *a, **k: pytest.fail('build must not run'))
     assert dl.main(['taxdump', '-o', str(tmp_path), '--build']) == 1
 
 
 def test_main_propagates_a_failed_build(tmp_path, monkeypatch):
     monkeypatch.setattr(dl, '_download_file', lambda url, dest, **k: (open(dest, 'w').close(), dest)[1])
-    monkeypatch.setattr(dl, '_build_dataset', lambda *a: 2)
+    monkeypatch.setattr(dl, '_build_dataset', lambda *a, **k: 2)
     assert dl.main(['taxdump', '-o', str(tmp_path), '--build']) == 2
 
 
@@ -554,3 +554,38 @@ def test_part_is_resumable_rules(tmp_path):
     assert dl._part_is_resumable(str(part), url, {'size': 5, 'etag': 'a'}) == (True, None, True)
     part.write_bytes(b'123456')
     assert 'larger' in dl._part_is_resumable(str(part), url, {'size': 5, 'etag': 'a'})[1]
+
+
+def test_a_record_without_upstream_identity_is_not_resumed(tmp_path):
+    """Audit 2026-11-01 L3: when the HEAD request failed at the start, the
+    record held only the URL, and a later resume against a new release passed
+    validation without If-Range."""
+    part = tmp_path / 'x.part'
+    part.write_bytes(b'12345')
+    dl._write_part_meta(str(part), 'http://h/x', None)
+    ok, reason, _ = dl._part_is_resumable(str(part), 'http://h/x', {'size': 10, 'etag': 'b'})
+    assert not ok and 'no upstream identity' in reason
+    # and with no way to check now either, it is still resumed (If-Range is best effort)
+    assert dl._part_is_resumable(str(part), 'http://h/x', None)[0]
+
+
+def test_build_is_rerunnable_and_skips_up_to_date_steps(tmp_path, monkeypatch):
+    """Audit 2026-11-01 L8: a second `download --build` rebuilt DIAMOND, then
+    `metadata` refused the existing .sql and the run failed."""
+    import os, time
+    calls = []
+    monkeypatch.setattr(dl, '_run_module', lambda m, a: (calls.append(m), 0)[1])
+    out = str(tmp_path)
+    fasta, dat = f'{out}/uniprot_sprot.fasta.gz', f'{out}/uniprot_sprot.dat.gz'
+    for p in (fasta, dat):
+        open(p, 'w').write('x')
+    old = time.time() - 100
+    os.utime(fasta, (old, old)); os.utime(dat, (old, old))
+    for p in (f'{out}/swissprot.dmnd', f'{out}/swissprot.sql'):
+        open(p, 'w').write('built')
+    assert dl._build_dataset('swissprot', dl.DATASETS['swissprot'], out, [fasta, dat], None, None) == 0
+    assert calls == []
+    # --force rebuilds, removing the .sql metadata would otherwise refuse
+    assert dl._build_dataset('swissprot', dl.DATASETS['swissprot'], out, [fasta, dat], None, None,
+                             force=True) == 0
+    assert calls == ['build', 'metadata'] and not os.path.exists(f'{out}/swissprot.sql')

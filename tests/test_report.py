@@ -459,3 +459,16 @@ def test_plotly_hover_text_and_tick_labels_are_escaped():
     fig = report._composition_figure(go, q)
     assert all(hostile not in y and esc in y for y in fig.data[0].y)
     assert all(hostile not in cd[0] for cd in fig.data[0].customdata)
+
+
+def test_an_undefined_taxonomic_distance_is_not_plotted_at_zero():
+    """Audit 2026-11-01 L1: a blank distance ("no evidence") was plotted at x=0,
+    which reads as an identical lineage."""
+    go = pytest.importorskip('plotly.graph_objects')
+    ins = [{'ins_name': 'A', 'ins_site': 'H', 'ins_loci_name': 'c', 'taxonomic_distance': '',
+            'confidence': '0.5', 'call': 'medium'},
+           {'ins_name': 'B', 'ins_site': 'H', 'ins_loci_name': 'c', 'taxonomic_distance': '0.8',
+            'confidence': '0.7', 'call': 'medium'}]
+    fig = report._confidence_figure(go, ins)
+    xs = [x for trace in fig.data for x in (trace.x or ())]
+    assert xs == [0.8]

@@ -53,6 +53,7 @@
     "confidence_weight_taxonomy": 0.45,
     "gc_deviation_saturate": 0.15,
     "gc_deviation_suspect": 0.1,
+    "gc_min_host_length": 400,
     "region_composition_only_cap": 0.3,
     "region_high": 0.6,
     "region_medium": 0.35,

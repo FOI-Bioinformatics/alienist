@@ -135,3 +135,29 @@ warns that detection is "degraded".
 3. H4: a `--fast_metadata` option for `screen` (or document that the fast database must share the metadata's ID namespace), and fix the README example.
 4. H5 (`action='extend'`) and H6 (require a taxdump for UniRef metadata, or leave family/genus unresolved without one).
 5. The medium items, then the low ones.
+
+## 6. Remediation record (2026-11-01, branch `fix/pipeline-audit-2026-11-01`)
+
+Every finding above is fixed, in the order of section 5, each with a test that
+fails without its fix (or, for the end-to-end findings, a real-data check).
+Suite after the last commit: 583 passed, 8 skipped (the opt-in real-data cases);
+with `ALIENIST_REALDATA=1` against the Swiss-Prot built here, 8 of 8 pass,
+including two new `screen` checks. `ruff` clean. Goldens: only the `run_info`
+parameter lists gained the two new parameters (`extra_metadata`,
+`gc_min_host_length`); no call, score or coordinate moved.
+
+| Findings | Change |
+|---|---|
+| H2, H3 | `families_differ` decides from the lineages when a family is unresolved (different when they diverge, not when one is an ancestor); the genome family is the largest resolved one |
+| H1 | `screen --fast_max_target_seqs` defaults to 4 targets per kb of tile (200 per 50 kb auto tile; the longest contig when untiled). Fast-pass time unchanged; contig 019 keeps Francisella. DIAMOND `--range-culling` would be the per-region cap but requires frameshift mode |
+| H4, L11 | `screen --fast_metadata` and `parse --extra_metadata`; `download uniref*/--build` also builds the `.dmnd`; README and usage examples fixed |
+| H5, H6 | `--sourmash_db` accumulates across repeats; UniRef metadata without a taxdump writes an empty lineage and blank family/genus |
+| M1-M6 | classify refreshes summary/run_info, reads gzipped queries, dedupes reverse-complement copies; parse removes stale optional outputs; `.gz` outputs are gzip and gzipped TSV metadata is detected; screen forwards `--min_region_len`/`--merge_gap` |
+| L1-L10, L12 | as listed in the changelog's "low" section |
+
+`gc_min_host_length` (400 bp) is a new calibratable parameter, chosen by
+measurement: a native 2 kb insert reads |GC deviation| >= 0.10 against 80 bp of
+host 7.8 % of the time, 200 bp 0.76 %, 400 bp 0.03 %.
+
+Still open (decisions, not defects): the design observations of the 2026-10-28
+audit (section 2) and the re-derivation of `_calibration.json` it calls for.

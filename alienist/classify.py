@@ -322,10 +322,14 @@ def is_foreign_to_host(taxon, host_tokens):
     host's: a different genus is foreign, the same genus is host (k-mer matches
     between species of one genus are too common to call foreign). A name with no
     recognisable genus is undetermined."""
-    if not taxon or not host_tokens:
+    if not taxon:
         return ''
+    # checked before the host is needed: phage are foreign to any host, and an
+    # unreadable host name used to leave a phage match blank
     if is_viral_name(taxon):
         return 'foreign'
+    if not host_tokens:
+        return ''
     genus = taxon_genus(taxon)
     if genus is None:
         return ''

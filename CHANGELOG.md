@@ -19,6 +19,37 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`<name>.dmnd`), which the docs already promised (audit L11), and its next-step
   hint shows the `screen --fast_database/--fast_metadata` command.
 
+### Fixed (pipeline audit 2026-11-01, low)
+- `report` leaves an undefined taxonomic distance off the confidence plot
+  instead of drawing it at 0, which read as an identical lineage (L1).
+- `screen` keeps sensitive-pass hits lying inside an insertion region (a hit to
+  the host's own protein inside the insert used to be dropped as a duplicate)
+  and drops flank hits the fast pass already covered whatever their subject is
+  called, which also catches flank genes found under UniProt IDs after a UniRef
+  fast pass (L2).
+- `download` does not resume a partial whose record holds no upstream identity
+  (the HEAD request failed when it started) against an upstream it can now
+  check (L3).
+- `--composition_zthreshold` is compared with each window's max |z| under every
+  `--composition_score`; under `dias` it was rounded onto the 0-3 point scale, so
+  2.5 admitted |z| 2.1 and values below 1 disabled the gate (L4).
+- An insertion's GC deviation needs at least `gc_min_host_length` (400 bp, new
+  calibratable parameter) of host once the insert is excised: 80 bp of host read
+  |deviation| >= 0.10 on 7.8 % of native inserts, enough for a spurious
+  "suspect" call; 400 bp reads it on 0.03 % (L5).
+- A gzipped copy of an alignment keeps its provenance: `run_info` compared the
+  sidecar's checksum with the compressed bytes and called it stale (L6).
+- `calibrate --write_calibration` warns when the user calibration overlay also
+  sets a written key, since the overlay is loaded last and wins (L7).
+- `download --build` can be rerun: up-to-date build steps are skipped (`--force`
+  rebuilds), and `metadata` builds into a temporary file renamed on success, so
+  an interrupted build leaves no partial `.sql` (L8).
+- A phage match is foreign even when no host genus can be read (L9).
+- `parse --emit_ins_regions` writes each insertion span once; a span reported by
+  two host HSPs was re-aligned twice by `screen` (L10).
+- `evaluate` reports a case whose truth it cannot read and carries on with the
+  others, exiting 1, instead of stopping the whole benchmark (L12).
+
 ### Fixed (pipeline audit 2026-11-01, medium)
 - `classify` refreshes `.summary.txt` and the `.run_info.json` counts after it
   re-scores `.foreign_regions.tsv` (audit M1). A region lifted to medium by the

@@ -103,25 +103,45 @@ def _read_blast_rows(path):
     return rows
 
 
-def _drop_fast_pass_duplicates(pass1_blast, remapped_rows):
-    """Remove sensitive-pass rows that duplicate a fast-pass hit (same query and
-    subject, overlapping query span). Streams the fast-pass file once, keeping
-    only the spans of the (query, subject) pairs the sensitive pass reported, so
-    the (large) fast-pass alignment is never held in memory."""
-    keys = {(r[0], r[1]) for r in remapped_rows}
-    if not keys:
+def _drop_fast_pass_duplicates(pass1_blast, remapped_rows, regions=None):
+    """Remove sensitive-pass rows that only repeat what the fast pass found.
+
+    A row lying mostly inside an insertion region (`regions`, the unpadded
+    (contig, start, end) spans) is kept: identifying that content is what the
+    sensitive pass is for -- including a hit to the same protein as the host's
+    HSP, which spans the gap and so used to "overlap" it. A row lying mostly in
+    the padded flanks is dropped when a fast-pass hit covers at least half of
+    it, whatever that hit's subject is called: with --fast_database the flank
+    genes come back under different IDs (UniRef vs UniProt), which the old
+    same-subject test never matched. The fast-pass file is streamed once,
+    keeping only the spans on the contigs the sensitive pass reported."""
+    contigs = {r[0] for r in remapped_rows}
+    if not contigs:
         return remapped_rows
-    spans = {}
+    by_contig = {}
+    for contig, start, end in regions or ():
+        by_contig.setdefault(contig, []).append((min(start, end), max(start, end)))
+    covered = {}
     with open(pass1_blast) as fo:
         for line in fo:
             fields = line.rstrip('\n').split('\t')
-            if len(fields) < 8:
+            if len(fields) < 8 or fields[0] not in contigs:
                 continue
-            key = (fields[0], fields[1])
-            if key in keys:
-                spans.setdefault(key, []).append((int(fields[6]), int(fields[7])))
-    dup = global_functions.rows_duplicating_spans(remapped_rows, spans)
-    return [r for i, r in enumerate(remapped_rows) if i not in dup]
+            a, b = int(fields[6]), int(fields[7])
+            covered.setdefault(fields[0], []).append((min(a, b), max(a, b)))
+    kept = []
+    for row in remapped_rows:
+        a, b = int(row[6]), int(row[7])
+        lo, hi = min(a, b), max(a, b)
+        need = (hi - lo + 1) / 2.0
+        inside = sum(max(0, min(hi, e) - max(lo, s) + 1) for s, e in by_contig.get(row[0], []))
+        if inside >= need:
+            kept.append(row)
+            continue
+        if any(min(hi, e) - max(lo, s) + 1 >= need for s, e in covered.get(row[0], [])):
+            continue
+        kept.append(row)
+    return kept
 
 
 # parse options screen forwards verbatim to the FINAL parse when given (None = use
@@ -444,7 +464,7 @@ def _run_pipeline(args, fast_database, workdir):
                 # genes' hits come back again; drop the ones the fast pass already
                 # holds (parse indexes every row and would count them twice)
                 n_before = len(remapped_rows)
-                remapped_rows = _drop_fast_pass_duplicates(pass1_blast, remapped_rows)
+                remapped_rows = _drop_fast_pass_duplicates(pass1_blast, remapped_rows, regions)
                 if n_before != len(remapped_rows):
                     log.info(f'{n_before - len(remapped_rows)} sensitive-pass alignment(s) '
                              'duplicate fast-pass hits over the padded flanks; dropped')

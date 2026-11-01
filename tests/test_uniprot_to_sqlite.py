@@ -114,3 +114,29 @@ def test_metadata_wrapper_builds_sql_with_selected_keys(tmp_path):
 def test_metadata_wrapper_missing_input_returns_nonzero(tmp_path):
     import alienist.metadata as metadata
     assert metadata.main(['-i', str(tmp_path / 'nope.dat'), '-o', str(tmp_path / 'o.sql')]) == 1
+
+
+def test_an_interrupted_build_leaves_no_sql(tmp_path, monkeypatch):
+    """Audit 2026-11-01 L8: the .sql was written in place, so an interrupted
+    build left a partial database that parse accepted."""
+    import pytest
+    from alienist import uniprot_to_sqlite as u2s
+    dat = tmp_path / 'm.dat'; _write_dat(dat)
+    out = tmp_path / 'm.sql'
+    real_parse = u2s.SwissProt.parse
+    calls = {'n': 0}
+
+    def interrupted_parse(handle):
+        calls['n'] += 1
+        records = real_parse(handle)
+        if calls['n'] == 1:            # the schema pass
+            yield from records
+            return
+        yield next(records)            # the row-writing pass: one row, then Ctrl-C
+        raise KeyboardInterrupt
+    monkeypatch.setattr(u2s.SwissProt, 'parse', interrupted_parse)
+    with pytest.raises(KeyboardInterrupt):
+        u2s.main(['-i', str(dat), '-o', str(out)])
+    assert not out.exists()
+    monkeypatch.setattr(u2s.SwissProt, 'parse', real_parse)
+    assert u2s.main(['-i', str(dat), '-o', str(out)]) == 0 and out.exists()
