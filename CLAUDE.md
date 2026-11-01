@@ -192,6 +192,12 @@ and 3.13: ruff, then the whole suite with DIAMOND and sourmash installed (covera
 floor 75), and on 3.12 a wheel build with an installed-package smoke test. The macOS
 spawn path is not run in CI; run the suite locally on macOS before a release.
 
+Releases: a reviewed `release/X.Y.Z` PR bumps the version in `pyproject.toml` and
+`alienist/__init__.py` and promotes the changelog; after it merges, run the manual
+`Release` workflow (version, and `ref` = the release merge commit if `main` has moved
+on), which checks `.github/scripts/prepare_release.sh`'s conditions, tags `vX.Y.Z` and
+publishes the GitHub release (notes: `docs/releases/vX.Y.Z.md`, else the changelog).
+
 - `tests/_synth.py` - shared, deterministic (LCG-seeded) builder for synthetic
   sequences: proteins, GC-controllable synonymous back-translation, non-coding DNA,
   a real-DIAMOND genome builder (`SpikeCase`) and a hand-built parse-only insertion

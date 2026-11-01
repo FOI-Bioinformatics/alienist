@@ -1,0 +1,56 @@
+name: Release
+
+# Tags a released commit and publishes its GitHub release, by hand: Actions >
+# Release > Run workflow, with the version (and, when main has moved on since
+# the release PR merged, the release merge commit as `ref`). The release itself
+# is still prepared by a reviewed PR that bumps the version and promotes the
+# changelog; this only tags that commit, after .github/scripts/prepare_release.sh
+# has checked it is on main, all three version sources agree, and the tag does
+# not exist. Notes: docs/releases/v<version>.md if present, else the changelog
+# section.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release, X.Y.Z (must match pyproject.toml at ref)'
+        required: true
+      ref:
+        description: 'Commit or branch to tag (default: main)'
+        required: false
+        default: main
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Check the commit and write the notes
+        id: prep
+        env:
+          VERSION: ${{ inputs.version }}
+          REF: ${{ inputs.ref }}
+        run: echo "sha=$(.github/scripts/prepare_release.sh "$VERSION" "$REF" "$RUNNER_TEMP/notes.md")" >> "$GITHUB_OUTPUT"
+
+      - name: Tag and publish
+        env:
+          VERSION: ${{ inputs.version }}
+          SHA: ${{ steps.prep.outputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              tag -a "v$VERSION" -m "Alienist $VERSION" "$SHA"
+          git push origin "v$VERSION"
+          gh release create "v$VERSION" --verify-tag --title "Alienist $VERSION" \
+              --notes-file "$RUNNER_TEMP/notes.md"
