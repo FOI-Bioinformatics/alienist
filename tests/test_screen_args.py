@@ -439,3 +439,17 @@ def test_the_real_parser_defaults_to_the_scaled_cap():
     args = screen_mod.build_parser().parse_args(['-q', 'q.fasta', '-d', 'db.dmnd', '-s', 'm', '-o', 'o'])
     cmd = screen_mod.pass1_align_args(args, 'db.dmnd', 'p1.blast')
     assert cmd[cmd.index('--max_target_seqs') + 1] == '200'
+
+
+def test_fast_metadata_goes_to_the_fast_parse_and_both_reach_the_final_parse():
+    a = _args(fast_metadata='u90.tsv', metadata='trembl.sql', metadata_format='uniprot_sql')
+    p1 = screen_mod.pass1_parse_args(a, 'p1.blast', 'p1dir')
+    assert p1[p1.index('-s') + 1] == 'u90.tsv'
+    assert p1[p1.index('--metadata_format') + 1] == 'auto'
+    final = screen_mod.final_parse_args(a, 'merged.blast')
+    assert final[final.index('-s') + 1] == 'trembl.sql'
+    assert final[final.index('--extra_metadata') + 1] == 'u90.tsv'
+    # without it nothing changes
+    b = _args(fast_metadata=None, metadata='m.tsv')
+    assert '--extra_metadata' not in screen_mod.final_parse_args(b, 'merged.blast')
+    assert screen_mod.pass1_parse_args(b, 'p1.blast', 'd')[3] == 'm.tsv'

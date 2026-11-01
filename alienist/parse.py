@@ -461,6 +461,7 @@ def build_parser():
 
     argparser.add_argument('--do_not_split_id',required=False,default=False,action='store_true',help='If specified, will not split entry name by "|" in metadata. In UniProt, the sequence identifier (.faa) is a subset of the entry_name field. When using custom metadata, use this flag if your sequence collection have "|" signs in sequence headers (default: off)')
 
+    argparser.add_argument('--extra_metadata',required=False,default=None,action='append',help='A further metadata file (any format; detected from the file) for subjects the main metadata does not describe. Repeatable. Used by "screen" when its fast database names proteins differently from the main one (e.g. UniRef90 IDs next to UniProt entry names); an ID in both files takes the main metadata\'s entry')
     argparser.add_argument('--metadata_format',required=False,default='auto',choices=('auto','uniprot_dat','uniprot_sql','tsv'),help='Format of the metadata database file. "auto" detects by file extension: .sql=uniprot_sql, .dat/.dat.gz=uniprot_dat, .tsv/.txt=tsv (default: "auto")')
 
     argparser.add_argument('--identity_key',required=False,default='ident_protein',choices=('ident_protein',),help='Identity strategy to use (default: "ident_protein")')
@@ -1655,7 +1656,8 @@ class CompositionSettings:
     score: str
 
 
-def validate_inputs(swissprot_db_file, diamond_file_path, output_path, taxdump_dir):
+def validate_inputs(swissprot_db_file, diamond_file_path, output_path, taxdump_dir,
+                    extra_metadata=()):
     """Check the input paths and create the output directory. Returns an error
     message, or None when everything is in place. The output directory is created
     (and thereby checked for writability) up front, so an unwritable path fails now
@@ -1664,6 +1666,9 @@ def validate_inputs(swissprot_db_file, diamond_file_path, output_path, taxdump_d
         return f'Could not locate taxdump directory at path {taxdump_dir}'
     if not os.path.exists(swissprot_db_file):
         return f'Could not locate database file at path {swissprot_db_file}'
+    for path in extra_metadata or ():
+        if not os.path.exists(path):
+            return f'Could not locate extra metadata file at path {path}'
     if not os.path.exists(diamond_file_path):
         return f'Could not locate diamond alignment file at path {diamond_file_path}'
     try:
@@ -2103,6 +2108,8 @@ def write_run_info(path, diamond_file_path, swissprot_db_file, fasta_query_file,
             'command': ['parse'] + sys.argv[1:],
             'input_alignment': input_alignment,
             'metadata_database': provenance_module.file_provenance(swissprot_db_file),
+            'extra_metadata': [provenance_module.file_provenance(p)
+                               for p in (parameters.get('extra_metadata') or [])],
             'query_fasta': provenance_module.file_provenance(fasta_query_file),
             'alignment_provenance': align_info,
             'alignment_provenance_status': _prov_status,
@@ -2157,7 +2164,9 @@ def main(argv=None):
         return os.path.join(output_path, output_basename + suffix)
 
     ### Validate the inputs, then load the optional taxonomy
-    error = validate_inputs(swissprot_db_file, diamond_file_path, output_path, args.taxdump)
+    extra_metadata = list(args.extra_metadata or [])
+    error = validate_inputs(swissprot_db_file, diamond_file_path, output_path, args.taxdump,
+                            extra_metadata)
     if error:
         print(error)
         print('Terminating!')
@@ -2184,6 +2193,21 @@ def main(argv=None):
         print(f'ERROR: {exc}')
         print('Terminating!')
         return 1
+    # further metadata files fill in only the IDs the main one lacks
+    for extra_path in extra_metadata:
+        still_wanted = swissprot_ids_to_import - set(swissprot_data)
+        if not still_wanted:
+            break
+        extra_format = detect_metadata_format(extra_path, 'auto')
+        try:
+            extra = load_metadata(extra_path, extra_format, still_wanted)
+        except MetadataError as exc:
+            print(f'ERROR: extra metadata {extra_path}: {exc}')
+            print('Terminating!')
+            return 1
+        print(f'Extra metadata {extra_path} ({extra_format}): {len(extra)} entr(y/ies) added')
+        for sid, entry in extra.items():
+            swissprot_data.setdefault(sid, entry)
 
     # Check that number of ids to import equals to the number returned (i.e. does the SQL query truncate on very long "swissprot_ids_to_import" lists?).
     # This is not fatal: alignment hits to IDs absent from the metadata are skipped during
@@ -2288,6 +2312,7 @@ def main(argv=None):
     ## Write a provenance manifest
     parameters = {
         'metadata_format': database_format,
+        'extra_metadata': extra_metadata,
         'identity_key': args.identity_key,
         'expected_ident': args.expected_ident,
         'min_donor_identity': min_donor_ident,

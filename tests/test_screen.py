@@ -186,3 +186,44 @@ def test_screen_passes_taxdump_through_for_rank_aware_calls(tmp_path):
     # divergence_rank populated proves --taxdump reached the final parse
     assert foreign_rows[0]['divergence_rank'] not in ('', None)
     assert foreign_rows[0]['foreign_call'] == 'foreign'
+
+
+def test_screen_with_a_differently_named_fast_database_and_fast_metadata(tmp_path):
+    """Audit 2026-11-01 H4: the documented `--fast_database uniref90.dmnd` next to
+    UniProt metadata could not work. The fast database names proteins
+    `UniRef90_*`; one metadata file served both passes, so the fast-pass parse
+    found none of its subjects (exit 1), or with UniRef metadata the final parse
+    dropped every sensitive-pass donor. --fast_metadata parses the fast pass with
+    the fast database's own metadata and gives the final parse both files."""
+    work = str(tmp_path)
+    host, foreign, full_db, meta = _build_db_and_meta(work)
+    # a UniRef-style fast database: the host protein under a cluster ID
+    fast_faa = os.path.join(work, 'u90.faa')
+    with open(fast_faa, 'w') as f:
+        f.write(f'>UniRef90_HOSTP\n{host}\n')
+    fast_db = os.path.join(work, 'u90.dmnd')
+    subprocess.run(['diamond', 'makedb', '--in', fast_faa, '--db', fast_db],
+                   check=True, capture_output=True)
+    fast_meta = os.path.join(work, 'u90.tsv')
+    with open(fast_meta, 'w') as f:
+        f.write(_synth.META_HEADER + '\n')
+        f.write(f'UniRef90_HOSTP\t100\tHost organism\tBacteria;Proteobacteria;Gammaproteobacteria;'
+                f'Enterobacterales;Enterobacteriaceae;Escherichia\t{len(host)}\n')
+    contig = _contig_with_insertion(work, host, foreign)
+
+    # without --fast_metadata the fast-pass parse cannot name its subjects
+    r = _run_screen(contig, full_db, meta, os.path.join(work, 'without'),
+                    extra=['--fast_database', fast_db])
+    assert r.returncode != 0
+
+    outdir = os.path.join(work, 'with')
+    r = _run_screen(contig, full_db, meta, outdir,
+                    extra=['--fast_database', fast_db, '--fast_metadata', fast_meta])
+    assert r.returncode == 0, f'screen failed:\n{r.stderr}'
+    rows = _read_ins(outdir)
+    donor = [x for x in rows if x['ins_name'] == 'FOREIGNP']
+    assert donor and donor[0]['foreign_insertion'] == 'True', rows
+    # the host was assigned from the fast pass's UniRef rows
+    import csv
+    query = list(csv.DictReader(open(os.path.join(outdir, 'syn.query.tsv')), delimiter='\t'))
+    assert any(q['family'] == 'Enterobacteriaceae' for q in query), query

@@ -6,6 +6,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- `screen --fast_metadata` and `parse --extra_metadata` (audit H4). The documented
+  `screen --fast_database uniref90.dmnd` next to UniProt metadata could not work:
+  a UniRef database names its proteins `UniRef90_*`, and one metadata file served
+  both passes, so the fast-pass parse found none of its subjects and `screen`
+  exited 1 (with UniRef metadata instead, it exited 0 but dropped every
+  sensitive-pass donor). The fast pass is now parsed with `--fast_metadata`, and
+  the final parse reads both files through `--extra_metadata`, which fills in only
+  the IDs the main metadata lacks. README and usage examples updated.
+- `download uniref90|uniref50 --build` also builds the DIAMOND database
+  (`<name>.dmnd`), which the docs already promised (audit L11), and its next-step
+  hint shows the `screen --fast_database/--fast_metadata` command.
+
 ### Fixed (pipeline audit 2026-11-01)
 - `screen` no longer under-samples its fast pass (audit H1). The fast pass kept
   at most 25 target proteins per 50 kb tile, fewer than the tile has genes, so a

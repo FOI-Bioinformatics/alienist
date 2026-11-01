@@ -840,3 +840,31 @@ def test_load_metadata_dat_duplicate_entry_is_a_metadata_error(tmp_path):
     p.write_text(text + text)      # the same entry twice
     with pytest.raises(parse.MetadataError, match='duplicate entry_name'):
         parse.load_metadata(str(p), 'uniprot_dat', {'HOSTP'})
+
+
+def test_extra_metadata_fills_in_ids_the_main_metadata_lacks(tmp_path):
+    """Audit 2026-11-01 H4: the final parse of `screen --fast_metadata` reads an
+    alignment with subjects from two databases that name proteins differently."""
+    import subprocess, sys
+    main_meta = tmp_path / 'main.tsv'
+    _write_tsv_metadata(main_meta, [f'HOSTP\t100\tE. coli\t{";".join(_ECO_LINEAGE)}\t80'])
+    extra = tmp_path / 'extra.tsv'
+    _write_tsv_metadata(extra, [f'UniRef90_X\t100\tE. coli\t{";".join(_ECO_LINEAGE)}\t80',
+                                'HOSTP\t999\tOverridden\tA;B\t80'])
+    row = ['ctg1', 'UniRef90_X', '99', '80', '0', '0', '1', '240', '1', '80', '1e-50', '200', '+',
+           'M' * 80, 'M' * 80]
+    row2 = ['ctg1', 'sp|P1|HOSTP', '99', '80', '0', '0', '301', '540', '1', '80', '1e-50', '200', '+',
+            'M' * 80, 'M' * 80]
+    aln = tmp_path / 'aln.blast'
+    aln.write_text('\t'.join(row) + '\n' + '\t'.join(row2) + '\n')
+    out = tmp_path / 'out'
+    base = [sys.executable, '-m', 'alienist.parse', '-i', str(aln), '-s', str(main_meta),
+            '-o', str(out), '-b', 'x', '--metadata_format', 'tsv']
+    r = subprocess.run(base + ['--extra_metadata', str(extra)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert 'not find swissprot ID' not in r.stdout, r.stdout
+    query = (out / 'x.query.tsv').read_text()
+    assert 'Overridden' not in query          # the main metadata's entry wins
+    r = subprocess.run(base + ['--extra_metadata', str(tmp_path / 'absent.tsv')],
+                       capture_output=True, text=True)
+    assert r.returncode == 1 and 'extra metadata' in r.stdout

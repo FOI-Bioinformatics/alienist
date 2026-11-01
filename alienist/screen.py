@@ -209,9 +209,16 @@ def pass1_parse_args(args, pass1_blast, pass1_parse_dir):
     composition scan (which re-runs with the full genome context in the final
     parse; there is no --query here anyway) and forwards the options that decide
     which regions are emitted (cli_args.PASS1_PARSE_OPTIONS). Pure/testable."""
-    cmd = ['-i', pass1_blast, '-s', args.metadata, '-o', pass1_parse_dir, '-b', 'p1',
+    # the fast pass aligns against the fast database, so its subjects are named
+    # the way --fast_metadata names them (UniRef90_* for a UniRef database); the
+    # main metadata's format setting does not describe that file
+    if args.fast_metadata:
+        metadata, metadata_format = args.fast_metadata, 'auto'
+    else:
+        metadata, metadata_format = args.metadata, args.metadata_format
+    cmd = ['-i', pass1_blast, '-s', metadata, '-o', pass1_parse_dir, '-b', 'p1',
            '--emit_ins_regions', '--no_composition_scan',
-           '--metadata_format', args.metadata_format]
+           '--metadata_format', metadata_format]
     if args.do_not_split_id:
         cmd.append('--do_not_split_id')
     if args.parse_threads is not None:
@@ -225,6 +232,10 @@ def final_parse_args(args, merged_blast):
     supported pass-through option that was given. Pure/testable."""
     cmd = ['-i', merged_blast, '-s', args.metadata, '-o', args.output, '-b', args.basename,
            '--query', args.query, '--metadata_format', args.metadata_format]
+    # the merged alignment holds both namespaces: fast-pass rows named by the
+    # fast database, sensitive-pass rows by the main one
+    if args.fast_metadata:
+        cmd += ['--extra_metadata', args.fast_metadata]
     if args.do_not_split_id:
         cmd.append('--do_not_split_id')
     # --threads is a DIAMOND setting; parse's --threads forks that many worker
@@ -277,6 +288,7 @@ def build_parser():
     argparser.add_argument('-t', '--threads', required=False, default=None, type=cli_args.positive_int, help='Threads for DIAMOND, in both alignment passes (default: all cores)')
     argparser.add_argument('--parse_threads', required=False, default=None, type=cli_args.positive_int, help='Worker processes for the parse steps. Separate from --threads because parse forks after loading the metadata database, so a DIAMOND-sized thread count can exhaust memory (default: parse\'s own default of 1)')
 
+    argparser.add_argument('--fast_metadata', required=False, default=None, help='Metadata for the subjects of --fast_database when it names proteins differently from --database (e.g. the UniRef90 TSV from "alienist download uniref90 --build" next to TrEMBL metadata). The fast pass is parsed with it, and the final parse reads both files. Default: --metadata')
     argparser.add_argument('--fast_sensitivity', required=False, default='fast',
                            choices=('fast', 'default', 'mid-sensitive', 'sensitive', 'more-sensitive', 'very-sensitive', 'ultra-sensitive'),
                            help='Sensitivity for the first (whole-assembly) pass (default: "fast")')
@@ -308,7 +320,10 @@ def main(argv=None):
     args = argparser.parse_args(argv)
 
     ## validate inputs
-    for label, path in (('query', args.query), ('metadata', args.metadata)):
+    for label, path in (('query', args.query), ('metadata', args.metadata),
+                        ('fast_metadata', args.fast_metadata)):
+        if path is None:
+            continue
         if not os.path.exists(path):
             log.error(f'Could not locate {label} at path: {path}')
             return 1

@@ -128,6 +128,10 @@ in the reference database — matched only to a distant relative below `--expect
 Metadata format is detected from the file extension; use `--metadata_format` to
 override. For custom (non-UniProt) databases whose sequence headers contain `|`
 characters, add `--do_not_split_id`.
+`--extra_metadata <file>` (repeatable, any format) supplies entries for subjects
+the main metadata does not describe, for an alignment against two databases that
+name proteins differently; `screen --fast_metadata` uses it. An ID present in
+both takes the main metadata's entry.
 
 ### Rank-aware foreign calls
 
@@ -166,13 +170,20 @@ insertions.
 ```
 alienist screen --query query.fasta \
     --database trembl.dmnd --metadata trembl.sql \
-    --fast_database uniref90.dmnd \
+    --fast_database uniref90.dmnd --fast_metadata uniref90.tsv \
     --output alienist_out --basename query
 ```
 
 The fast pass uses a reduced database when `--fast_database` is supplied. A reduced
-database can be a UniRef database (`alienist download uniref90 --build`) or one
-built from TrEMBL by clustering:
+database can be a UniRef database (`alienist download uniref90 --build` builds both
+`uniref90.dmnd` and the `uniref90.tsv` metadata) or one built from TrEMBL by
+clustering (below). A UniRef database names its proteins `UniRef90_*`, not by
+UniProt entry name, so pass its metadata as `--fast_metadata`: the fast pass is
+parsed with it, and the final parse reads both files, because the merged
+alignment holds fast-pass rows in one naming and sensitive-pass rows in the
+other. Without it the fast-pass parse finds none of its subjects in the main
+metadata. A database built with `cluster` keeps the UniProt names and needs no
+`--fast_metadata`:
 
 ```
 alienist cluster --input uniprot_trembl.fasta.gz --output trembl_rep.dmnd --approx_id 50

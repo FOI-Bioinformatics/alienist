@@ -313,7 +313,10 @@ def test_build_dataset_dispatches_each_kind(tmp_path, monkeypatch):
     # uniref with an explicit taxdump
     calls.clear()
     rc = dl._build_dataset('uniref90', dl.DATASETS['uniref90'], out, [f'{out}/uniref90.fasta.gz'], '/tax', None)
-    assert rc == 0 and calls[0][0] == 'uniref_metadata' and '/tax' in calls[0][1]
+    # audit 2026-11-01 L11: the .dmnd the docs promise for screen's --fast_database
+    assert rc == 0 and [m for m, _ in calls] == ['build', 'uniref_metadata'], calls
+    assert calls[0][1][calls[0][1].index('-o') + 1].endswith('uniref90.dmnd')
+    assert '/tax' in calls[1][1]
     # taxdump and sourmash kinds need no submodule
     calls.clear()
     assert dl._build_dataset('taxdump', dl.DATASETS['taxdump'], out, [f'{out}/taxdump.tar.gz'], None, None) == 0
@@ -374,6 +377,7 @@ def test_next_step_hint_covers_every_build_kind(tmp_path, caplog):
     text = '\n'.join(r.message for r in caplog.records)
     assert 'alienist build' in text and 'alienist parse' in text
     assert 'uniref_metadata' in text and 'metadata_format tsv' in text and 'classify' in text
+    assert '--fast_metadata' in text
 
 
 # ---- audit 2026-10-28, B1/B2: resume validation and sticky partials --------

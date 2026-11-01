@@ -494,6 +494,16 @@ def _build_dataset(name, spec, outdir, downloaded, taxdump, threads):
             log.info('no --taxdump supplied; fetching an NCBI taxdump for the UniRef build')
             tb = _download_file(_TAXDUMP_URL, os.path.join(outdir, 'taxdump.tar.gz'))
             taxdump = _extract_taxdump(tb, outdir)
+        # the DIAMOND database too: a UniRef build exists to be screen's
+        # --fast_database, and the docs promised the .dmnd alongside the TSV
+        dmnd = os.path.join(outdir, name + '.dmnd')
+        log.info(f'building DIAMOND database {dmnd}')
+        build_args = ['-i', fasta, '-o', dmnd]
+        if threads is not None:
+            build_args += ['--threads', str(threads)]
+        rc = _run_module('build', build_args)
+        if rc != 0:
+            return rc
         tsv = os.path.join(outdir, name + '.tsv')
         log.info(f'building UniRef TSV metadata {tsv}')
         return _run_module('uniref_metadata', ['-i', fasta, '-o', tsv, '--taxdump', taxdump])
@@ -518,7 +528,10 @@ def _next_step_hint(name, spec, outdir, built):
     elif kind == 'uniref':
         fasta = os.path.join(outdir, spec['files'][0][1])
         if built:
-            log.info(f'Next: use {os.path.join(outdir, name)}.tsv as parse --metadata_format tsv metadata')
+            base = os.path.join(outdir, name)
+            log.info(f'Next: alienist screen -q query.fasta -d <full>.dmnd -s <full metadata> '
+                     f'--fast_database {base}.dmnd --fast_metadata {base}.tsv -o out -b query')
+            log.info(f'      (or use {base}.tsv directly as parse --metadata_format tsv metadata)')
         else:
             log.info(f'Next: alienist uniref_metadata -i {fasta} -o {os.path.join(outdir, name)}.tsv --taxdump <dir>')
     elif kind is None:
