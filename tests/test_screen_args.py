@@ -453,3 +453,29 @@ def test_fast_metadata_goes_to_the_fast_parse_and_both_reach_the_final_parse():
     b = _args(fast_metadata=None, metadata='m.tsv')
     assert '--extra_metadata' not in screen_mod.final_parse_args(b, 'merged.blast')
     assert screen_mod.pass1_parse_args(b, 'p1.blast', 'd')[3] == 'm.tsv'
+
+
+def test_a_repeated_sourmash_db_keeps_every_database():
+    """Audit 2026-11-01 H5: the dispatcher allows repeating --sourmash_db, but
+    the default store action kept only the last occurrence -- GTDB dropped in
+    favour of the viral database, without a word."""
+    a = screen_mod.build_parser().parse_args(
+        ['-q', 'q', '-d', 'd', '-s', 's', '-o', 'o',
+         '--sourmash_db', 'gtdb.zip', '--sourmash_db', 'viruses.zip', 'extra.zip'])
+    assert a.sourmash_db == ['gtdb.zip', 'viruses.zip', 'extra.zip']
+    assert screen_mod.build_parser().parse_args(['-q', 'q', '-d', 'd', '-s', 's', '-o', 'o']).sourmash_db is None
+    cmd = screen_mod.classify_args_for(a)
+    assert cmd[cmd.index('--sourmash_db') + 1:cmd.index('--sourmash_db') + 4] == ['gtdb.zip', 'viruses.zip', 'extra.zip']
+
+
+def test_classify_checks_every_repeated_database(tmp_path, monkeypatch, caplog):
+    import logging
+    from alienist import classify
+    monkeypatch.setattr(classify, 'sourmash_available', lambda: True)
+    real = tmp_path / 'v.zip'; real.write_text('x')
+    with caplog.at_level(logging.ERROR, logger='alienist.classify'):
+        rc = classify.main(['-i', str(tmp_path), '-b', 'x', '-q', str(tmp_path / 'q.fa'),
+                            '--sourmash_db', str(tmp_path / 'missing_gtdb.zip'),
+                            '--sourmash_db', str(real)])
+    assert rc == 1
+    assert any('missing_gtdb.zip' in r.getMessage() for r in caplog.records)

@@ -20,6 +20,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   hint shows the `screen --fast_database/--fast_metadata` command.
 
 ### Fixed (pipeline audit 2026-11-01)
+- A repeated `--sourmash_db` keeps every database (audit H5). The dispatcher
+  allows repeating it, but `classify` and `screen` stored only the last
+  occurrence, so `--sourmash_db gtdb.zip --sourmash_db viruses.zip` silently
+  searched only the viral database (and never checked the first path exists).
+- UniRef metadata built without a taxdump no longer makes every organism its own
+  family (audit H6). The lineage was written as just the organism name, which
+  `parse` read positionally as a family, so *E. coli* and *E. coli* K-12 were
+  two families and the host's own strain a confident foreign donor. An unknown
+  lineage is now written empty and the `family`/`genus` columns blank (they are
+  always written), so nothing is called foreign by family without a taxdump; the
+  warning says so. The same applies to a cluster whose taxid is missing from the
+  taxdump.
 - `screen` no longer under-samples its fast pass (audit H1). The fast pass kept
   at most 25 target proteins per 50 kb tile, fewer than the tile has genes, so a
   protein family with many near-identical database members took every slot. On

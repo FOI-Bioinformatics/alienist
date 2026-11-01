@@ -420,7 +420,7 @@ def main(argv=None):
     ap.add_argument('-i', '--input', required=True, help='Parse output directory')
     ap.add_argument('-b', '--basename', default='out', help='Basename of the parse outputs (default: out)')
     ap.add_argument('-q', '--query', required=True, help='Query FASTA (the assembly)')
-    ap.add_argument('--sourmash_db', required=True, nargs='+', help='One or more sourmash reference databases (.zip/.sbt.zip/.lca.json). Search several at once, e.g. GTDB R226 (bacteria/archaea, k=31 scaled=1000) AND NCBI-viruses 2025.01 (phage, k=31 scaled=50) -- prophage islands are the common blind spot. See the module docstring for download URLs')
+    ap.add_argument('--sourmash_db', required=True, nargs='+', action='extend', help='One or more sourmash reference databases (.zip/.sbt.zip/.lca.json). Search several at once, e.g. GTDB R226 (bacteria/archaea, k=31 scaled=1000) AND NCBI-viruses 2025.01 (phage, k=31 scaled=50) -- prophage islands are the common blind spot. See the module docstring for download URLs')
     ap.add_argument('-o', '--output', default=None, help='Output TSV (default: <input>/<basename>.region_taxonomy.tsv)')
     ap.add_argument('--ksize', default=31, type=cli_args.positive_int, help='sourmash k-mer size; must match the database (GTDB/NCBI-viruses offer k=21/31/51) (default: 31)')
     ap.add_argument('--scaled', default=200, type=cli_args.positive_int, help='Query sketch scaled factor. Keep it <= the smallest database scaled to preserve that DB\'s resolution: use 1000 for GTDB-only, but 50 when searching the NCBI-viruses DB so short prophage regions keep enough hashes (default: 200)')

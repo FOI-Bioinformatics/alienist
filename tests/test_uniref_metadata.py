@@ -161,7 +161,7 @@ def test_tsv_rank_columns_reach_parse_and_an_unresolved_family_is_not_foreign(tm
     assert parse.families_differ('Bacillaceae', 'Enterobacteriaceae')
 
 
-def test_without_taxdump_degrades_to_organism(tmp_path):
+def test_without_taxdump_leaves_the_lineage_unresolved(tmp_path):
     work = str(tmp_path)
     fasta = os.path.join(work, 'uniref.fasta')
     _write_uniref(fasta)
@@ -174,8 +174,30 @@ def test_without_taxdump_degrades_to_organism(tmp_path):
 
     lines = open(out_tsv).read().strip().splitlines()
     rows = {ln.split('\t')[0]: ln.split('\t') for ln in lines[1:]}
-    # lineage falls back to just the organism name
-    assert rows['UniRef90_TEST1'][3] == 'Escherichia coli'
+    # audit 2026-11-01 H6: the lineage is unknown, written empty, and the rank
+    # columns are present but blank. It used to be [organism], which parse read
+    # positionally as a family: every organism name its own family.
+    header = lines[0].split('\t')
+    assert header[-2:] == ['family', 'genus']
+    assert rows['UniRef90_TEST1'][2] == 'Escherichia coli'
+    assert rows['UniRef90_TEST1'][3] == ''
+    assert rows['UniRef90_TEST1'][6:8] == ['', '']
+
+
+def test_strains_of_one_species_are_not_two_families_without_a_taxdump(tmp_path):
+    """H6 end to end: UniRef metadata built without a taxdump made E. coli and
+    E. coli K-12 two "families", so the contig was an organism conflict and the
+    host's own strain a confident foreign donor."""
+    import _synth
+    host = _synth.Organism('Escherichia coli', 562, [])
+    strain = _synth.Organism('Escherichia coli str. K-12 substr. MG1655', 511145, [])
+    case = _synth.InsertionCase()
+    case.add_insertion('ctg1', 'UniRef90_HOST', host, 'UniRef90_STRAIN', strain, host_gc=0.5, ins_gc=0.5)
+    case.rank_labels = {'UniRef90_HOST': ('', ''), 'UniRef90_STRAIN': ('', '')}
+    out = case.run(str(tmp_path))
+    row = out.insertion('UniRef90_STRAIN')
+    assert row['foreign_insertion'] == 'False', row
+    assert not out.conflicts, out.conflicts
 
 
 # ---- pipeline audit 2026-11-01, H2/H3: unresolved families ------------------
