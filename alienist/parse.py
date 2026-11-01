@@ -326,16 +326,31 @@ UNRESOLVED_FAMILY = 'no_fam'
 UNRESOLVED_GENUS = 'no_genus'
 
 
-def families_differ(family_a, family_b):
-    """True when two resolved families are different. An unresolved placeholder
-    on either side is no evidence of a mismatch, so it never calls foreign: a
-    UniRef50 donor whose cluster is resolved only to an order may be the host's
-    own family, unresolved."""
-    if not family_a or not family_b:
+def family_is_resolved(family):
+    return bool(family) and family != UNRESOLVED_FAMILY
+
+
+def families_differ(family_a, family_b, lineage_a=None, lineage_b=None):
+    """Whether two taxa belong to different families.
+
+    Both resolved: compare the names. One or both unresolved (the placeholder, a
+    UniRef cluster whose common taxon sits above family): the names say nothing,
+    so decide from the lineages. They differ when the lineages truly diverge --
+    a defined, non-zero taxonomic_distance, which for a lineage that stops above
+    family means a split at a rank coarser than family. They do not differ when
+    one lineage is an ancestor of the other (a class-level cluster above the
+    host may be the host's own family, unresolved) or when no lineage is known.
+
+    The first version of this function (PR #81) returned False for ANY
+    unresolved family, so a donor resolved only to the class Bacilli inside an
+    E. coli gene -- a split at the phylum -- was called native and dropped from
+    the foreign regions."""
+    if family_is_resolved(family_a) and family_is_resolved(family_b):
+        return family_a != family_b
+    if not lineage_a or not lineage_b:
         return False
-    if family_a == UNRESOLVED_FAMILY or family_b == UNRESOLVED_FAMILY:
-        return False
-    return family_a != family_b
+    dist = global_functions.taxonomic_distance(lineage_a, lineage_b)
+    return dist is not None and dist > 0
 
 
 def get_family_genus_from_taxids_input(ctx,input_taxids,return_dict_keys=False,input_is_single=False):
@@ -1243,6 +1258,8 @@ def build_assignment_outputs(ctx, ctgs_organisms_assignments_data, lineages_data
                 # Default: positional family mismatch. With a taxdump, grade by how far the
                 # donor and host diverge and call foreign at/above --foreign_rank_threshold.
                 divergence_rank = ''
+                ins_lineage_list = ctx.taxids_sID_entry[ins_taxid]['organism_classification']
+                target_lineage_list = ctx.taxids_sID_entry[target_taxid]['organism_classification']
                 if ctx.taxonomy_db is not None:
                     div = ctx.taxonomy_db.divergence_rank(ins_taxid, target_taxid)
                     divergence_rank = div if div is not None else ''
@@ -1252,9 +1269,11 @@ def build_assignment_outputs(ctx, ctgs_organisms_assignments_data, lineages_data
                         # taxid absent from the taxdump: fail OPEN to the positional
                         # family comparison rather than silently calling it native,
                         # so adding a taxdump never reduces sensitivity.
-                        ins_and_target_different_family = families_differ(ins_family, target_family)
+                        ins_and_target_different_family = families_differ(
+                            ins_family, target_family, ins_lineage_list, target_lineage_list)
                 else:
-                    ins_and_target_different_family = families_differ(ins_family, target_family)
+                    ins_and_target_different_family = families_differ(
+                        ins_family, target_family, ins_lineage_list, target_lineage_list)
                 #
                 qname = INS['insertion_data']['qname'] # query name of insertion loci
                 # drift-free query span of the inserted ELEMENT. The donor HSP's own
@@ -1272,8 +1291,6 @@ def build_assignment_outputs(ctx, ctgs_organisms_assignments_data, lineages_data
                 gc_dev = INS.get('gc_deviation','')
                 tetra_z = INS.get('tetra_zscore', None)
                 # confidence score combining taxonomy, composition and identification quality
-                ins_lineage_list = ctx.taxids_sID_entry[ins_taxid]['organism_classification']
-                target_lineage_list = ctx.taxids_sID_entry[target_taxid]['organism_classification']
                 tax_distance = global_functions.taxonomic_distance(target_lineage_list, ins_lineage_list)
                 ins_coverage = INS['insertion_data'].get('r_aln_frac', None)
                 ins_identity = INS.get('insertion_ident', ident)
@@ -1960,16 +1977,24 @@ def add_foreign_contig_features(region_features, outputs):
     genome_family_numBP = outputs.genome_family_numBP
     if not genome_family_numBP:
         return
-    genome_family = max(genome_family_numBP, key=lambda f: genome_family_numBP[f])
+    # the genome's family is the largest RESOLVED family: the unresolved
+    # placeholder pools every cluster whose common taxon sits above family (a
+    # UniRef50 run has many), so it can outweigh the host's family; taken as the
+    # genome family it made every comparison below "not different" and switched
+    # whole-contig detection off without a word
+    resolved = {f: bp for f, bp in genome_family_numBP.items() if family_is_resolved(f)}
+    if not resolved:
+        return
+    genome_family = max(resolved, key=lambda f: resolved[f])
     genome_lineage = outputs.genome_family_lineage.get(genome_family) or []
     for ctg, host in outputs.ctg_host_info.items():
         host_family = host.get('family')
-        if not families_differ(host_family, genome_family):
+        donor_lineage = host.get('lineage') or []
+        if not families_differ(host_family, genome_family, donor_lineage, genome_lineage):
             continue
         # only trust a confident assignment (a nearest-relative guess is unreliable)
         if (host.get('confidence') or '').lower() == 'low':
             continue
-        donor_lineage = host.get('lineage') or []
         tax_dist = (global_functions.taxonomic_distance(genome_lineage, donor_lineage)
                     if genome_lineage and donor_lineage else None)
         start, end = outputs.ctg_extent.get(ctg, (1, host.get('numBP') or 1))

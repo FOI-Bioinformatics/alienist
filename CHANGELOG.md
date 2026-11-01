@@ -6,6 +6,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed (pipeline audit 2026-11-01)
+- A donor whose family is unresolved is foreign again when its lineage truly
+  diverges from the host's (audit H2, a regression from the A1 fix above). The
+  unresolved-family placeholder was treated as never a mismatch, so a UniRef
+  cluster resolved only to the class Bacilli inside an *E. coli* gene (a split at
+  the phylum) was called native and dropped from the foreign regions.
+  `families_differ` now decides from the lineages when either family is
+  unresolved: different when they diverge, not when one is an ancestor of the
+  other. Applies to the insertion call and to whole-contig detection.
+- Whole-contig foreign detection compares against the largest resolved family
+  (audit H3). In a UniRef50 run the placeholder could pool enough clusters to
+  become the "genome family", after which no contig ever differed from it.
+
 ### Changed (CI)
 - The workflow is one job definition instead of four. It runs on the minimum
   (3.12) and newest (3.13) supported Python; each run lints with ruff and runs

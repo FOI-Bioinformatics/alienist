@@ -309,6 +309,10 @@ class InsertionCase:
         self._contig_gc = {}            # contig -> background gc
         self._tsds = {}                 # contig -> list of (start, end, repeat) to plant
         self.truth = {'foreign': [], 'non_foreign': []}
+        # protein id -> (family, genus) to write as the rank-resolved columns
+        # uniref_metadata adds ('' = unresolved at that rank); when empty the
+        # metadata has no such columns, like UniProt-derived metadata
+        self.rank_labels = {}
 
     def add_host_contig(self, contig, host_id, host_org, q0=1, host_gc=0.40):
         """A contig cleanly assigned to one organism (no insertion, no conflict).
@@ -377,9 +381,15 @@ class InsertionCase:
             f.write('\n'.join(self._rows) + '\n')
         meta = os.path.join(d, 'metadata.tsv')
         with open(meta, 'w') as f:
-            f.write('\t'.join(['id', 'taxonomy_id', 'organism', 'organism_classification', 'sequence_length']) + '\n')
+            cols = ['id', 'taxonomy_id', 'organism', 'organism_classification', 'sequence_length']
+            if self.rank_labels:
+                cols += ['family', 'genus']
+            f.write('\t'.join(cols) + '\n')
             for pid, (seqlen, org) in self._proteins.items():
-                f.write('\t'.join([pid, str(org.taxid), org.name, ';'.join(org.lineage), str(seqlen)]) + '\n')
+                fields = [pid, str(org.taxid), org.name, ';'.join(org.lineage), str(seqlen)]
+                if self.rank_labels:
+                    fields += list(self.rank_labels.get(pid, ('', '')))
+                f.write('\t'.join(fields) + '\n')
         # query FASTA: background host_gc with the inserted regions set to ins_gc
         genome = os.path.join(d, 'genome.fasta')
         with open(genome, 'w') as f:
