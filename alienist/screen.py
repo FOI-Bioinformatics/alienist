@@ -129,6 +129,50 @@ def _drop_fast_pass_duplicates(pass1_blast, remapped_rows):
 # and is not forwarded.
 
 
+# Target proteins kept per kilobase of a fast-pass query unit (a tile, or a
+# whole contig when untiled). DIAMOND's --max-target-seqs is per query sequence,
+# and a 50 kb tile holds about 50 genes: the former flat cap of 25 per tile kept
+# fewer targets than there are genes, so a family with many near-identical
+# database members (the Bacillus Cry toxins in Swiss-Prot) took every slot of its
+# tile. On the example assembly that left 33 Francisella hits on contig 019
+# instead of 214, made Bacillus the contig's host, and flagged the whole 150 kb
+# Francisella contig as a foreign contaminant. Four per kb (200 per 50 kb tile)
+# restores the host there at no measurable alignment cost; DIAMOND's own
+# per-region cap (--range-culling) needs frameshift mode, which changes the
+# alignment strings parse reads, so it is not an option.
+FAST_TARGETS_PER_KB = 4
+_FAST_TARGET_FLOOR = 25
+
+
+def _longest_contig(query_path):
+    try:
+        return max((len(rec.seq) for rec in global_functions.iter_fasta_records(query_path)),
+                   default=0)
+    except (OSError, ValueError):
+        return 0
+
+
+def resolve_fast_target_cap(args):
+    """The fast pass's --max_target_seqs: the explicit value when given, else
+    FAST_TARGETS_PER_KB per kilobase of the largest query unit DIAMOND will see
+    -- the tile size, the auto tile size (contigs shorter than it are aligned
+    whole), or with tiling off the longest contig."""
+    if args.fast_max_target_seqs is not None:
+        return args.fast_max_target_seqs
+    from alienist import align as align_module
+    tile = str(args.fast_tile).lower()
+    if tile == 'auto':
+        unit = align_module._TILE_AUTO_SIZE
+    elif tile == 'off':
+        unit = _longest_contig(args.query)
+    else:
+        try:
+            unit = int(tile)
+        except ValueError:
+            unit = align_module._TILE_AUTO_SIZE   # align rejects the value itself
+    return max(_FAST_TARGET_FLOOR, -(-unit * FAST_TARGETS_PER_KB // 1000))
+
+
 def pass1_align_args(args, fast_database, pass1_blast):
     """Command line for the fast whole-assembly align pass. Tiles (default: auto) so
     the per-query hit cap applies per tile rather than per contig -- a closed genome
@@ -136,7 +180,7 @@ def pass1_align_args(args, fast_database, pass1_blast):
     N subject proteins. Pure/testable."""
     cmd = ['-q', args.query, '-d', fast_database, '-o', pass1_blast,
            '--sensitivity', args.fast_sensitivity,
-           '--max_target_seqs', str(args.fast_max_target_seqs)]
+           '--max_target_seqs', str(resolve_fast_target_cap(args))]
     if str(args.fast_tile).lower() != 'off':
         cmd += ['--tile', str(args.fast_tile)]
     if args.threads is not None:
@@ -239,7 +283,7 @@ def build_parser():
     argparser.add_argument('--sensitive_sensitivity', required=False, default='very-sensitive',
                            choices=('fast', 'default', 'mid-sensitive', 'sensitive', 'more-sensitive', 'very-sensitive', 'ultra-sensitive'),
                            help='Sensitivity for the second (insertion-region) pass (default: "very-sensitive")')
-    argparser.add_argument('--fast_max_target_seqs', required=False, default=25, type=cli_args.non_negative_int, help='max-target-seqs for the fast pass. Applies per tile (the fast pass tiles by default, see --fast_tile), so it approximates per-region coverage (default: 25)')
+    argparser.add_argument('--fast_max_target_seqs', required=False, default=None, type=cli_args.non_negative_int, help='max-target-seqs for the fast pass (0 = no cap). DIAMOND applies it per query sequence, i.e. per tile (the fast pass tiles by default, see --fast_tile). Default: 4 per kb of tile (200 for the 50 kb auto tile; with tiling off, 4 per kb of the longest contig), so a tile keeps several targets per gene; a flat 25 kept fewer targets than a tile has genes')
     argparser.add_argument('--sensitive_max_target_seqs', required=False, default=25, type=cli_args.non_negative_int, help='max-target-seqs for the sensitive pass (default: 25)')
     argparser.add_argument('--fast_tile', required=False, default='auto', help='Tiling for the fast pass, passed to align --tile: an integer tile size, "auto", or "off". DIAMOND\'s hit cap is per query sequence, so without tiling a closed genome (one contig) would be capped to --fast_max_target_seqs hits in total (default: "auto")')
     argparser.add_argument('--region_padding', required=False, default=0, type=cli_args.non_negative_int, help='Flanking bp added around each insertion region before the sensitive pass (default: 0)')

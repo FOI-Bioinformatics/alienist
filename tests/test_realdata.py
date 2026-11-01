@@ -141,3 +141,33 @@ def test_ampc_graded_foreign_with_taxdump(parsed):
     # E. coli donor in a Francisella host: cross-family -> graded foreign
     assert ampc['foreign_call'] == 'foreign'
     assert ampc['divergence_rank'] in ('family', 'order', 'class', 'phylum', 'superkingdom')
+
+
+@pytest.fixture(scope='module')
+def screened(tmp_path_factory):
+    out = str(tmp_path_factory.mktemp('realdata_screen'))
+    cmd = [sys.executable, '-m', 'alienist.screen', '-q', QUERY, '-d', DMND, '-s', SQL,
+           '-o', out, '-b', 'query', '--parse_threads', '4']
+    r = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True)
+    assert r.returncode == 0, f'screen failed:\n{r.stderr}'
+    return {'query': _read_tsv(os.path.join(out, 'query.query.tsv')),
+            'regions': _read_tsv(os.path.join(out, 'query.foreign_regions.tsv')),
+            'ins': _read_tsv(os.path.join(out, 'query.ins.tsv'))}
+
+
+def test_screen_keeps_francisella_as_the_host_of_contig_019(screened):
+    """With a flat fast-pass cap of 25 targets per 50 kb tile the Swiss-Prot Cry
+    toxins crowded Francisella out of contig 019: Bacillus became its host and
+    the whole 150 kb contig was flagged as a foreign contaminant contig."""
+    rows = [r for r in screened['query'] if r['query'] == 'NZ_JACVMB010000019.1']
+    by_family = {}
+    for r in rows:
+        by_family[r['family']] = by_family.get(r['family'], 0) + int(r['numBP_uniq'])
+    assert max(by_family, key=by_family.get) == 'Francisellaceae', by_family
+    assert not any('foreign_contig' in r['evidence_types'] for r in screened['regions']
+                   if r['contig'] == 'NZ_JACVMB010000019.1'), 'contig 019 flagged as a foreign contig'
+
+
+def test_screen_finds_the_ampc_insertion(screened):
+    assert any(r['ins_name'] == 'AMPC_ECOLI' and r['foreign_insertion'] == 'True'
+               for r in screened['ins'])

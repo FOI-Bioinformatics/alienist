@@ -413,3 +413,29 @@ def test_screen_pass2_duplicates_of_fast_pass_hits_are_dropped(tmp_path):
                 row('c1', 'DONOR', 1400, 1700)]       # the sensitive-pass find
     kept = screen_mod._drop_fast_pass_duplicates(str(p1), remapped)
     assert [r[1] for r in kept] == ['DONOR']
+
+
+# ---- pipeline audit 2026-11-01, H1: the fast-pass cap scales with the tile ---
+
+def test_fast_target_cap_defaults_to_four_per_kb_of_tile(tmp_path):
+    """A flat 25 per 50 kb tile kept fewer targets than the tile has genes; on
+    the example assembly the Swiss-Prot Cry toxins took every slot on contig
+    019 and the whole Francisella contig was called a Bacillus contaminant."""
+    assert screen_mod.resolve_fast_target_cap(_args(fast_max_target_seqs=None, fast_tile='auto')) == 200
+    assert screen_mod.resolve_fast_target_cap(_args(fast_max_target_seqs=None, fast_tile='10000')) == 40
+    # a small tile never drops below the old floor
+    assert screen_mod.resolve_fast_target_cap(_args(fast_max_target_seqs=None, fast_tile='2000')) == 25
+    # an explicit value, including 0 (no cap), wins
+    assert screen_mod.resolve_fast_target_cap(_args(fast_max_target_seqs=0)) == 0
+    assert screen_mod.resolve_fast_target_cap(_args(fast_max_target_seqs=25)) == 25
+    # tiling off: scaled to the longest contig
+    q = tmp_path / 'q.fasta'
+    q.write_text('>a\n' + 'A' * 30000 + '\n>b\n' + 'C' * 120000 + '\n')
+    assert screen_mod.resolve_fast_target_cap(
+        _args(query=str(q), fast_max_target_seqs=None, fast_tile='off')) == 480
+
+
+def test_the_real_parser_defaults_to_the_scaled_cap():
+    args = screen_mod.build_parser().parse_args(['-q', 'q.fasta', '-d', 'db.dmnd', '-s', 'm', '-o', 'o'])
+    cmd = screen_mod.pass1_align_args(args, 'db.dmnd', 'p1.blast')
+    assert cmd[cmd.index('--max_target_seqs') + 1] == '200'

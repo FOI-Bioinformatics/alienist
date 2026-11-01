@@ -7,6 +7,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Fixed (pipeline audit 2026-11-01)
+- `screen` no longer under-samples its fast pass (audit H1). The fast pass kept
+  at most 25 target proteins per 50 kb tile, fewer than the tile has genes, so a
+  protein family with many near-identical database members took every slot. On
+  the example assembly the Swiss-Prot Cry toxins left 33 Francisella hits on
+  contig 019 instead of 214; Bacillus became the contig's host and the whole
+  150 kb Francisella contig was flagged as a foreign contaminant contig. The
+  default `--fast_max_target_seqs` now scales with the tile, 4 targets per kb
+  (200 for the 50 kb auto tile; with tiling off, 4 per kb of the longest contig),
+  at no measurable alignment cost. An explicit value still wins. The opt-in
+  real-data suite now runs `screen` and asserts contig 019 keeps its host.
 - A donor whose family is unresolved is foreign again when its lineage truly
   diverges from the host's (audit H2, a regression from the A1 fix above). The
   unresolved-family placeholder was treated as never a mismatch, so a UniRef

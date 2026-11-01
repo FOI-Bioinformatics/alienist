@@ -215,7 +215,12 @@ a test asserts this list matches the code.
 
 The fast pass tiles the assembly by default (`--fast_tile auto`): DIAMOND's hit
 cap is per query sequence, so without tiling a closed genome (a single contig)
-would be capped to `--fast_max_target_seqs` hits in total.
+would be capped to `--fast_max_target_seqs` hits in total. The cap therefore
+scales with the tile by default: 4 target proteins per kb (200 per 50 kb tile;
+with tiling off, 4 per kb of the longest contig), which keeps several targets
+per gene. A flat cap of 25 per tile kept fewer targets than a tile has genes, and
+on the example assembly let the many Swiss-Prot Cry toxins crowd Francisella out
+of contig 019. Pass an explicit value (0 = no cap) to override.
 
 ## 5. Nucleotide layer for foreign DNA with no protein hit
 
