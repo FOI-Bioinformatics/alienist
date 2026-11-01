@@ -259,6 +259,12 @@ def classify_args_for(args):
         cmd += ['--scaled', str(args.scaled)]
     if args.ksize is not None:
         cmd += ['--ksize', str(args.ksize)]
+    # region shaping: classify skips merged regions under 2 kb by default, which
+    # is every single-gene insertion; screen could not lower it
+    if args.min_region_len is not None:
+        cmd += ['--min_region_len', str(args.min_region_len)]
+    if args.merge_gap is not None:
+        cmd += ['--merge_gap', str(args.merge_gap)]
     return cmd
 
 
@@ -306,6 +312,8 @@ def build_parser():
     argparser.add_argument('--no_composition_scan', required=False, default=False, action='store_true', help='Do not run the compositional anomaly scan in the final parse. By default screen (the thorough workflow) runs it to detect non-coding foreign DNA the protein search misses (default: run it)')
     argparser.add_argument('--scaled', required=False, default=None, type=cli_args.positive_int, help='Passed to classify when --sourmash_db is given: query sketch scaled factor. Use 50 when the NCBI-viruses database is included (default: classify\'s default)')
     argparser.add_argument('--ksize', required=False, default=None, type=cli_args.positive_int, help='Passed to classify when --sourmash_db is given: sourmash k-mer size; must match the database (default: classify\'s default)')
+    argparser.add_argument('--min_region_len', required=False, default=None, type=cli_args.non_negative_int, help='Passed to classify when --sourmash_db is given: skip merged regions shorter than this many bp. classify\'s default (2000) skips most single-gene insertions; lower it to classify them (default: classify\'s default)')
+    argparser.add_argument('--merge_gap', required=False, default=None, type=cli_args.non_negative_int, help='Passed to classify when --sourmash_db is given: merge flagged regions within this many bp before classifying (default: classify\'s default)')
 
     # every parse option screen forwards, declared from the shared definition and
     # defaulted to "unset" so only explicit choices are passed through

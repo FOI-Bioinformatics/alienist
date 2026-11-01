@@ -179,6 +179,37 @@ def open_maybe_gzip(path):
     return gzip.open(path, 'rt') if path.endswith('.gz') else open(path, 'r')
 
 
+def is_gzip_file(path):
+    """Whether a file starts with the gzip magic bytes (its name aside)."""
+    try:
+        with open(path, 'rb') as fo:
+            return fo.read(2) == b'\x1f\x8b'
+    except OSError:
+        return False
+
+
+def gzip_in_place(path):
+    """Compress `path` with gzip unless it already is gzip, atomically. Writers
+    whose output name ends in .gz call this so the file matches its name: every
+    reader decides by suffix (open_maybe_gzip), so a plain-text `x.blast.gz`
+    failed with BadGzipFile one stage later."""
+    import gzip
+    import shutil
+    if is_gzip_file(path):
+        return
+    tmp = f'{path}.tmp.{_os.getpid()}'
+    try:
+        with open(path, 'rb') as src, gzip.open(tmp, 'wb') as dst:
+            shutil.copyfileobj(src, dst)
+        _os.replace(tmp, path)
+    except BaseException:
+        try:
+            _os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def iter_fasta_records(path):
     """Yield Bio.SeqIO records from a FASTA that may be gzipped (by extension).
 

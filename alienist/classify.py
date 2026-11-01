@@ -170,9 +170,12 @@ def _regions_to_sketch(regions, query_index, min_len=0):
             continue
         name_to_region[name] = {'contig': contig, 'start': s, 'end': e,
                                 'sources': sources, 'length': length}
-        first = seq_to_name.get(sub)
+        # orientation-independent: sourmash hashes canonical k-mers, so a copy
+        # in the opposite orientation has the same md5 as the forward one
+        key = min(sub.upper(), global_functions.revcomp(sub).upper())
+        first = seq_to_name.get(key)
         if first is None:
-            seq_to_name[sub] = name
+            seq_to_name[key] = name
             entries.append((name, sub))
         else:
             aliases[name] = first
@@ -414,6 +417,45 @@ def backfill_foreign_regions(fr_path, results, host_tokens):
     return updated
 
 
+def refresh_run_summary(base, databases, n_backfilled):
+    """Bring parse's .summary.txt and .run_info.json in line with the re-scored
+    .foreign_regions.tsv. Re-scoring can lift a region to medium or high; left
+    alone, the summary still said "0 of N" and run_info counted 0 called regions
+    while the report, which reads the TSV, showed the new call."""
+    import json
+    from alienist import parse as parse_module
+    rows = global_functions.read_tsv(base + '.foreign_regions.tsv')
+    summary_rows = []
+    for r in rows:
+        summary_rows.append({
+            'contig': r.get('contig', ''), 'start': r.get('start', ''), 'end': r.get('end', ''),
+            'call': r.get('call', ''), 'confidence': r.get('confidence') or 0,
+            'etypes': [e for e in (r.get('evidence_types') or '').split(',') if e],
+            'donor': r.get('top_donor_family', '')})
+    summary_path = base + '.summary.txt'
+    if os.path.exists(summary_path):
+        text = open(summary_path).read()
+        cut = text.find(parse_module.FOREIGN_REGIONS_SECTION_MARKER)
+        if cut >= 0:
+            with global_functions.atomic_write(summary_path) as fo:
+                fo.write(text[:cut] + parse_module.render_foreign_regions_section(summary_rows))
+    info_path = base + '.run_info.json'
+    if os.path.exists(info_path):
+        try:
+            with open(info_path) as fo:
+                info = json.load(fo)
+        except (OSError, ValueError):
+            return
+        counts = info.setdefault('counts', {})
+        counts['foreign_regions'] = len(rows)
+        counts['foreign_regions_called'] = sum(1 for r in rows if r.get('call') in ('high', 'medium'))
+        info['nucleotide_layer'] = {'tool': 'alienist classify',
+                                    'databases': [os.path.basename(d) for d in databases],
+                                    'regions_rescored': n_backfilled}
+        with global_functions.atomic_write(info_path) as fo:
+            json.dump(info, fo, indent=2)
+
+
 def main(argv=None):
     logging.basicConfig(level=logging.INFO, format='[%(levelname)s] %(message)s')
     ap = argparse.ArgumentParser(description=software_description)
@@ -448,8 +490,8 @@ def main(argv=None):
     merged = merge_regions(regions, gap=args.merge_gap)
     log.info(f'{len(regions)} ROI(s) -> {len(merged)} merged region(s) to classify')
 
-    from Bio import SeqIO
-    query_index = {rec.id: str(rec.seq) for rec in SeqIO.parse(args.query, 'fasta')}
+    # gzip-aware like align, parse and screen (screen forwards its --query here)
+    query_index = {rec.id: str(rec.seq) for rec in global_functions.iter_fasta_records(args.query)}
 
     try:
         results = classify_regions(merged, query_index, args.sourmash_db,
@@ -465,6 +507,8 @@ def main(argv=None):
     n_foreign = sum(1 for r in results if is_foreign_to_host(r.get('assigned_taxon', ''), host_tokens) == 'foreign')
     log.info(f'Classified {n_class}/{len(results)} region(s); {n_foreign} foreign to host -> {out_path}')
     n_backfilled = backfill_foreign_regions(base + '.foreign_regions.tsv', results, host_tokens)
+    if n_backfilled:
+        refresh_run_summary(base, args.sourmash_db, n_backfilled)
     if n_backfilled:
         log.info(f'Back-populated the nucleotide taxon/relation into {n_backfilled} '
                  f'foreign region(s) and re-scored them')

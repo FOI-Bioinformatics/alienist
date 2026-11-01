@@ -195,6 +195,9 @@ def main(argv=None):
                 fields += [family, genus]
                 out.write('\t'.join(fields) + '\n')
                 num_written += 1
+    # an output named .gz is written gzip: parse decides by the name
+    if args.output.endswith('.gz'):
+        global_functions.gzip_in_place(tmp_output)
     os.replace(tmp_output, args.output)
 
     log.info(f'Wrote {num_written} metadata rows to {args.output}')

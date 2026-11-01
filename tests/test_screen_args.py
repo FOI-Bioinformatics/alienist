@@ -479,3 +479,17 @@ def test_classify_checks_every_repeated_database(tmp_path, monkeypatch, caplog):
                             '--sourmash_db', str(real)])
     assert rc == 1
     assert any('missing_gtdb.zip' in r.getMessage() for r in caplog.records)
+
+
+def test_screen_forwards_classify_region_shaping():
+    """Audit 2026-11-01 M6: classify's 2 kb --min_region_len skipped every
+    single-gene insertion region and screen had no way to lower it."""
+    a = screen_mod.build_parser().parse_args(
+        ['-q', 'q', '-d', 'd', '-s', 's', '-o', 'o', '--sourmash_db', 'db.zip',
+         '--min_region_len', '300', '--merge_gap', '1000'])
+    cmd = screen_mod.classify_args_for(a)
+    assert cmd[cmd.index('--min_region_len') + 1] == '300'
+    assert cmd[cmd.index('--merge_gap') + 1] == '1000'
+    b = screen_mod.build_parser().parse_args(['-q', 'q', '-d', 'd', '-s', 's', '-o', 'o',
+                                              '--sourmash_db', 'db.zip'])
+    assert '--min_region_len' not in screen_mod.classify_args_for(b)

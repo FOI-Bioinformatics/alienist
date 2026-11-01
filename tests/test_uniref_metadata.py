@@ -276,3 +276,16 @@ def test_genome_family_is_never_the_unresolved_placeholder():
     parse.add_foreign_contig_features(features, outputs)
     flagged = {f['contig']: f['host_family'] for f in features}
     assert flagged == {'contam': 'Enterobacteriaceae', 'cluster': 'Enterobacteriaceae'}, flagged
+
+
+def test_a_gz_output_is_written_gzip(tmp_path):
+    """Audit 2026-11-01 M3: -o meta.tsv.gz wrote plain text, and parse, which
+    decompresses by the name, failed with BadGzipFile."""
+    import gzip
+    fasta = os.path.join(str(tmp_path), 'uniref.fasta')
+    _write_uniref(fasta)
+    out = os.path.join(str(tmp_path), 'meta.tsv.gz')
+    r = subprocess.run([sys.executable, '-m', 'alienist.uniref_metadata', '-i', fasta, '-o', out],
+                       cwd=REPO_ROOT, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert gzip.open(out, 'rt').readline().startswith('id\ttaxonomy_id')

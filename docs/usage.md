@@ -255,7 +255,10 @@ Keep the query `--scaled` at or below the smallest database's scaled value (use
 `--scaled 50` when the NCBI-viruses database is included). Regions within
 `--merge_gap` bp (default 5000) are merged first, and merged regions shorter than
 `--min_region_len` bp (default 2000) are skipped as too hash-poor to classify. The
-`screen` workflow can run this step automatically with `--sourmash_db`.
+`screen` workflow can run this step automatically with `--sourmash_db`, and
+forwards `--min_region_len`, `--merge_gap`, `--scaled` and `--ksize` to it; the
+default minimum skips most single-gene insertions, so lower it there to classify
+them.
 
 ## 6. Reporting
 

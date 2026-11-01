@@ -19,6 +19,25 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`<name>.dmnd`), which the docs already promised (audit L11), and its next-step
   hint shows the `screen --fast_database/--fast_metadata` command.
 
+### Fixed (pipeline audit 2026-11-01, medium)
+- `classify` refreshes `.summary.txt` and the `.run_info.json` counts after it
+  re-scores `.foreign_regions.tsv` (audit M1). A region lifted to medium by the
+  nucleotide layer was counted in the report but not in the summary ("0 of 1") or
+  `run_info`. `run_info` also records the nucleotide-layer databases.
+- A rerun of `parse` into the same folder removes this basename's optional
+  outputs it does not write this time, and any `.region_taxonomy.tsv` from the
+  previous parse (audit M2). `report` and `classify` used to read an old
+  `.foreign_regions.tsv` or `.composition.tsv` next to the new `.ins.tsv`.
+- A `.gz` output name is written gzip by `align` and `uniref_metadata`, and a
+  gzipped `.tsv.gz`/`.txt.gz` metadata file is detected as TSV (audit M3). All
+  three crashed one stage later (`BadGzipFile`, or the `.dat` parser).
+- `classify` reads a gzipped query, which `screen` forwards (audit M4).
+- `classify` sketches two copies of an element in opposite orientations once
+  (audit M5); sourmash hashes canonical k-mers, so they shared an md5 and
+  `multigather -U` still aborted the run after the identical-copy fix.
+- `screen` forwards `--min_region_len` and `--merge_gap` to `classify` (audit
+  M6); the 2 kb default skips most single-gene insertions.
+
 ### Fixed (pipeline audit 2026-11-01)
 - A repeated `--sourmash_db` keeps every database (audit H5). The dispatcher
   allows repeating it, but `classify` and `screen` stored only the last

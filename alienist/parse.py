@@ -462,7 +462,7 @@ def build_parser():
     argparser.add_argument('--do_not_split_id',required=False,default=False,action='store_true',help='If specified, will not split entry name by "|" in metadata. In UniProt, the sequence identifier (.faa) is a subset of the entry_name field. When using custom metadata, use this flag if your sequence collection have "|" signs in sequence headers (default: off)')
 
     argparser.add_argument('--extra_metadata',required=False,default=None,action='append',help='A further metadata file (any format; detected from the file) for subjects the main metadata does not describe. Repeatable. Used by "screen" when its fast database names proteins differently from the main one (e.g. UniRef90 IDs next to UniProt entry names); an ID in both files takes the main metadata\'s entry')
-    argparser.add_argument('--metadata_format',required=False,default='auto',choices=('auto','uniprot_dat','uniprot_sql','tsv'),help='Format of the metadata database file. "auto" detects by file extension: .sql=uniprot_sql, .dat/.dat.gz=uniprot_dat, .tsv/.txt=tsv (default: "auto")')
+    argparser.add_argument('--metadata_format',required=False,default='auto',choices=('auto','uniprot_dat','uniprot_sql','tsv'),help='Format of the metadata database file. "auto" detects by file extension: .sql=uniprot_sql, .dat/.dat.gz=uniprot_dat, .tsv/.txt (optionally .gz)=tsv (default: "auto")')
 
     argparser.add_argument('--identity_key',required=False,default='ident_protein',choices=('ident_protein',),help='Identity strategy to use (default: "ident_protein")')
 
@@ -632,8 +632,12 @@ def detect_metadata_format(path, requested='auto'):
         return requested
     if path.endswith('.sql'):
         return 'uniprot_sql'
-    if path.endswith('.tsv') or path.endswith('.txt'):
+    # a gzipped TSV is still a TSV (the loader decompresses by suffix); it used to
+    # fall through to the sqlite probe and then to the .dat parser, which crashed
+    if path.endswith(('.tsv', '.txt', '.tsv.gz', '.txt.gz')):
         return 'tsv'
+    if path.endswith('.dat.gz'):
+        return 'uniprot_dat'     # gzip cannot be sqlite; a plain .dat is still sniffed
     try:
         print('Checking if database is SQL formatted')
         conn = sqlite3.connect(path)
@@ -1032,14 +1036,27 @@ def render_run_summary(output_basename, num_contigs, summary_organism_numBP,
                  f"(confidence {ins['confidence']})\n")
     # unified foreign regions ranked by fused confidence (medium/high only in the summary)
     if emit_foreign_regions:
-        called = sorted([r for r in summary_foreign_regions if r['call'] in ('high','medium')],
-                        key=lambda x: x['confidence'], reverse=True)
-        out.append(f'\nForeign regions (fused, medium+): {len(called)} '
-                 f'of {len(summary_foreign_regions)} candidate(s)\n')
-        for r in called:
-            donor = f" donor {r['donor']}" if r['donor'] else ''
-            out.append(f"  [{r['call']}] {r['contig']}:{r['start']}-{r['end']} "
-                     f"({'+'.join(r['etypes'])}{donor}, confidence {r['confidence']})\n")
+        out.append(render_foreign_regions_section(summary_foreign_regions))
+    return ''.join(out)
+
+
+#: Opens the summary's foreign-regions section, its last one. `classify` finds
+#: it to replace the section after re-scoring the regions.
+FOREIGN_REGIONS_SECTION_MARKER = '\nForeign regions (fused, medium+):'
+
+
+def render_foreign_regions_section(summary_foreign_regions):
+    """The run summary's foreign-regions section. Each row is a dict with contig,
+    start, end, call, confidence, etypes (list) and donor. Shared by parse and by
+    classify, which re-renders it after the nucleotide layer re-scores regions."""
+    called = sorted([r for r in summary_foreign_regions if r['call'] in ('high','medium')],
+                    key=lambda x: float(x['confidence']), reverse=True)
+    out = [f'{FOREIGN_REGIONS_SECTION_MARKER} {len(called)} '
+           f'of {len(summary_foreign_regions)} candidate(s)\n']
+    for r in called:
+        donor = f" donor {r['donor']}" if r['donor'] else ''
+        out.append(f"  [{r['call']}] {r['contig']}:{r['start']}-{r['end']} "
+                   f"({'+'.join(r['etypes'])}{donor}, confidence {r['confidence']})\n")
     return ''.join(out)
 
 
@@ -1678,6 +1695,22 @@ def validate_inputs(swissprot_db_file, diamond_file_path, output_path, taxdump_d
     return None
 
 
+def remove_stale_outputs(out, writes):
+    """Remove this basename's optional outputs that the current run will not
+    write. Left in place, a file from an earlier run into the same folder was read
+    as current by report and classify -- the old foreign regions shown next to a
+    new .ins.tsv that has none. `out(suffix)` builds the path; `writes` maps each
+    optional suffix to whether this run produces it. Returns the removed paths."""
+    removed = []
+    for suffix, will_write in writes.items():
+        path = out(suffix)
+        if not will_write and os.path.exists(path):
+            os.remove(path)
+            removed.append(path)
+            print(f'Removed {os.path.basename(path)} from an earlier run (this run does not produce it)')
+    return removed
+
+
 def load_taxonomy(taxdump_dir):
     """Optional NCBI taxonomy for rank-aware family/genus and graded foreign calls."""
     if taxdump_dir is None:
@@ -2171,6 +2204,13 @@ def main(argv=None):
         print(error)
         print('Terminating!')
         return 1
+    remove_stale_outputs(out, writes={
+        '.ins_regions.tsv': args.emit_ins_regions,
+        '.composition.tsv': composition_scan and bool(args.query),
+        '.foreign_regions.tsv': emit_foreign_regions,
+        # classify's output describes the regions of the PREVIOUS parse
+        '.region_taxonomy.tsv': False,
+    })
     taxonomy_db = load_taxonomy(args.taxdump)
 
     ### Determine database format

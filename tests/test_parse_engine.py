@@ -377,6 +377,32 @@ def test_detect_metadata_format_by_extension(tmp_path):
     assert parse.detect_metadata_format(str(tmp_path / 'x.txt')) == 'tsv'
 
 
+
+def test_detect_metadata_format_recognises_gzipped_names(tmp_path):
+    """Audit 2026-11-01 M3: a gzipped TSV fell through to the sqlite probe and
+    then to the .dat parser, which crashed with SwissProtParserError."""
+    import gzip
+    p = tmp_path / 'meta.tsv.gz'
+    with gzip.open(str(p), 'wt') as fo:
+        fo.write('id\ttaxonomy_id\torganism\torganism_classification\tsequence_length\n'
+                 f'X\t100\tE. coli\t{";".join(_ECO_LINEAGE)}\t80\n')
+    assert parse.detect_metadata_format(str(p)) == 'tsv'
+    assert parse.load_metadata(str(p), 'tsv', {'X'})['X']['taxonomy_id'] == 100
+    assert parse.detect_metadata_format(str(tmp_path / 'x.txt.gz')) == 'tsv'
+    assert parse.detect_metadata_format(str(tmp_path / 'x.dat.gz')) == 'uniprot_dat'
+
+
+def test_gzip_in_place_matches_the_file_to_its_name(tmp_path):
+    import gzip
+    from alienist import global_functions as gf
+    p = tmp_path / 'a.blast.gz'
+    p.write_text('row\n')
+    gf.gzip_in_place(str(p))
+    assert gf.is_gzip_file(str(p)) and gzip.open(str(p), 'rt').read() == 'row\n'
+    gf.gzip_in_place(str(p))          # already gzip: left alone, not double-compressed
+    assert gzip.open(str(p), 'rt').read() == 'row\n'
+
+
 def test_detect_metadata_format_sniffs_a_real_sqlite_file(tmp_path):
     import sqlite3
     p = tmp_path / 'meta.dat'          # deliberately the wrong extension
@@ -868,3 +894,38 @@ def test_extra_metadata_fills_in_ids_the_main_metadata_lacks(tmp_path):
     r = subprocess.run(base + ['--extra_metadata', str(tmp_path / 'absent.tsv')],
                        capture_output=True, text=True)
     assert r.returncode == 1 and 'extra metadata' in r.stdout
+
+
+def test_a_rerun_removes_optional_outputs_it_does_not_write(tmp_path):
+    import os
+    """Audit 2026-11-01 M2: optional outputs from an earlier run into the same
+    folder were left in place and read by report/classify as current."""
+    out = lambda suffix: str(tmp_path / ('x' + suffix))
+    for suffix in ('.ins_regions.tsv', '.composition.tsv', '.foreign_regions.tsv',
+                   '.region_taxonomy.tsv', '.ins.tsv'):
+        open(out(suffix), 'w').write('old\n')
+    removed = parse.remove_stale_outputs(out, {'.ins_regions.tsv': False, '.composition.tsv': True,
+                                               '.foreign_regions.tsv': False,
+                                               '.region_taxonomy.tsv': False})
+    assert sorted(os.path.basename(p) for p in removed) == [
+        'x.foreign_regions.tsv', 'x.ins_regions.tsv', 'x.region_taxonomy.tsv']
+    assert os.path.exists(out('.composition.tsv')) and os.path.exists(out('.ins.tsv'))
+
+
+def test_parse_rerun_without_the_scan_drops_the_old_composition_and_regions(tmp_path):
+    import subprocess, sys
+    meta = tmp_path / 'm.tsv'
+    _write_tsv_metadata(meta, [f'HOSTP\t100\tE. coli\t{";".join(_ECO_LINEAGE)}\t80'])
+    row = ['ctg1', 'HOSTP', '99', '80', '0', '0', '1', '240', '1', '80', '1e-50', '200', '+',
+           'M' * 80, 'M' * 80]
+    aln = tmp_path / 'aln.blast'; aln.write_text('\t'.join(row) + '\n')
+    od = tmp_path / 'out'; od.mkdir()
+    for suffix in ('.composition.tsv', '.foreign_regions.tsv', '.region_taxonomy.tsv'):
+        (od / ('x' + suffix)).write_text('stale\n')
+    r = subprocess.run([sys.executable, '-m', 'alienist.parse', '-i', str(aln), '-s', str(meta),
+                        '-o', str(od), '-b', 'x', '--metadata_format', 'tsv', '--no_foreign_regions'],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert not (od / 'x.composition.tsv').exists()       # no --query: no scan this run
+    assert not (od / 'x.foreign_regions.tsv').exists()
+    assert not (od / 'x.region_taxonomy.tsv').exists()
