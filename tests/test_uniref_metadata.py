@@ -161,7 +161,7 @@ def test_tsv_rank_columns_reach_parse_and_an_unresolved_family_is_not_foreign(tm
     assert parse.families_differ('Bacillaceae', 'Enterobacteriaceae')
 
 
-def test_without_taxdump_degrades_to_organism(tmp_path):
+def test_without_taxdump_leaves_the_lineage_unresolved(tmp_path):
     work = str(tmp_path)
     fasta = os.path.join(work, 'uniref.fasta')
     _write_uniref(fasta)
@@ -174,5 +174,118 @@ def test_without_taxdump_degrades_to_organism(tmp_path):
 
     lines = open(out_tsv).read().strip().splitlines()
     rows = {ln.split('\t')[0]: ln.split('\t') for ln in lines[1:]}
-    # lineage falls back to just the organism name
-    assert rows['UniRef90_TEST1'][3] == 'Escherichia coli'
+    # audit 2026-11-01 H6: the lineage is unknown, written empty, and the rank
+    # columns are present but blank. It used to be [organism], which parse read
+    # positionally as a family: every organism name its own family.
+    header = lines[0].split('\t')
+    assert header[-2:] == ['family', 'genus']
+    assert rows['UniRef90_TEST1'][2] == 'Escherichia coli'
+    assert rows['UniRef90_TEST1'][3] == ''
+    assert rows['UniRef90_TEST1'][6:8] == ['', '']
+
+
+def test_strains_of_one_species_are_not_two_families_without_a_taxdump(tmp_path):
+    """H6 end to end: UniRef metadata built without a taxdump made E. coli and
+    E. coli K-12 two "families", so the contig was an organism conflict and the
+    host's own strain a confident foreign donor."""
+    import _synth
+    host = _synth.Organism('Escherichia coli', 562, [])
+    strain = _synth.Organism('Escherichia coli str. K-12 substr. MG1655', 511145, [])
+    case = _synth.InsertionCase()
+    case.add_insertion('ctg1', 'UniRef90_HOST', host, 'UniRef90_STRAIN', strain, host_gc=0.5, ins_gc=0.5)
+    case.rank_labels = {'UniRef90_HOST': ('', ''), 'UniRef90_STRAIN': ('', '')}
+    out = case.run(str(tmp_path))
+    row = out.insertion('UniRef90_STRAIN')
+    assert row['foreign_insertion'] == 'False', row
+    assert not out.conflicts, out.conflicts
+
+
+# ---- pipeline audit 2026-11-01, H2/H3: unresolved families ------------------
+
+def _ecoli():
+    import _synth
+    return _synth.Organism('Escherichia coli', 562,
+                           ['Bacteria', 'Pseudomonadota', 'Gammaproteobacteria', 'Enterobacterales',
+                            'Enterobacteriaceae', 'Escherichia'])
+
+
+def _run_uniref_insertion(tmp_path, donor_lineage, donor_name):
+    import _synth
+    host = _ecoli()
+    donor = _synth.Organism(donor_name, 91061, donor_lineage)
+    case = _synth.InsertionCase()
+    case.add_insertion('ctg1', 'HOST_ECOLI', host, 'UniRef50_DONOR', donor, host_gc=0.5, ins_gc=0.5)
+    # UniRef metadata: the host resolved by rank, the donor cluster only above family
+    case.rank_labels = {'HOST_ECOLI': ('Enterobacteriaceae', 'Escherichia'),
+                        'UniRef50_DONOR': ('', '')}
+    out = case.run(str(tmp_path))
+    return out.insertion('UniRef50_DONOR'), out
+
+
+def test_a_donor_resolved_above_family_that_diverges_is_still_foreign(tmp_path):
+    """H2: PR #81 made an unresolved family never count as a mismatch, so a
+    cluster resolved only to the class Bacilli inside an E. coli gene -- a split
+    at the phylum -- was called native and dropped from the foreign regions."""
+    row, out = _run_uniref_insertion(tmp_path, ['Bacteria', 'Bacillota', 'Bacilli'], 'Bacilli')
+    assert row['ins_family'] == 'no_fam'
+    assert row['foreign_insertion'] == 'True' and row['foreign_call'] == 'foreign', row
+    import csv, os
+    regions = list(csv.DictReader(open(os.path.join(out.dir, f'{out.base}.foreign_regions.tsv')),
+                                  delimiter='\t'))
+    assert any('insertion' in r['evidence_types'] for r in regions), regions
+
+
+def test_a_donor_resolved_only_to_an_ancestor_of_the_host_is_not_foreign(tmp_path):
+    """The case the placeholder rule exists for: a class-level cluster above the
+    host's own lineage may be the host's family, unresolved."""
+    row, _ = _run_uniref_insertion(
+        tmp_path, ['Bacteria', 'Pseudomonadota', 'Gammaproteobacteria'], 'Gammaproteobacteria')
+    assert row['foreign_insertion'] == 'False', row
+    assert row['taxonomic_distance'] == ''
+
+
+def test_families_differ_uses_lineage_when_a_family_is_unresolved():
+    from alienist import parse
+    host = _ecoli().lineage
+    assert parse.families_differ('Bacillaceae', 'Enterobacteriaceae')
+    assert not parse.families_differ('no_fam', 'Enterobacteriaceae')               # no lineage: no evidence
+    assert parse.families_differ('no_fam', 'Enterobacteriaceae',
+                                 ['Bacteria', 'Bacillota', 'Bacilli'], host)        # diverges at phylum
+    assert not parse.families_differ('no_fam', 'Enterobacteriaceae', host[:3], host)  # an ancestor
+
+
+def test_genome_family_is_never_the_unresolved_placeholder():
+    """H3: in a UniRef50 run the placeholder pooled enough clusters to outweigh
+    the host family, became the genome family, and switched whole-contig
+    detection off."""
+    import types
+    from alienist import parse
+    host = _ecoli().lineage
+    bac = ['Bacteria', 'Bacillota', 'Bacilli', 'Bacillales', 'Bacillaceae', 'Bacillus']
+    outputs = types.SimpleNamespace(
+        genome_family_numBP={'no_fam': 2_600_000, 'Enterobacteriaceae': 2_400_000, 'Bacillaceae': 60_000},
+        genome_family_lineage={'no_fam': host[:2], 'Enterobacteriaceae': host, 'Bacillaceae': bac},
+        ctg_host_info={'chrom': {'family': 'Enterobacteriaceae', 'confidence': 'high',
+                                 'lineage': host, 'numBP': 2_400_000},
+                       'contam': {'family': 'Bacillaceae', 'confidence': 'high',
+                                  'lineage': bac, 'numBP': 60_000},
+                       'cluster': {'family': 'no_fam', 'confidence': 'high',
+                                   'lineage': ['Bacteria', 'Bacillota', 'Bacilli'], 'numBP': 9_000}},
+        ctg_extent={'chrom': (1, 2_400_000), 'contam': (1, 60_000), 'cluster': (1, 9_000)})
+    features = []
+    parse.add_foreign_contig_features(features, outputs)
+    flagged = {f['contig']: f['host_family'] for f in features}
+    assert flagged == {'contam': 'Enterobacteriaceae', 'cluster': 'Enterobacteriaceae'}, flagged
+
+
+def test_a_gz_output_is_written_gzip(tmp_path):
+    """Audit 2026-11-01 M3: -o meta.tsv.gz wrote plain text, and parse, which
+    decompresses by the name, failed with BadGzipFile."""
+    import gzip
+    fasta = os.path.join(str(tmp_path), 'uniref.fasta')
+    _write_uniref(fasta)
+    out = os.path.join(str(tmp_path), 'meta.tsv.gz')
+    r = subprocess.run([sys.executable, '-m', 'alienist.uniref_metadata', '-i', fasta, '-o', out],
+                       cwd=REPO_ROOT, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert gzip.open(out, 'rt').readline().startswith('id\ttaxonomy_id')

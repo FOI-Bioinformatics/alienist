@@ -883,18 +883,6 @@ def test_insert_is_left_out_of_its_own_host_background():
 
 # ---- audit 2026-10-28, B8 / B12 / P2 ----------------------------------------
 
-def test_rows_duplicating_spans_drops_flank_hits_the_fast_pass_already_holds():
-    def row(q, s, qs, qe):
-        return [q, s, '99', '100', '0', '0', str(qs), str(qe), '1', '100', '1e-50', '200', '+', 'M', 'M']
-    spans = {('c1', 'P1'): [(1000, 1300)], ('c1', 'P2'): [(5000, 5300)]}
-    rows = [row('c1', 'P1', 1010, 1290),      # the same gene again (padded flank)
-            row('c1', 'P1', 1290, 1600),      # mostly new sequence: kept
-            row('c1', 'P3', 1000, 1300),      # new subject: kept
-            row('c1', 'P2', 5300, 5000)]      # minus strand, same hit
-    dup = gf.rows_duplicating_spans(rows, spans)
-    assert dup == {0, 3}
-
-
 def test_overlaps_any_with_precomputed_ends_matches_the_plain_call():
     merged = gf.merge_intervals([(10, 20), (30, 40), (100, 200)])
     ends = gf.interval_ends(merged)
@@ -909,3 +897,16 @@ def test_gap_content_ranges_base_zero_is_the_base_one_frame_shifted():
     r1 = gf.get_seq2_content_ranges_in_seq1_gaps('AB--CD', 'ABXYCD', 1, 1, 1, 3)[0][1]
     for key in ('seq1_start', 'seq1_end', 'seq2_start', 'seq2_end', 'content_start', 'content_end'):
         assert r1[key] - r0[key] == 1, key
+
+
+def test_z_secondary_uses_the_window_max_abs_z_under_dias_scoring():
+    """Audit 2026-11-01 L4: under --composition_score dias the score is 0-3
+    points; the |z| threshold was mapped onto it by rounding down, so 2.5
+    admitted a window with max |z| 2.1 and any value below 1 disabled the gate."""
+    wins = [{'p_value': 1e-12, 'score': 2.0, 'gc_z': 2.1, 'tetra_z': 0.4},
+            {'p_value': 1e-12, 'score': 3.0, 'gc_z': -0.2, 'tetra_z': 3.4}] + \
+           [{'p_value': 0.9, 'score': 0.0, 'gc_z': 0.1, 'tetra_z': 0.1}] * 20
+    out = gf.fdr_label_windows(wins, fdr=0.05, z_secondary=2.5)
+    assert [w['anomalous'] for w in out[:2]] == [False, True]
+    out = gf.fdr_label_windows(wins, fdr=0.05, z_secondary=0.5)
+    assert [w['anomalous'] for w in out[:2]] == [True, True]

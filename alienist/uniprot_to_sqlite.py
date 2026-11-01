@@ -150,6 +150,12 @@ def main(argv=None):
     # init db
     print('Init db')
     os.makedirs(os.path.dirname(os.path.abspath(output_sqlite_file)), exist_ok=True)
+    # build into a temporary file and rename it into place at the end, so an
+    # interrupted build cannot leave a partial .sql that parse would accept
+    final_sqlite_file = output_sqlite_file
+    output_sqlite_file = final_sqlite_file + '.tmp'
+    if os.path.exists(output_sqlite_file):
+        os.remove(output_sqlite_file)       # left by an earlier interrupted build
     conn = sqlite3.connect(output_sqlite_file)
     cursor = conn.cursor()
     # compile table column keys and types
@@ -291,6 +297,7 @@ def main(argv=None):
     uniprotdb_fo_raw.close()
     # close sqlite database handle
     conn.close()
+    os.replace(output_sqlite_file, final_sqlite_file)
 
     print('... done!')
     return 0

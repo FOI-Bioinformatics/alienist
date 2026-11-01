@@ -352,6 +352,9 @@ def main(argv=None):
         return 1
     if os.path.getsize(alignment_output_path) == 0:
         log.warning('The alignment produced no hits; the output file is empty')
+    # an output named .gz is written gzip, as every reader assumes from the name
+    if alignment_output_path.endswith('.gz'):
+        global_functions.gzip_in_place(alignment_output_path)
 
     ### Write a provenance sidecar so `alienist parse` can record how this alignment
     ### was produced (DIAMOND version + command + input checksums).

@@ -413,3 +413,101 @@ def test_screen_pass2_duplicates_of_fast_pass_hits_are_dropped(tmp_path):
                 row('c1', 'DONOR', 1400, 1700)]       # the sensitive-pass find
     kept = screen_mod._drop_fast_pass_duplicates(str(p1), remapped)
     assert [r[1] for r in kept] == ['DONOR']
+
+
+# ---- pipeline audit 2026-11-01, H1: the fast-pass cap scales with the tile ---
+
+def test_fast_target_cap_defaults_to_four_per_kb_of_tile(tmp_path):
+    """A flat 25 per 50 kb tile kept fewer targets than the tile has genes; on
+    the example assembly the Swiss-Prot Cry toxins took every slot on contig
+    019 and the whole Francisella contig was called a Bacillus contaminant."""
+    assert screen_mod.resolve_fast_target_cap(_args(fast_max_target_seqs=None, fast_tile='auto')) == 200
+    assert screen_mod.resolve_fast_target_cap(_args(fast_max_target_seqs=None, fast_tile='10000')) == 40
+    # a small tile never drops below the old floor
+    assert screen_mod.resolve_fast_target_cap(_args(fast_max_target_seqs=None, fast_tile='2000')) == 25
+    # an explicit value, including 0 (no cap), wins
+    assert screen_mod.resolve_fast_target_cap(_args(fast_max_target_seqs=0)) == 0
+    assert screen_mod.resolve_fast_target_cap(_args(fast_max_target_seqs=25)) == 25
+    # tiling off: scaled to the longest contig
+    q = tmp_path / 'q.fasta'
+    q.write_text('>a\n' + 'A' * 30000 + '\n>b\n' + 'C' * 120000 + '\n')
+    assert screen_mod.resolve_fast_target_cap(
+        _args(query=str(q), fast_max_target_seqs=None, fast_tile='off')) == 480
+
+
+def test_the_real_parser_defaults_to_the_scaled_cap():
+    args = screen_mod.build_parser().parse_args(['-q', 'q.fasta', '-d', 'db.dmnd', '-s', 'm', '-o', 'o'])
+    cmd = screen_mod.pass1_align_args(args, 'db.dmnd', 'p1.blast')
+    assert cmd[cmd.index('--max_target_seqs') + 1] == '200'
+
+
+def test_fast_metadata_goes_to_the_fast_parse_and_both_reach_the_final_parse():
+    a = _args(fast_metadata='u90.tsv', metadata='trembl.sql', metadata_format='uniprot_sql')
+    p1 = screen_mod.pass1_parse_args(a, 'p1.blast', 'p1dir')
+    assert p1[p1.index('-s') + 1] == 'u90.tsv'
+    assert p1[p1.index('--metadata_format') + 1] == 'auto'
+    final = screen_mod.final_parse_args(a, 'merged.blast')
+    assert final[final.index('-s') + 1] == 'trembl.sql'
+    assert final[final.index('--extra_metadata') + 1] == 'u90.tsv'
+    # without it nothing changes
+    b = _args(fast_metadata=None, metadata='m.tsv')
+    assert '--extra_metadata' not in screen_mod.final_parse_args(b, 'merged.blast')
+    assert screen_mod.pass1_parse_args(b, 'p1.blast', 'd')[3] == 'm.tsv'
+
+
+def test_a_repeated_sourmash_db_keeps_every_database():
+    """Audit 2026-11-01 H5: the dispatcher allows repeating --sourmash_db, but
+    the default store action kept only the last occurrence -- GTDB dropped in
+    favour of the viral database, without a word."""
+    a = screen_mod.build_parser().parse_args(
+        ['-q', 'q', '-d', 'd', '-s', 's', '-o', 'o',
+         '--sourmash_db', 'gtdb.zip', '--sourmash_db', 'viruses.zip', 'extra.zip'])
+    assert a.sourmash_db == ['gtdb.zip', 'viruses.zip', 'extra.zip']
+    assert screen_mod.build_parser().parse_args(['-q', 'q', '-d', 'd', '-s', 's', '-o', 'o']).sourmash_db is None
+    cmd = screen_mod.classify_args_for(a)
+    assert cmd[cmd.index('--sourmash_db') + 1:cmd.index('--sourmash_db') + 4] == ['gtdb.zip', 'viruses.zip', 'extra.zip']
+
+
+def test_classify_checks_every_repeated_database(tmp_path, monkeypatch, caplog):
+    import logging
+    from alienist import classify
+    monkeypatch.setattr(classify, 'sourmash_available', lambda: True)
+    real = tmp_path / 'v.zip'; real.write_text('x')
+    with caplog.at_level(logging.ERROR, logger='alienist.classify'):
+        rc = classify.main(['-i', str(tmp_path), '-b', 'x', '-q', str(tmp_path / 'q.fa'),
+                            '--sourmash_db', str(tmp_path / 'missing_gtdb.zip'),
+                            '--sourmash_db', str(real)])
+    assert rc == 1
+    assert any('missing_gtdb.zip' in r.getMessage() for r in caplog.records)
+
+
+def test_screen_forwards_classify_region_shaping():
+    """Audit 2026-11-01 M6: classify's 2 kb --min_region_len skipped every
+    single-gene insertion region and screen had no way to lower it."""
+    a = screen_mod.build_parser().parse_args(
+        ['-q', 'q', '-d', 'd', '-s', 's', '-o', 'o', '--sourmash_db', 'db.zip',
+         '--min_region_len', '300', '--merge_gap', '1000'])
+    cmd = screen_mod.classify_args_for(a)
+    assert cmd[cmd.index('--min_region_len') + 1] == '300'
+    assert cmd[cmd.index('--merge_gap') + 1] == '1000'
+    b = screen_mod.build_parser().parse_args(['-q', 'q', '-d', 'd', '-s', 's', '-o', 'o',
+                                              '--sourmash_db', 'db.zip'])
+    assert '--min_region_len' not in screen_mod.classify_args_for(b)
+
+
+def test_sensitive_rows_inside_the_insert_are_kept_and_flank_repeats_dropped(tmp_path):
+    """Audit 2026-11-01 L2: the same-subject overlap test measured against the
+    fast-pass HSP span, which includes the insertion gap, so a hit to the same
+    protein INSIDE the insert was dropped; and with --fast_database the flank
+    genes came back under other IDs and were not dropped at all."""
+    def row(q, s, qs, qe):
+        return [q, s, '99', '100', '0', '0', str(qs), str(qe), '1', '100', '1e-50', '200', '+', 'M', 'M']
+    p1 = tmp_path / 'pass1.blast'
+    # the host HSP spans 1000-5000 across a 2000-3500 insert; a flank gene at 5200-5800
+    p1.write_text('\t'.join(row('c1', 'UniRef90_HOST', 1000, 5000)) + '\n'
+                  + '\t'.join(row('c1', 'UniRef90_FLANK', 5200, 5800)) + '\n')
+    remapped = [row('c1', 'UniRef90_HOST', 2100, 3400),     # same protein, inside the insert
+                row('c1', 'sp|P1|FLANK_ECOLI', 5210, 5790),  # the flank gene under its UniProt ID
+                row('c1', 'sp|P2|DONOR', 2000, 3500)]        # the donor
+    kept = screen_mod._drop_fast_pass_duplicates(str(p1), remapped, [('c1', 2000, 3500)])
+    assert [r[1] for r in kept] == ['UniRef90_HOST', 'sp|P2|DONOR']

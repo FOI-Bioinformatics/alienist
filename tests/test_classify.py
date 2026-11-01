@@ -361,3 +361,91 @@ class caplog_records:
     def __exit__(self, *exc):
         import logging
         logging.getLogger('alienist.classify').removeHandler(self.handler)
+
+
+# ---- pipeline audit 2026-11-01, M1/M4/M5 ------------------------------------
+
+def _low_composition_region_dir(tmp_path):
+    """A parse output whose one region is a composition-only candidate called low,
+    with the summary and run_info parse writes alongside it."""
+    import json
+    from alienist import parse as parse_mod
+    from alienist import regions as regions_module
+    indir, genome, base = _classify_inputs(tmp_path)
+    score, call, n_ev, _ = regions_module.score_region(None, 'high', 1.5, None, '', '', tsd=False)
+    assert call == 'low'
+    (tmp_path / 'x.foreign_regions.tsv').write_text(
+        '\t'.join(_FR_HEADER) + '\n' +
+        '\t'.join(['ctg1', '1000', '6000', '5001', 'composition', str(n_ev), '', '',
+                   'Enterobacteriaceae', 'high', '1.5', '', '', '', '', '', '',
+                   str(score), call]) + '\n')
+    summary_rows = [{'contig': 'ctg1', 'start': 1000, 'end': 6000, 'call': call,
+                     'confidence': score, 'etypes': ['composition'], 'donor': ''}]
+    (tmp_path / 'x.summary.txt').write_text(
+        'Alienist summary for "x"\n' + parse_mod.render_foreign_regions_section(summary_rows))
+    (tmp_path / 'x.run_info.json').write_text(json.dumps(
+        {'counts': {'foreign_regions': 1, 'foreign_regions_called': 0}}))
+    return indir, genome
+
+
+def test_classify_refreshes_the_summary_and_run_info_after_rescoring(tmp_path, monkeypatch):
+    """M1: re-scoring lifted the region to medium in .foreign_regions.tsv, but the
+    summary still said "0 of 1" and run_info counted 0 called regions."""
+    import json
+    indir, genome = _low_composition_region_dir(tmp_path)
+    db = tmp_path / 'db.zip'; db.write_text('x')
+    monkeypatch.setattr(classify, 'sourmash_available', lambda: True)
+    monkeypatch.setattr(classify, 'classify_regions',
+                        lambda *a, **k: [{'contig': 'ctg1', 'start': 1000, 'end': 6000,
+                                          'sources': 'ins', 'length': 5001,
+                                          'assigned_taxon': 'Bacillus phage SPP1',
+                                          'f_match': 0.9, 'reason': 'ok'}])
+    assert classify.main(['-i', indir, '-b', 'x', '-q', genome, '--sourmash_db', str(db)]) == 0
+    import csv
+    fr = list(csv.DictReader(open(tmp_path / 'x.foreign_regions.tsv'), delimiter='\t'))
+    assert fr[0]['call'] in ('medium', 'high')
+    summary = (tmp_path / 'x.summary.txt').read_text()
+    assert summary.startswith('Alienist summary for "x"\n')
+    assert 'Foreign regions (fused, medium+): 1 of 1' in summary, summary
+    info = json.loads((tmp_path / 'x.run_info.json').read_text())
+    assert info['counts']['foreign_regions_called'] == 1
+    assert info['nucleotide_layer']['regions_rescored'] == 1
+
+
+def test_classify_reads_a_gzipped_query(tmp_path, monkeypatch):
+    """M4: screen forwards a .fasta.gz query, which classify opened as text."""
+    import gzip
+    indir, genome, _ = _classify_inputs(tmp_path)
+    gz = tmp_path / 'g.fasta.gz'
+    with gzip.open(str(gz), 'wt') as fo:
+        fo.write(open(genome).read())
+    db = tmp_path / 'db.zip'; db.write_text('x')
+    seen = {}
+    monkeypatch.setattr(classify, 'sourmash_available', lambda: True)
+
+    def _capture(regions, query_index, *a, **k):
+        seen['index'] = query_index
+        return []
+    monkeypatch.setattr(classify, 'classify_regions', _capture)
+    assert classify.main(['-i', indir, '-b', 'x', '-q', str(gz), '--sourmash_db', str(db)]) == 0
+    assert len(seen['index']['ctg1']) == 20000
+
+
+def test_reverse_complement_copies_are_sketched_once():
+    """M5: sourmash hashes canonical k-mers, so a copy in the opposite orientation
+    has the same md5 and multigather -U still aborted the run."""
+    from alienist import global_functions as gf
+    element = 'ACGGTCAAGT' * 200
+    genome = 'T' * 500 + element + 'G' * 500 + gf.revcomp(element) + 'C' * 500
+    s2 = 500 + len(element) + 500
+    regions = [('c1', 501, 500 + len(element), 'ins'), ('c1', s2 + 1, s2 + len(element), 'ins')]
+    _untested, entries, _n2r, aliases = classify._regions_to_sketch(regions, {'c1': genome})
+    assert len(entries) == 1
+    assert aliases == {f'c1:{s2 + 1}-{s2 + len(element)}': f'c1:501-{500 + len(element)}'}
+
+
+def test_a_phage_is_foreign_even_when_the_host_genus_is_unknown():
+    """Audit 2026-11-01 L9: the viral rule was checked after the host, so a parse
+    with no readable host name left every phage match blank."""
+    assert classify.is_foreign_to_host('Escherichia phage Lambda', set()) == 'foreign'
+    assert classify.is_foreign_to_host('Bacillus subtilis', set()) == ''

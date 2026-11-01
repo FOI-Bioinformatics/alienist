@@ -120,7 +120,7 @@ def main(argv=None):
     argparser = argparse.ArgumentParser(description=software_description)
     argparser.add_argument('-i', '--input', required=True, help='Path to a UniRef FASTA file (e.g. uniref90.fasta.gz)')
     argparser.add_argument('-o', '--output', required=True, help='Path to the output TSV metadata file')
-    argparser.add_argument('--taxdump', required=False, default=None, help='Path to a directory containing NCBI nodes.dmp and names.dmp (from taxdump.tar.gz). Without it, lineage is set to just the organism name and family/genus-based foreign detection is degraded')
+    argparser.add_argument('--taxdump', required=False, default=None, help='Path to a directory containing NCBI nodes.dmp and names.dmp (from taxdump.tar.gz). Without it, lineages, families and genera are left unresolved and parse cannot call a donor foreign by family')
     args = argparser.parse_args(argv)
 
     if not os.path.exists(args.input):
@@ -141,8 +141,9 @@ def main(argv=None):
             return 1
         log.info(f'Loaded {len(tax.parent)} taxonomy nodes')
     else:
-        log.warning('No --taxdump provided: organism_classification will contain only the organism name; '
-                    'family/genus-based foreign detection will be degraded')
+        log.warning('No --taxdump provided: lineages, families and genera are left unresolved, so '
+                    'parse cannot call a donor foreign by family (only composition, mobility and '
+                    'the nucleotide layer remain). Supply --taxdump for family-level foreign calls')
 
     ## stream the FASTA and write TSV rows
     num_written = 0
@@ -155,10 +156,10 @@ def main(argv=None):
     with open(tmp_output, 'w') as out:
         columns = ['id', 'taxonomy_id', 'organism', 'organism_classification',
                    'sequence_length', 'protein_name']
-        # rank-resolved labels are only meaningful with a taxdump; without one the
-        # columns are left out so parse falls back to its positional rule
-        if tax is not None:
-            columns += ['family', 'genus']
+        # rank-resolved labels; '' means unresolved at that rank. Written with or
+        # without a taxdump, so parse never falls back to a positional guess on
+        # a lineage that is not one
+        columns += ['family', 'genus']
         out.write('\t'.join(columns) + '\n')
         with global_functions.open_maybe_gzip(args.input) as fin:
             for record in SeqIO.parse(fin, 'fasta'):
@@ -167,18 +168,21 @@ def main(argv=None):
                     num_skipped += 1
                     continue
 
+                # An unknown lineage is written EMPTY, never as [organism]: parse
+                # reads family and genus positionally from the lineage's last two
+                # entries, so a one-element "lineage" made each organism name its
+                # own family -- E. coli and E. coli K-12 two families, the host's
+                # own strain a confident foreign donor (audit 2026-11-01 H6).
                 family = genus = ''
+                lineage = []
                 if tax is not None and meta['taxid']:
                     lineage = tax.lineage_names(meta['taxid'], trim=_TRIM_NAMES, drop_species=True)
-                    if not lineage:
-                        lineage = [meta['organism']]
-                        num_missing_lineage += 1
-                    else:
+                    if lineage:
                         family, genus = rank_labels(meta['taxid'], tax)
-                else:
-                    lineage = [meta['organism']] if meta['organism'] else []
-                    if tax is not None:
+                    else:
                         num_missing_lineage += 1
+                elif tax is not None:
+                    num_missing_lineage += 1
 
                 fields = [
                     meta['id'],
@@ -188,17 +192,19 @@ def main(argv=None):
                     str(len(record.seq)),
                     meta.get('description', ''),
                 ]
-                if tax is not None:
-                    fields += [family, genus]
+                fields += [family, genus]
                 out.write('\t'.join(fields) + '\n')
                 num_written += 1
+    # an output named .gz is written gzip: parse decides by the name
+    if args.output.endswith('.gz'):
+        global_functions.gzip_in_place(tmp_output)
     os.replace(tmp_output, args.output)
 
     log.info(f'Wrote {num_written} metadata rows to {args.output}')
     if num_skipped:
         log.warning(f'Skipped {num_skipped} records whose headers did not match the UniRef format')
     if num_missing_lineage:
-        log.warning(f'{num_missing_lineage} records had no resolvable lineage (used the organism name only)')
+        log.warning(f'{num_missing_lineage} records had no resolvable lineage (left unresolved)')
     return 0
 
 

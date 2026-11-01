@@ -6,6 +6,104 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- `screen --fast_metadata` and `parse --extra_metadata` (audit H4). The documented
+  `screen --fast_database uniref90.dmnd` next to UniProt metadata could not work:
+  a UniRef database names its proteins `UniRef90_*`, and one metadata file served
+  both passes, so the fast-pass parse found none of its subjects and `screen`
+  exited 1 (with UniRef metadata instead, it exited 0 but dropped every
+  sensitive-pass donor). The fast pass is now parsed with `--fast_metadata`, and
+  the final parse reads both files through `--extra_metadata`, which fills in only
+  the IDs the main metadata lacks. README and usage examples updated.
+- `download uniref90|uniref50 --build` also builds the DIAMOND database
+  (`<name>.dmnd`), which the docs already promised (audit L11), and its next-step
+  hint shows the `screen --fast_database/--fast_metadata` command.
+
+### Fixed (pipeline audit 2026-11-01, low)
+- `report` leaves an undefined taxonomic distance off the confidence plot
+  instead of drawing it at 0, which read as an identical lineage (L1).
+- `screen` keeps sensitive-pass hits lying inside an insertion region (a hit to
+  the host's own protein inside the insert used to be dropped as a duplicate)
+  and drops flank hits the fast pass already covered whatever their subject is
+  called, which also catches flank genes found under UniProt IDs after a UniRef
+  fast pass (L2).
+- `download` does not resume a partial whose record holds no upstream identity
+  (the HEAD request failed when it started) against an upstream it can now
+  check (L3).
+- `--composition_zthreshold` is compared with each window's max |z| under every
+  `--composition_score`; under `dias` it was rounded onto the 0-3 point scale, so
+  2.5 admitted |z| 2.1 and values below 1 disabled the gate (L4).
+- An insertion's GC deviation needs at least `gc_min_host_length` (400 bp, new
+  calibratable parameter) of host once the insert is excised: 80 bp of host read
+  |deviation| >= 0.10 on 7.8 % of native inserts, enough for a spurious
+  "suspect" call; 400 bp reads it on 0.03 % (L5).
+- A gzipped copy of an alignment keeps its provenance: `run_info` compared the
+  sidecar's checksum with the compressed bytes and called it stale (L6).
+- `calibrate --write_calibration` warns when the user calibration overlay also
+  sets a written key, since the overlay is loaded last and wins (L7).
+- `download --build` can be rerun: up-to-date build steps are skipped (`--force`
+  rebuilds), and `metadata` builds into a temporary file renamed on success, so
+  an interrupted build leaves no partial `.sql` (L8).
+- A phage match is foreign even when no host genus can be read (L9).
+- `parse --emit_ins_regions` writes each insertion span once; a span reported by
+  two host HSPs was re-aligned twice by `screen` (L10).
+- `evaluate` reports a case whose truth it cannot read and carries on with the
+  others, exiting 1, instead of stopping the whole benchmark (L12).
+
+### Fixed (pipeline audit 2026-11-01, medium)
+- `classify` refreshes `.summary.txt` and the `.run_info.json` counts after it
+  re-scores `.foreign_regions.tsv` (audit M1). A region lifted to medium by the
+  nucleotide layer was counted in the report but not in the summary ("0 of 1") or
+  `run_info`. `run_info` also records the nucleotide-layer databases.
+- A rerun of `parse` into the same folder removes this basename's optional
+  outputs it does not write this time, and any `.region_taxonomy.tsv` from the
+  previous parse (audit M2). `report` and `classify` used to read an old
+  `.foreign_regions.tsv` or `.composition.tsv` next to the new `.ins.tsv`.
+- A `.gz` output name is written gzip by `align` and `uniref_metadata`, and a
+  gzipped `.tsv.gz`/`.txt.gz` metadata file is detected as TSV (audit M3). All
+  three crashed one stage later (`BadGzipFile`, or the `.dat` parser).
+- `classify` reads a gzipped query, which `screen` forwards (audit M4).
+- `classify` sketches two copies of an element in opposite orientations once
+  (audit M5); sourmash hashes canonical k-mers, so they shared an md5 and
+  `multigather -U` still aborted the run after the identical-copy fix.
+- `screen` forwards `--min_region_len` and `--merge_gap` to `classify` (audit
+  M6); the 2 kb default skips most single-gene insertions.
+
+### Fixed (pipeline audit 2026-11-01)
+- A repeated `--sourmash_db` keeps every database (audit H5). The dispatcher
+  allows repeating it, but `classify` and `screen` stored only the last
+  occurrence, so `--sourmash_db gtdb.zip --sourmash_db viruses.zip` silently
+  searched only the viral database (and never checked the first path exists).
+- UniRef metadata built without a taxdump no longer makes every organism its own
+  family (audit H6). The lineage was written as just the organism name, which
+  `parse` read positionally as a family, so *E. coli* and *E. coli* K-12 were
+  two families and the host's own strain a confident foreign donor. An unknown
+  lineage is now written empty and the `family`/`genus` columns blank (they are
+  always written), so nothing is called foreign by family without a taxdump; the
+  warning says so. The same applies to a cluster whose taxid is missing from the
+  taxdump.
+- `screen` no longer under-samples its fast pass (audit H1). The fast pass kept
+  at most 25 target proteins per 50 kb tile, fewer than the tile has genes, so a
+  protein family with many near-identical database members took every slot. On
+  the example assembly the Swiss-Prot Cry toxins left 33 Francisella hits on
+  contig 019 instead of 214; Bacillus became the contig's host and the whole
+  150 kb Francisella contig was flagged as a foreign contaminant contig. The
+  default `--fast_max_target_seqs` now scales with the tile, 4 targets per kb
+  (200 for the 50 kb auto tile; with tiling off, 4 per kb of the longest contig),
+  at no measurable alignment cost. An explicit value still wins. The opt-in
+  real-data suite now runs `screen` and asserts contig 019 keeps its host.
+- A donor whose family is unresolved is foreign again when its lineage truly
+  diverges from the host's (audit H2, a regression from the A1 fix above). The
+  unresolved-family placeholder was treated as never a mismatch, so a UniRef
+  cluster resolved only to the class Bacilli inside an *E. coli* gene (a split at
+  the phylum) was called native and dropped from the foreign regions.
+  `families_differ` now decides from the lineages when either family is
+  unresolved: different when they diverge, not when one is an ancestor of the
+  other. Applies to the insertion call and to whole-contig detection.
+- Whole-contig foreign detection compares against the largest resolved family
+  (audit H3). In a UniRef50 run the placeholder could pool enough clusters to
+  become the "genome family", after which no contig ever differed from it.
+
 ### Changed (CI)
 - The workflow is one job definition instead of four. It runs on the minimum
   (3.12) and newest (3.13) supported Python; each run lints with ruff and runs

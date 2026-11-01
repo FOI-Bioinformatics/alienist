@@ -150,3 +150,28 @@ def test_full_cli_pipeline(tmp_path):
     assert r.returncode == 0, f'auto-tile align failed:\n{r.stderr}'
     assert 'no contig exceeds a single tile' in (r.stdout + r.stderr)
     assert any(ln.split('\t')[1] == 'FOREIGNP' for ln in open(aln_a).read().splitlines())
+
+
+def test_align_writes_a_gz_output_as_gzip(tmp_path):
+    """Audit 2026-11-01 M3: `align -o aln.blast.gz` wrote plain text, which parse
+    then failed to decompress. The provenance sidecar describes the final file."""
+    import gzip, json
+    work = str(tmp_path)
+    db_faa = os.path.join(work, 'db.faa')
+    prot = _synth.make_protein(7, 120)
+    with open(db_faa, 'w') as f:
+        f.write(f'>P1\n{prot}\n')
+    db = os.path.join(work, 'db.dmnd')
+    subprocess.run(['diamond', 'makedb', '--in', db_faa, '--db', db], check=True, capture_output=True)
+    q = os.path.join(work, 'q.fasta')
+    with open(q, 'w') as f:
+        f.write(f'>c1\n{_synth.back_translate(prot)}\n')
+    out = os.path.join(work, 'aln.blast.gz')
+    r = subprocess.run([sys.executable, '-m', 'alienist.align', '-q', q, '-d', db, '-o', out,
+                        '--threads', '2'], cwd=REPO_ROOT, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    rows = gzip.open(out, 'rt').read().strip().splitlines()
+    assert rows and len(rows[0].split('\t')) == 15
+    from alienist import provenance
+    ai = json.load(open(out + '.align_info.json'))
+    assert ai['alignment_output']['sha256'] == provenance.file_provenance(out)['sha256']

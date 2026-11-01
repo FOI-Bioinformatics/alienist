@@ -84,7 +84,8 @@ For large databases such as TrEMBL, the two-pass `screen` workflow is faster:
 
 ```
 alienist screen --query query.fasta --database trembl.dmnd --metadata trembl.sql \
-    --fast_database uniref90.dmnd --output alienist_out --basename query
+    --fast_database uniref90.dmnd --fast_metadata uniref90.tsv \
+    --output alienist_out --basename query
 ```
 
 ## Command reference

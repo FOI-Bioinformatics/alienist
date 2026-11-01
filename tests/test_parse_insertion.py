@@ -118,7 +118,9 @@ def test_confidence_high_when_composition_deviates(tmp_path):
     query = _write_query_fasta(tmp_path,
                                host_block='AT' * 60,         # query 1..120
                                insertion_block='GC' * 60,    # query 121..240 (the insertion)
-                               tail_block='AT' * 80)         # query 241..400
+                               # query 241..560: with the insert excised the host must
+                               # hold gc_min_host_length (400 bp) for a GC comparison
+                               tail_block='AT' * 160)
     outdir = tmp_path / 'out'
 
     r = subprocess.run(
@@ -351,3 +353,20 @@ def test_host_gc_excludes_the_insert(tmp_path):
     expected = gf.gc_content(contig[:start - 1] + contig[end:])
     assert float(row['host_gc']) == expected
     assert float(row['host_gc']) < gf.gc_content(contig)
+
+
+def test_no_gc_deviation_against_a_host_of_only_short_flanks(tmp_path):
+    """Audit 2026-11-01 L5: with the insert excised, a short contig leaves only
+    the flanks as "host"; 80 bp of host read |GC deviation| >= 0.10 on 7.8% of
+    native inserts. Below gc_min_host_length the GC signal is left out."""
+    blast, meta = _write_fixture(tmp_path)
+    query = _write_query_fasta(tmp_path, host_block='AT' * 60, insertion_block='GC' * 60,
+                               tail_block='AT' * 60)        # 240 bp of host < 400
+    outdir = tmp_path / 'out'
+    r = subprocess.run([sys.executable, '-m', 'alienist.parse', '-i', str(blast), '-s', str(meta),
+                        '-o', str(outdir), '-b', 's', '--metadata_format', 'tsv', '--query', str(query)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    lines = (outdir / 's.ins.tsv').read_text().strip().splitlines()
+    row = dict(zip(lines[0].split('\t'), lines[1].split('\t')))
+    assert row['gc_deviation'] == '' and row['insertion_gc'] == ''

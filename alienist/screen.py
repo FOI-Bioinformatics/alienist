@@ -103,30 +103,94 @@ def _read_blast_rows(path):
     return rows
 
 
-def _drop_fast_pass_duplicates(pass1_blast, remapped_rows):
-    """Remove sensitive-pass rows that duplicate a fast-pass hit (same query and
-    subject, overlapping query span). Streams the fast-pass file once, keeping
-    only the spans of the (query, subject) pairs the sensitive pass reported, so
-    the (large) fast-pass alignment is never held in memory."""
-    keys = {(r[0], r[1]) for r in remapped_rows}
-    if not keys:
+def _drop_fast_pass_duplicates(pass1_blast, remapped_rows, regions=None):
+    """Remove sensitive-pass rows that only repeat what the fast pass found.
+
+    A row lying mostly inside an insertion region (`regions`, the unpadded
+    (contig, start, end) spans) is kept: identifying that content is what the
+    sensitive pass is for -- including a hit to the same protein as the host's
+    HSP, which spans the gap and so used to "overlap" it. A row lying mostly in
+    the padded flanks is dropped when a fast-pass hit covers at least half of
+    it, whatever that hit's subject is called: with --fast_database the flank
+    genes come back under different IDs (UniRef vs UniProt), which the old
+    same-subject test never matched. The fast-pass file is streamed once,
+    keeping only the spans on the contigs the sensitive pass reported."""
+    contigs = {r[0] for r in remapped_rows}
+    if not contigs:
         return remapped_rows
-    spans = {}
+    by_contig = {}
+    for contig, start, end in regions or ():
+        by_contig.setdefault(contig, []).append((min(start, end), max(start, end)))
+    covered = {}
     with open(pass1_blast) as fo:
         for line in fo:
             fields = line.rstrip('\n').split('\t')
-            if len(fields) < 8:
+            if len(fields) < 8 or fields[0] not in contigs:
                 continue
-            key = (fields[0], fields[1])
-            if key in keys:
-                spans.setdefault(key, []).append((int(fields[6]), int(fields[7])))
-    dup = global_functions.rows_duplicating_spans(remapped_rows, spans)
-    return [r for i, r in enumerate(remapped_rows) if i not in dup]
+            a, b = int(fields[6]), int(fields[7])
+            covered.setdefault(fields[0], []).append((min(a, b), max(a, b)))
+    kept = []
+    for row in remapped_rows:
+        a, b = int(row[6]), int(row[7])
+        lo, hi = min(a, b), max(a, b)
+        need = (hi - lo + 1) / 2.0
+        inside = sum(max(0, min(hi, e) - max(lo, s) + 1) for s, e in by_contig.get(row[0], []))
+        if inside >= need:
+            kept.append(row)
+            continue
+        if any(min(hi, e) - max(lo, s) + 1 >= need for s, e in covered.get(row[0], [])):
+            continue
+        kept.append(row)
+    return kept
 
 
 # parse options screen forwards verbatim to the FINAL parse when given (None = use
 # parse's own default). Kept explicit so `screen --help` stays honest about what is
 # and is not forwarded.
+
+
+# Target proteins kept per kilobase of a fast-pass query unit (a tile, or a
+# whole contig when untiled). DIAMOND's --max-target-seqs is per query sequence,
+# and a 50 kb tile holds about 50 genes: the former flat cap of 25 per tile kept
+# fewer targets than there are genes, so a family with many near-identical
+# database members (the Bacillus Cry toxins in Swiss-Prot) took every slot of its
+# tile. On the example assembly that left 33 Francisella hits on contig 019
+# instead of 214, made Bacillus the contig's host, and flagged the whole 150 kb
+# Francisella contig as a foreign contaminant. Four per kb (200 per 50 kb tile)
+# restores the host there at no measurable alignment cost; DIAMOND's own
+# per-region cap (--range-culling) needs frameshift mode, which changes the
+# alignment strings parse reads, so it is not an option.
+FAST_TARGETS_PER_KB = 4
+_FAST_TARGET_FLOOR = 25
+
+
+def _longest_contig(query_path):
+    try:
+        return max((len(rec.seq) for rec in global_functions.iter_fasta_records(query_path)),
+                   default=0)
+    except (OSError, ValueError):
+        return 0
+
+
+def resolve_fast_target_cap(args):
+    """The fast pass's --max_target_seqs: the explicit value when given, else
+    FAST_TARGETS_PER_KB per kilobase of the largest query unit DIAMOND will see
+    -- the tile size, the auto tile size (contigs shorter than it are aligned
+    whole), or with tiling off the longest contig."""
+    if args.fast_max_target_seqs is not None:
+        return args.fast_max_target_seqs
+    from alienist import align as align_module
+    tile = str(args.fast_tile).lower()
+    if tile == 'auto':
+        unit = align_module._TILE_AUTO_SIZE
+    elif tile == 'off':
+        unit = _longest_contig(args.query)
+    else:
+        try:
+            unit = int(tile)
+        except ValueError:
+            unit = align_module._TILE_AUTO_SIZE   # align rejects the value itself
+    return max(_FAST_TARGET_FLOOR, -(-unit * FAST_TARGETS_PER_KB // 1000))
 
 
 def pass1_align_args(args, fast_database, pass1_blast):
@@ -136,7 +200,7 @@ def pass1_align_args(args, fast_database, pass1_blast):
     N subject proteins. Pure/testable."""
     cmd = ['-q', args.query, '-d', fast_database, '-o', pass1_blast,
            '--sensitivity', args.fast_sensitivity,
-           '--max_target_seqs', str(args.fast_max_target_seqs)]
+           '--max_target_seqs', str(resolve_fast_target_cap(args))]
     if str(args.fast_tile).lower() != 'off':
         cmd += ['--tile', str(args.fast_tile)]
     if args.threads is not None:
@@ -165,9 +229,16 @@ def pass1_parse_args(args, pass1_blast, pass1_parse_dir):
     composition scan (which re-runs with the full genome context in the final
     parse; there is no --query here anyway) and forwards the options that decide
     which regions are emitted (cli_args.PASS1_PARSE_OPTIONS). Pure/testable."""
-    cmd = ['-i', pass1_blast, '-s', args.metadata, '-o', pass1_parse_dir, '-b', 'p1',
+    # the fast pass aligns against the fast database, so its subjects are named
+    # the way --fast_metadata names them (UniRef90_* for a UniRef database); the
+    # main metadata's format setting does not describe that file
+    if args.fast_metadata:
+        metadata, metadata_format = args.fast_metadata, 'auto'
+    else:
+        metadata, metadata_format = args.metadata, args.metadata_format
+    cmd = ['-i', pass1_blast, '-s', metadata, '-o', pass1_parse_dir, '-b', 'p1',
            '--emit_ins_regions', '--no_composition_scan',
-           '--metadata_format', args.metadata_format]
+           '--metadata_format', metadata_format]
     if args.do_not_split_id:
         cmd.append('--do_not_split_id')
     if args.parse_threads is not None:
@@ -181,6 +252,10 @@ def final_parse_args(args, merged_blast):
     supported pass-through option that was given. Pure/testable."""
     cmd = ['-i', merged_blast, '-s', args.metadata, '-o', args.output, '-b', args.basename,
            '--query', args.query, '--metadata_format', args.metadata_format]
+    # the merged alignment holds both namespaces: fast-pass rows named by the
+    # fast database, sensitive-pass rows by the main one
+    if args.fast_metadata:
+        cmd += ['--extra_metadata', args.fast_metadata]
     if args.do_not_split_id:
         cmd.append('--do_not_split_id')
     # --threads is a DIAMOND setting; parse's --threads forks that many worker
@@ -204,6 +279,12 @@ def classify_args_for(args):
         cmd += ['--scaled', str(args.scaled)]
     if args.ksize is not None:
         cmd += ['--ksize', str(args.ksize)]
+    # region shaping: classify skips merged regions under 2 kb by default, which
+    # is every single-gene insertion; screen could not lower it
+    if args.min_region_len is not None:
+        cmd += ['--min_region_len', str(args.min_region_len)]
+    if args.merge_gap is not None:
+        cmd += ['--merge_gap', str(args.merge_gap)]
     return cmd
 
 
@@ -233,23 +314,26 @@ def build_parser():
     argparser.add_argument('-t', '--threads', required=False, default=None, type=cli_args.positive_int, help='Threads for DIAMOND, in both alignment passes (default: all cores)')
     argparser.add_argument('--parse_threads', required=False, default=None, type=cli_args.positive_int, help='Worker processes for the parse steps. Separate from --threads because parse forks after loading the metadata database, so a DIAMOND-sized thread count can exhaust memory (default: parse\'s own default of 1)')
 
+    argparser.add_argument('--fast_metadata', required=False, default=None, help='Metadata for the subjects of --fast_database when it names proteins differently from --database (e.g. the UniRef90 TSV from "alienist download uniref90 --build" next to TrEMBL metadata). The fast pass is parsed with it, and the final parse reads both files. Default: --metadata')
     argparser.add_argument('--fast_sensitivity', required=False, default='fast',
                            choices=('fast', 'default', 'mid-sensitive', 'sensitive', 'more-sensitive', 'very-sensitive', 'ultra-sensitive'),
                            help='Sensitivity for the first (whole-assembly) pass (default: "fast")')
     argparser.add_argument('--sensitive_sensitivity', required=False, default='very-sensitive',
                            choices=('fast', 'default', 'mid-sensitive', 'sensitive', 'more-sensitive', 'very-sensitive', 'ultra-sensitive'),
                            help='Sensitivity for the second (insertion-region) pass (default: "very-sensitive")')
-    argparser.add_argument('--fast_max_target_seqs', required=False, default=25, type=cli_args.non_negative_int, help='max-target-seqs for the fast pass. Applies per tile (the fast pass tiles by default, see --fast_tile), so it approximates per-region coverage (default: 25)')
+    argparser.add_argument('--fast_max_target_seqs', required=False, default=None, type=cli_args.non_negative_int, help='max-target-seqs for the fast pass (0 = no cap). DIAMOND applies it per query sequence, i.e. per tile (the fast pass tiles by default, see --fast_tile). Default: 4 per kb of tile (200 for the 50 kb auto tile; with tiling off, 4 per kb of the longest contig), so a tile keeps several targets per gene; a flat 25 kept fewer targets than a tile has genes')
     argparser.add_argument('--sensitive_max_target_seqs', required=False, default=25, type=cli_args.non_negative_int, help='max-target-seqs for the sensitive pass (default: 25)')
     argparser.add_argument('--fast_tile', required=False, default='auto', help='Tiling for the fast pass, passed to align --tile: an integer tile size, "auto", or "off". DIAMOND\'s hit cap is per query sequence, so without tiling a closed genome (one contig) would be capped to --fast_max_target_seqs hits in total (default: "auto")')
     argparser.add_argument('--region_padding', required=False, default=0, type=cli_args.non_negative_int, help='Flanking bp added around each insertion region before the sensitive pass (default: 0)')
     argparser.add_argument('--metadata_format', required=False, default='auto', choices=('auto', 'uniprot_dat', 'uniprot_sql', 'tsv'), help='Metadata format passed to parse (default: auto)')
     argparser.add_argument('--do_not_split_id', required=False, default=False, action='store_true', help='Passed through to parse (see parse --help)')
     argparser.add_argument('--keep_intermediate', required=False, default=False, action='store_true', help='Keep the intermediate work directory (default: remove it)')
-    argparser.add_argument('--sourmash_db', required=False, default=None, nargs='+', help='Optional: after the final parse, run "alienist classify" on the flagged regions against one or more sourmash nucleotide databases (e.g. GTDB + NCBI-viruses) to name foreign DNA with no protein hit (requires the "classify" extra)')
+    argparser.add_argument('--sourmash_db', required=False, default=None, nargs='+', action='extend', help='Optional: after the final parse, run "alienist classify" on the flagged regions against one or more sourmash nucleotide databases (e.g. GTDB + NCBI-viruses) to name foreign DNA with no protein hit (requires the "classify" extra)')
     argparser.add_argument('--no_composition_scan', required=False, default=False, action='store_true', help='Do not run the compositional anomaly scan in the final parse. By default screen (the thorough workflow) runs it to detect non-coding foreign DNA the protein search misses (default: run it)')
     argparser.add_argument('--scaled', required=False, default=None, type=cli_args.positive_int, help='Passed to classify when --sourmash_db is given: query sketch scaled factor. Use 50 when the NCBI-viruses database is included (default: classify\'s default)')
     argparser.add_argument('--ksize', required=False, default=None, type=cli_args.positive_int, help='Passed to classify when --sourmash_db is given: sourmash k-mer size; must match the database (default: classify\'s default)')
+    argparser.add_argument('--min_region_len', required=False, default=None, type=cli_args.non_negative_int, help='Passed to classify when --sourmash_db is given: skip merged regions shorter than this many bp. classify\'s default (2000) skips most single-gene insertions; lower it to classify them (default: classify\'s default)')
+    argparser.add_argument('--merge_gap', required=False, default=None, type=cli_args.non_negative_int, help='Passed to classify when --sourmash_db is given: merge flagged regions within this many bp before classifying (default: classify\'s default)')
 
     # every parse option screen forwards, declared from the shared definition and
     # defaulted to "unset" so only explicit choices are passed through
@@ -264,7 +348,10 @@ def main(argv=None):
     args = argparser.parse_args(argv)
 
     ## validate inputs
-    for label, path in (('query', args.query), ('metadata', args.metadata)):
+    for label, path in (('query', args.query), ('metadata', args.metadata),
+                        ('fast_metadata', args.fast_metadata)):
+        if path is None:
+            continue
         if not os.path.exists(path):
             log.error(f'Could not locate {label} at path: {path}')
             return 1
@@ -377,7 +464,7 @@ def _run_pipeline(args, fast_database, workdir):
                 # genes' hits come back again; drop the ones the fast pass already
                 # holds (parse indexes every row and would count them twice)
                 n_before = len(remapped_rows)
-                remapped_rows = _drop_fast_pass_duplicates(pass1_blast, remapped_rows)
+                remapped_rows = _drop_fast_pass_duplicates(pass1_blast, remapped_rows, regions)
                 if n_before != len(remapped_rows):
                     log.info(f'{n_before - len(remapped_rows)} sensitive-pass alignment(s) '
                              'duplicate fast-pass hits over the padded flanks; dropped')

@@ -184,11 +184,14 @@ def _confidence_figure(go, ins_rows):
                       annotation_text=f'{label} ≥ {thr:.2f}', annotation_position='top left',
                       annotation_font=dict(size=10, color=color))
     for call in ('high', 'medium', 'low'):
-        rows = [r for r in ins_rows if r.get('call') == call]
+        # a blank distance is "no evidence" (a lineage that is an ancestor of the
+        # other, or unknown); plotted at 0 it read as an identical lineage
+        rows = [r for r in ins_rows if r.get('call') == call
+                and str(r.get('taxonomic_distance', '')).strip() not in ('', 'None')]
         if not rows:
             continue
         fig.add_trace(go.Scatter(
-            x=[float(r.get('taxonomic_distance') or 0) for r in rows],
+            x=[float(r['taxonomic_distance']) for r in rows],
             y=[float(r.get('confidence') or 0) for r in rows],
             mode='markers', name=call,
             marker=dict(size=13, color=_CALL_COLORS[call], line=dict(width=1.5, color='white'), opacity=0.92),
