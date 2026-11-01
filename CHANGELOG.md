@@ -12,7 +12,8 @@ Two audits: the 2026-10-28 function audit (gap and SWOT analysis, 30 findings) a
 the 2026-11-01 pipeline audit (an end-to-end run on real Swiss-Prot, a contract check
 between stages, and a review of the first round's fixes; 24 findings, including two
 regressions from the first round). Minor version: new options, a changed `screen`
-default, two new calibratable parameters, and several fixes that change output.
+default, a new calibratable parameter (`gc_min_host_length`), and several fixes that
+change output.
 `_calibration.json` is not re-derived in this release; re-run `alienist calibrate`
 on the benchmark, since the composition signal, the threshold choice and the
 family calls it rests on have changed.
