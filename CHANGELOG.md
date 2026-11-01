@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- A manually triggered `Release` workflow (`.github/workflows/release.yml`) that
+  tags a released commit `v<version>` (annotated, "Alienist <version>") and
+  publishes its GitHub release. It refuses a commit that is not on `main`, whose
+  `pyproject.toml`, `alienist/__init__.py` or changelog does not name the
+  version, or whose tag already exists. Release notes come from
+  `docs/releases/v<version>.md` when present, else from the changelog section.
+
 ## [1.10.0] - 2026-11-01
 
 Two audits: the 2026-10-28 function audit (gap and SWOT analysis, 30 findings) and
