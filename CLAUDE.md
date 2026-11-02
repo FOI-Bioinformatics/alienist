@@ -102,7 +102,11 @@ the UniProt OC convention (ends at the genus; the species and below are dropped)
 `parse`'s positional family/genus rule reads the right ranks, and it adds `family`/
 `genus` columns resolved by true rank, which `parse` prefers (`rank_family`/
 `rank_genus` entry keys; an empty value is "unresolved", the `no_fam`/`no_genus`
-placeholder, and `families_differ` never counts a placeholder as a mismatch). UniRef
+placeholder). When either family is unresolved, `families_differ` decides from the
+lineages: different when they diverge, not when one is an ancestor of the other or
+no lineage is known; whole-contig detection compares against the largest *resolved*
+family, never the placeholder. Without a taxdump the lineage is written empty, so
+nothing is called foreign by family. UniRef
 taxonomy is the cluster's common (LCA) taxon, so a cluster can have no genus or even
 no family -- UniRef90 stays specific, UniRef50 is coarser. `taxonomic_distance`
 returns None (no evidence, signal dropped) when one lineage is an ancestor of the
