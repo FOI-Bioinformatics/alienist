@@ -6,6 +6,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+- Calibration re-validated for 1.10.0 (no value changed). The region benchmark was
+  rebuilt from scratch against the current Swiss-Prot release (948 labelled regions,
+  140 true); 1.9.0 and 1.10.0 give identical region-level labelled data on the same
+  alignments, and the search's proposal (taxonomy 0.8 / composition 0.2) is worse at
+  both call thresholds. See `docs/2026-11-02-recalibration.md`.
+
+### Fixed
+- The region-benchmark builder reads the real IslandPick CSV instead of the macOS
+  AppleDouble file packed ahead of it in the archive (it failed with
+  `UnicodeDecodeError`), and downloads the archive with certificate checking on (it
+  used `curl -k`).
+
 ### Added
 - A manually triggered `Release` workflow (`.github/workflows/release.yml`) that
   tags a released commit `v<version>` (annotated, "Alienist <version>") and
