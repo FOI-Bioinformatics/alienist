@@ -260,6 +260,20 @@ forwards `--min_region_len`, `--merge_gap`, `--scaled` and `--ksize` to it; the
 default minimum skips most single-gene insertions, so lower it there to classify
 them.
 
+Each classified region gets a `host_relation`. The best match's genus is the first
+word of its name that is not an accession, a rank or qualifier word (`subsp.`,
+`strain`, `serovar`, ...) or a viral word; a different genus from the dominant
+organism's is `foreign`, the same genus is `host`, and a name with no recognisable
+genus is left blank. A phage or virus match is always `foreign`, since phage are
+named after their host (*Escherichia phage Lambda*). Two regions with the same
+sequence, in either orientation, are sketched once and share the result.
+`--sourmash_db` may be given once with several paths or repeated; every database is
+searched. `classify` writes the taxon and relation back into
+`<basename>.foreign_regions.tsv`, re-scores the regions it touched, and refreshes
+the foreign-region section of `<basename>.summary.txt` and the counts in
+`<basename>.run_info.json` to match. A later `parse` into the same folder removes
+the now-stale `.region_taxonomy.tsv`.
+
 ## 6. Reporting
 
 ```
@@ -293,3 +307,16 @@ directory holding a `<basename>.ins.tsv` (and optionally `.query.tsv` /
 Both commands write a machine-readable copy of their report with
 `--json_output`, and `calibrate --calibration_out` writes the calibration to a
 path of your choice instead of the package file.
+
+The high cut-off is the middle of the range of thresholds that reach the best F1.
+The medium cut-off is the highest threshold that still reaches the recall target
+(95 %), or, when the high cut-off already reaches it, the midpoint between the
+highest-scoring negative and the high cut-off. The area under the
+precision-recall curve is reported as the step-wise average precision, and a ROC
+AUC is "undefined" when the labelled set has only one class. A user calibration
+overlay (`$ALIENIST_CALIBRATION` or `~/.config/alienist/calibration.json`) is
+loaded after the packaged file and wins; `calibrate` warns when it overrides a
+value just written. `evaluate` reports a case whose truth it cannot read (for
+example a truth file with no contig on a multi-contig case) and carries on with the
+others, exiting non-zero. Re-run `calibrate` after upgrading across a release that
+changes the scoring signals; 1.10.0 is one.

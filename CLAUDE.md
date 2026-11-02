@@ -39,7 +39,8 @@ alienist report    # Render a self-contained HTML/Plotly report from a parse out
 alienist screen    # Two-pass workflow: fast align over the whole assembly (optionally
                  # against a reduced --fast_database), then a sensitive re-alignment
                  # restricted to unidentified insertion regions (much faster against
-                 # large databases like TrEMBL). Forwards an explicit subset of parse's
+                 # large databases like TrEMBL; --fast_metadata names a differently named
+                 # fast database, e.g. UniRef next to UniProt). Forwards an explicit subset of parse's
                  # options (declared once in alienist/cli_args.py); --threads is DIAMOND's,
                  # --parse_threads sets the parse worker count
 alienist calibrate # Tune the insertion-confidence high/medium thresholds against a
@@ -139,7 +140,9 @@ Per run, written to `<output>/<basename>.*`:
   its range and appear here. A target-site duplication flanking a foreign insert adds a
   bounded corroboration bonus (`tsd` column; `region_tsd_bonus`) once the repeat is at
   least `tsd_min_length` bp (default 5; shorter repeats are common by chance)
-- `.ins.tsv` - identified foreign insertions with GC deviation + `tetra_zscore`, a
+- `.ins.tsv` - identified foreign insertions with GC deviation + `tetra_zscore` (both
+  measured against the contig with the insert excised; GC only when at least
+  `gc_min_host_length` bp, default 400, of host remain), a
   `confidence`/`call` plus `n_signals`/`evidence` (which signals contributed), a
   `mobility_evidence` tag (integrase/transposase/recombinase/phage/conjugation, from
   the donor protein description; after IslandPath-DIMOB it promotes a within-family
