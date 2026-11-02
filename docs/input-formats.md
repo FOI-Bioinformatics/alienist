@@ -1,6 +1,7 @@
 # Input formats Alienist reads
 
-Reference for the two external formats the pipeline consumes. Previously these
+Reference for the external formats the pipeline consumes: the DIAMOND alignment,
+UniProt `.dat` records, and the generic TSV metadata. Previously these
 notes sat inside `alienist/parse.py` as bare string literals — expressions
 evaluated and discarded at import, one of them 29 lines long and wedged inside
 `main()` between two unrelated steps.
@@ -33,7 +34,14 @@ diamond blastx \
 `--max-target-seqs 0` (exhaustive) matters: the cap is applied **per query
 sequence**, so on a whole contig it is per contig rather than per gene. See
 `docs/2026-08-17-recalibration.md` for a case where a cap of 25 removed the true
-donor from the alignment entirely.
+donor from the alignment entirely. `screen`'s fast pass tiles the assembly and, by
+default, keeps 4 targets per kb of tile for the same reason (a flat 25 per 50 kb
+tile let a large protein family crowd the host out of a contig; see
+`docs/2026-11-01-pipeline-audit.md`, H1).
+
+The file may be gzipped: every reader decides by the `.gz` suffix, and `align -o
+<name>.gz` writes gzip. The provenance sidecar `<alignment>.align_info.json` also
+matches a gzipped copy of the alignment it describes.
 
 ## UniProt `.dat` records
 
@@ -71,3 +79,34 @@ line codes in the first two columns:
 
 Alienist uses `OC` (lineage), `OX` (taxonomy id), `OS` (organism), the sequence
 length from `SQ`, and `DE` (description, for the mobility-element signal).
+
+## TSV metadata (`--metadata_format tsv`)
+
+A tab-separated table with a header row, for custom databases and for UniRef
+(`alienist uniref_metadata` writes it). Detected from a `.tsv` or `.txt` name,
+gzipped or not; one row per subject ID as the alignment names it (the part after
+the last `|`, unless `--do_not_split_id`).
+
+| Column | Required | Content |
+| --- | --- | --- |
+| `id` | yes | Subject ID |
+| `taxonomy_id` | yes | NCBI taxonomy ID (integer) |
+| `organism` | yes | Organism name |
+| `organism_classification` | yes | Lineage, root to genus, `;`-separated, in the UniProt `OC` convention (no species); may be empty when unknown |
+| `sequence_length` | yes | Protein length in residues (integer) |
+| `protein_name` or `description` | no | Protein name, for the mobility-element signal |
+| `family`, `genus` | no | Names resolved by true rank; an empty value means unresolved at that rank |
+
+Without `family`/`genus`, `parse` reads them positionally from the lineage's last
+two entries (family, genus), which is why the lineage must end at the genus. With
+the columns present, they win, and an empty value becomes the `no_fam`/`no_genus`
+placeholder; a placeholder is compared through the lineages, so a cluster resolved
+only above family is foreign when its lineage diverges from the host's and not when
+it is an ancestor of it. `uniref_metadata` writes both columns, resolved from an
+NCBI taxdump; without a taxdump it leaves the lineage and both columns empty, so
+nothing is called foreign by family.
+
+Rows with a non-integer `taxonomy_id` or `sequence_length`, or too few fields, are
+skipped and counted rather than aborting the load. A metadata file that names the
+subjects of a second database (a UniRef fast database next to UniProt metadata) is
+passed to `parse` with `--extra_metadata`, or to `screen` with `--fast_metadata`.

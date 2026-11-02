@@ -192,5 +192,24 @@ ALIENIST_REALDATA=1 python -m pytest tests/test_realdata.py
 ```
 
 It looks for `swissprot.dmnd` and `swissprot.sql` in `$ALIENIST_SWISSPROT_DIR`,
-then in `~/alienist_bench/db` and `~/Desktop/UniProt`. See
-`tests/` for the details.
+then in `~/alienist_bench/db` and `~/Desktop/UniProt`, and adds the rank-aware
+checks when `$ALIENIST_TAXDUMP` names an NCBI taxdump directory. Both are what
+`alienist download swissprot --build` and `alienist download taxdump --build`
+produce. Besides `parse`, it runs `screen` and checks that the two-pass workflow
+keeps contig ...019's host. See `tests/` for the details.
+
+CI runs on pull requests: one job on Python 3.12 and 3.13 that lints with ruff,
+runs the whole suite with DIAMOND and sourmash installed, and on 3.12 builds the
+wheel and smoke-tests the installed package.
+
+## Releasing
+
+1. Open a `release/X.Y.Z` pull request that bumps the version in `pyproject.toml`
+   and `alienist/__init__.py`, promotes the changelog's Unreleased section to
+   `[X.Y.Z]`, and optionally adds curated notes as `docs/releases/vX.Y.Z.md`.
+2. Merge it once CI is green.
+3. Run the **Release** workflow from the Actions tab with the version (and, if
+   `main` has moved on since, the release merge commit as `ref`). It checks that the
+   commit is on `main`, that all three version sources agree and that the tag does
+   not exist, then creates the annotated tag `vX.Y.Z` and publishes the GitHub
+   release with the curated notes, or the changelog section when there are none.
