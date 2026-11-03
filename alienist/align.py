@@ -98,6 +98,35 @@ def tiling_feature_guard(tile, overlap):
     return (None, warnings)
 
 
+def _empty_fasta_records(path, max_listed=5):
+    """(count, first few IDs) of the records with a header but no sequence. DIAMOND
+    stops on such a record with only "Missing fields in input line", so find it here
+    and name it. Streams the whole file, since the record can be anywhere in it."""
+    count = 0
+    listed = []
+    current = None
+    has_seq = False
+
+    def close_record():
+        nonlocal count
+        if current is not None and not has_seq:
+            count += 1
+            if len(listed) < max_listed:
+                listed.append(current)
+
+    with global_functions.open_maybe_gzip(path) as fo:
+        for line in fo:
+            if line.startswith('>'):
+                close_record()
+                header = line[1:].strip()
+                current = header.split()[0] if header else ''
+                has_seq = False
+            elif line.strip():
+                has_seq = True
+    close_record()
+    return count, listed
+
+
 def _validate_query_fasta(path, sample_bases=2000):
     """Lightweight sanity check of the blastx query FASTA. Returns an error string for a
     fatal problem (empty / no FASTA header), or None. Warns (does not fail) when the
@@ -125,6 +154,10 @@ def _validate_query_fasta(path, sample_bases=2000):
             log.warning('query does not look like nucleotide sequence (many non-ACGTN '
                         'residues); `alienist align` runs DIAMOND blastx, which expects a '
                         'DNA/RNA query, not protein.')
+    num_empty, empty_ids = _empty_fasta_records(path)
+    if num_empty:
+        return (f'{num_empty} record(s) have a header but no sequence '
+                f'(e.g. {", ".join(map(repr, empty_ids))}); DIAMOND rejects these, so remove them')
     return None
 
 

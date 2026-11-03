@@ -24,6 +24,36 @@ def test_validate_query_fasta_headerless(tmp_path):
     assert 'no ">" header' in align_mod._validate_query_fasta(str(p))
 
 
+def test_validate_query_fasta_rejects_an_empty_record_after_the_sampled_prefix(tmp_path):
+    # DIAMOND fails on a zero-length record with only "Missing fields in input line";
+    # the record can be anywhere in the file, well past the sampled prefix
+    p = tmp_path / 'late_empty.fasta'
+    p.write_text(''.join(f'>c{i}\n' + 'ACGT' * 5000 + '\n' for i in range(20)) + '>late_empty\n>last\n' + 'ACGT' * 10 + '\n')
+    msg = align_mod._validate_query_fasta(str(p))
+    assert 'late_empty' in msg and 'no sequence' in msg
+
+
+def test_validate_query_fasta_rejects_a_trailing_empty_record_and_counts_them(tmp_path):
+    p = tmp_path / 'trailing.fasta'
+    p.write_text('>a\nACGTACGT\n>b\n\n  \n>c\nACGT\n>d\n')   # b (blank lines only) and d (at EOF)
+    msg = align_mod._validate_query_fasta(str(p))
+    assert '2 record' in msg and "'b'" in msg and "'d'" in msg
+
+
+def test_validate_query_fasta_empty_record_check_reads_gzip(tmp_path):
+    import gzip
+    p = tmp_path / 'e.fasta.gz'
+    with gzip.open(p, 'wt') as fo:
+        fo.write('>a\nACGTACGT\n>b\n')
+    assert "'b'" in align_mod._validate_query_fasta(str(p))
+
+
+def test_validate_query_fasta_accepts_multiline_records(tmp_path):
+    p = tmp_path / 'ml.fasta'
+    p.write_text('>a\nACGT\nACGT\n>b desc\nACGT\n')
+    assert align_mod._validate_query_fasta(str(p)) is None
+
+
 def test_validate_query_fasta_nucleotide_ok(tmp_path):
     p = tmp_path / 'ok.fasta'; p.write_text('>c1\n' + 'ACGT' * 100 + '\n')
     assert align_mod._validate_query_fasta(str(p)) is None

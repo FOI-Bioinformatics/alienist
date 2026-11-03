@@ -29,6 +29,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (naming examples), and warns when the query FASTA holds no sequences. Previously a
   `--query` that was not the aligned assembly was accepted silently and the composition
   signals for the insertions were simply missing.
+- `align` now names zero-length FASTA records (a header with no sequence) before running
+  DIAMOND, which otherwise stops with only "Missing fields in input line". The records
+  can be anywhere in the file, so the check streams the whole query.
 
 ### Changed
 - Calibration re-validated for 1.10.0 (no value changed). The region benchmark was
