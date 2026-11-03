@@ -6,6 +6,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+- `build` now verifies that a gzip input decompresses to its end-of-stream marker
+  before running `diamond makedb`. DIAMOND stops silently at the end of a truncated
+  archive, so an interrupted download previously gave exit 0 and a database holding a
+  fraction of the sequences.
+- `parse` rejects an alignment file that appears truncated: a row whose gapped query
+  and subject sequences differ in length, a final line that is not newline-terminated,
+  or a truncated gzip alignment. Previously a file cut inside its last column was
+  accepted. An alignment with no rows now produces a warning.
+
 ### Changed
 - Calibration re-validated for 1.10.0 (no value changed). The region benchmark was
   rebuilt from scratch against the current Swiss-Prot release (948 labelled regions,

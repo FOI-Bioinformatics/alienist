@@ -188,6 +188,27 @@ def is_gzip_file(path):
         return False
 
 
+def check_gzip_complete(path):
+    """Return None if `path` is not gzip or decompresses to its end-of-stream marker,
+    else a message describing the problem. Tools such as DIAMOND stop silently at the
+    end of a truncated archive, so an interrupted download would otherwise yield a
+    partial reference with a zero exit status."""
+    import gzip
+    import zlib
+    if not is_gzip_file(path):
+        return None
+    try:
+        with gzip.open(path, 'rb') as fo:
+            while fo.read(1 << 20):
+                pass
+    except EOFError:
+        return (f'{path} is a truncated gzip archive (it ends before the end-of-stream '
+                'marker); the download or copy is probably incomplete')
+    except (OSError, zlib.error) as exc:
+        return f'{path} is a corrupt gzip archive: {exc}'
+    return None
+
+
 def gzip_in_place(path):
     """Compress `path` with gzip unless it already is gzip, atomically. Writers
     whose output name ends in .gz call this so the file matches its name: every

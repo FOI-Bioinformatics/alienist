@@ -41,6 +41,11 @@ def main(argv=None):
                   'and ensure `diamond` is callable.')
         return 1
 
+    problem = global_functions.check_gzip_complete(uniprot_sequence_file_path)
+    if problem:
+        log.error(problem)
+        return 1
+
     ### Execute diamond makedb
     os.makedirs(os.path.dirname(os.path.abspath(diamond_output_path)), exist_ok=True)
     cmd_makedb = ['diamond',
