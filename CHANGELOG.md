@@ -15,6 +15,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and subject sequences differ in length, a final line that is not newline-terminated,
   or a truncated gzip alignment. Previously a file cut inside its last column was
   accepted. An alignment with no rows now produces a warning.
+- `parse` no longer depends on the row order of the alignment file. DIAMOND's output order
+  varies between runs, and exactly tied organism candidates (for example strains with
+  identical hits) were resolved by it, so the reported strain could change between runs of
+  the same input. Ties now resolve by lowest taxid. The host codon-usage sample (capped at
+  200,000 codons) is also taken in coordinate order, so `ins.tsv` `codon_bias` is stable;
+  its values change slightly on assemblies larger than the cap. No call, assignment or
+  confidence changed on the example assembly.
 
 ### Changed
 - Calibration re-validated for 1.10.0 (no value changed). The region benchmark was

@@ -958,3 +958,46 @@ def test_a_gzipped_copy_of_the_alignment_keeps_its_provenance(tmp_path):
     with gzip.open(str(gz), 'wt') as fo:
         fo.write('edited\n')
     assert parse.alignment_provenance(str(gz))[2] == 'stale'
+
+
+# ---- deterministic tie-breaking ---------------------------------------------
+
+def _tied_ctx(entries):
+    lineages = {t: {'organism_classification': ['Bacteria', 'Francisellaceae', 'Francisella']}
+                for t in (1, 2, 3)}
+    return _ctx(entries, numbp={1: 100, 2: 100, 3: 100}, lineages=lineages)
+
+
+@pytest.mark.parametrize('order', [(1, 2, 3), (3, 2, 1), (2, 3, 1), (2, 1, 3)])
+def test_get_winner_exact_tie_does_not_depend_on_alignment_order(order):
+    # Three taxa with identical protein count, identity and mapped bp. DIAMOND's row
+    # order varies between runs, so the winner (and the reported strain) must not.
+    entries = {f'd{t}': _entry(f'd{t}', t, 1, 300, 95.0) for t in order}
+    win = parse.get_winner(_tied_ctx(entries), list(entries), expected_ident=90)
+    assert win['winner'] == 1
+    assert win['tied_taxids'] == [1, 2, 3]
+    assert win['num_tied_candidates'] == 3
+
+
+def test_get_winner_mean_identity_is_independent_of_hit_order():
+    # Both taxa have the same three identities; summation order must not matter.
+    idents = [90.1, 90.2, 99.9]
+    a = {f'a{i}': _entry(f'a{i}', 1, 1 + 400 * i, 300 + 400 * i, v) for i, v in enumerate(idents)}
+    b = {f'b{i}': _entry(f'b{i}', 2, 1 + 400 * i, 300 + 400 * i, v)
+         for i, v in enumerate(reversed(idents))}
+    for entries in ({**a, **b}, {**b, **a}):
+        win = parse.get_winner(_tied_ctx(entries), list(entries), expected_ident=90)
+        assert win['winner'] == 1
+
+
+def test_host_codon_reference_does_not_depend_on_alignment_order():
+    # Each hit alone exceeds the codon cap, so only the first one visited is counted.
+    # Which one is first must follow coordinates, not the order of the alignment file.
+    n = 210_000
+    seq = {'ctg': 'AAA' * n + 'CCC' * n}
+    def hit(qname, a, b, rname):
+        return {'qname': qname, 'qcoords': [a, b], 'strand': '+', 'rname': rname}
+    h_a, h_c = hit('ctg', 1, 3 * n, 'ra'), hit('ctg', 3 * n + 1, 6 * n, 'rc')
+    ref1 = parse.build_host_codon_reference({0: h_a, 1: h_c}, seq)
+    ref2 = parse.build_host_codon_reference({0: h_c, 1: h_a}, seq)
+    assert ref1 == ref2

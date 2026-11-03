@@ -199,6 +199,13 @@ def _winner_ranges(ctx, input_diamond_idxs, candidate_winner, exclude_ranges_wit
     return qRanges_winner, diamond_idxs_winner
 
 
+def _taxid_order(taxid):
+    """Total order over taxids (numeric when possible), used as the last tie-break so
+    that equal candidates resolve identically whatever the alignment row order."""
+    text = str(taxid)
+    return (0, int(text), '') if text.isdigit() else (1, 0, text)
+
+
 def get_winner(ctx,input_diamond_idxs,expected_ident=90,ident_ignore_thresh=0,exclude_ranges_with_taxids=None):
     """
     Arguments:
@@ -218,7 +225,10 @@ def get_winner(ctx,input_diamond_idxs,expected_ident=90,ident_ignore_thresh=0,ex
         # parameter was never passed -- so the branch was unreachable while the
         # docstring advertised it as an option.
         precomputed = {taxid: mean(idents) for taxid, idents in items.items()}
-        return lambda entry: (len(entry[1]), precomputed[entry[0]], ctx.taxids_numBP_tot[entry[0]])
+        # lowest taxid last: DIAMOND's row order varies between runs, and exact ties
+        # (e.g. strains with identical hits) would otherwise follow it.
+        return lambda entry: (-len(entry[1]), -precomputed[entry[0]],
+                              -ctx.taxids_numBP_tot[entry[0]], _taxid_order(entry[0]))
 
     # First pass: candidate hit ranges/identities per taxid (secondary candidates too),
     # excluding ranges owned by a previous winner.
@@ -234,10 +244,10 @@ def get_winner(ctx,input_diamond_idxs,expected_ident=90,ident_ignore_thresh=0,ex
         if idents_filt:
             taxids_hits_idents_filt[taxid] = idents_filt
 
-    # sort candidates: 1/ most proteins assigned, 2/ highest mean identity, 3/ most mapped bp
+    # sort candidates: 1/ most proteins assigned, 2/ highest mean identity, 3/ most mapped bp,
+    # 4/ lowest taxid (determinism)
     candidates_sorted = sorted(taxids_hits_idents_filt.items(),
-                               key=_precompute_sort_key(taxids_hits_idents_filt),
-                               reverse=True)
+                               key=_precompute_sort_key(taxids_hits_idents_filt))
     if not candidates_sorted:
         return False
     candidate_winner = candidates_sorted[0][0]
@@ -248,6 +258,7 @@ def get_winner(ctx,input_diamond_idxs,expected_ident=90,ident_ignore_thresh=0,ex
     winner_median_ident = median(taxids_hits_idents_filt[candidate_winner])
     tied_taxids = [taxid for taxid,idents in taxids_hits_idents_filt.items()
                    if median(idents) >= winner_median_ident - ctx.lca_margin]
+    tied_taxids.sort(key=_taxid_order)
     tied_lineages = [ctx.taxids_sID_entry[taxid]['organism_classification'] for taxid in tied_taxids
                      if taxid in ctx.taxids_sID_entry]
     lca_lineage = global_functions.lca_of_lineages(tied_lineages)
@@ -1903,7 +1914,11 @@ def build_host_codon_reference(diamond_idx_hits, query_sequences):
         return host_codon_ref
     CODON_REF_CAP = 200000
     ref_total = 0
-    for _idx in sorted(diamond_idx_hits):
+    # coordinate order, not the alignment file's row order (which DIAMOND does not
+    # fix between runs): once the cap is reached the sample must be the same
+    for _idx in sorted(diamond_idx_hits, key=lambda i: (
+            diamond_idx_hits[i]['qname'], diamond_idx_hits[i]['qcoords'][0],
+            diamond_idx_hits[i]['qcoords'][-1], str(diamond_idx_hits[i].get('rname', '')), str(i))):
         if ref_total >= CODON_REF_CAP:
             break
         _e = diamond_idx_hits[_idx]
