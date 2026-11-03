@@ -70,10 +70,17 @@ def fetch_islandpick_truth(work):
     """Download the IslandPick reference GIs and return {accession: [(start,end), ...]}."""
     tgz = os.path.join(work, 'islandpick.csv.tar.gz')
     if not os.path.exists(tgz):
-        subprocess.run(['curl', '-sk', '-o', tgz, ISLANDPICK_URL], check=True)
+        # certificate checking stays on (the previous `-k` turned it off for a
+        # download whose content decides the benchmark's truth)
+        subprocess.run(['curl', '-sS', '--fail', '-o', tgz, ISLANDPICK_URL], check=True)
     with tarfile.open(tgz) as tf:
-        member = next(m for m in tf.getmembers() if m.name.endswith('.csv'))
-        tf.extract(member, work)
+        # the archive was packed on a Mac and carries an AppleDouble metadata file,
+        # `._all_gis_islandpick_iv4.csv`, ahead of the real CSV; taking the first
+        # `.csv` member read that binary file and failed (or, worse, could parse it)
+        member = next(m for m in tf.getmembers()
+                      if m.isfile() and m.name.endswith('.csv')
+                      and not os.path.basename(m.name).startswith('._'))
+        tf.extract(member, work, filter='data')
         csv_path = os.path.join(work, member.name)
     gis = {acc: [] for acc in ISLANDPICK_GENOMES}
     with open(csv_path) as fh:
