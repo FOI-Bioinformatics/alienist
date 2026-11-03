@@ -29,6 +29,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (naming examples), and warns when the query FASTA holds no sequences. Previously a
   `--query` that was not the aligned assembly was accepted silently and the composition
   signals for the insertions were simply missing.
+- `align` now names zero-length FASTA records (a header with no sequence) before running
+  DIAMOND, which otherwise stops with only "Missing fields in input line". The records
+  can be anywhere in the file, so the check streams the whole query.
+- The region-benchmark builder reads the real IslandPick CSV instead of the macOS
+  AppleDouble file packed ahead of it in the archive (it failed with
+  `UnicodeDecodeError`), and downloads the archive with certificate checking on (it
+  used `curl -k`).
 
 ### Changed
 - Calibration re-validated for 1.10.0 (no value changed). The region benchmark was
@@ -36,12 +43,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   140 true); 1.9.0 and 1.10.0 give identical region-level labelled data on the same
   alignments, and the search's proposal (taxonomy 0.8 / composition 0.2) is worse at
   both call thresholds. See `docs/2026-11-02-recalibration.md`.
-
-### Fixed
-- The region-benchmark builder reads the real IslandPick CSV instead of the macOS
-  AppleDouble file packed ahead of it in the archive (it failed with
-  `UnicodeDecodeError`), and downloads the archive with certificate checking on (it
-  used `curl -k`).
 
 ### Added
 - A manually triggered `Release` workflow (`.github/workflows/release.yml`) that
