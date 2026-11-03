@@ -2,6 +2,7 @@
 
 import os
 import sys
+import zlib
 import argparse
 import contextlib
 import sqlite3
@@ -57,7 +58,22 @@ def split_diamond_line(raw_line, line_number=None):
             f'`--outfmt 6 {" ".join(DIAMOND_COLUMNS)}`, got {len(fields)}{where}. '
             f'Re-run `alienist align` (or DIAMOND) with that exact --outfmt 6 field list; '
             f'a default outfmt-6 file (12 columns, no qseq_gapped/sseq_gapped) will not work.')
+    if len(fields[13]) != len(fields[14]):
+        where = f' on line {line_number}' if line_number is not None else ''
+        raise DiamondFormatError(
+            f'the gapped query and subject sequences differ in length '
+            f'({len(fields[13])} vs {len(fields[14])}){where}; the alignment file is '
+            f'probably truncated (e.g. DIAMOND was interrupted)')
     return fields
+
+
+def _check_line_terminated(raw_line, line_number):
+    """DIAMOND newline-terminates every row, so an unterminated final line means the
+    file was cut off."""
+    if not raw_line.endswith('\n'):
+        raise DiamondFormatError(
+            f'the final line (line {line_number}) is not newline-terminated; the '
+            f'alignment file is probably truncated (e.g. DIAMOND was interrupted)')
 
 
 software_description = '''
@@ -667,7 +683,10 @@ def collect_subject_ids(alignment_path, do_not_split_id=False):
             if not line.strip():
                 continue
             rname = split_diamond_line(line, line_number=ln + 1)[1]
+            _check_line_terminated(line, ln + 1)
             ids.add(rname if do_not_split_id else rname.split('|')[-1])
+    except (EOFError, zlib.error) as exc:
+        raise DiamondFormatError(f'the compressed alignment file is truncated or corrupt ({exc})') from exc
     finally:
         fo.close()
     return ids
@@ -900,6 +919,7 @@ def parse_diamond_hits(alignment_path, swissprot_data, do_not_split_id=False, wa
             continue
         try:
             qname,rname,perc_ident,alen,num_MM,num_GO,qstart,qend,rstart,rend,evalue,bitscore,reported_strand,qseq,rseq = split_diamond_line(raw_line, line_number=ln + 1)
+            _check_line_terminated(raw_line, ln + 1)
         except DiamondFormatError:
             diamond_fo.close()
             raise
@@ -2255,6 +2275,8 @@ def main(argv=None):
         print(f'ERROR: malformed DIAMOND alignment file {diamond_file_path}: {exc}')
         return 1
     print('Number of swissprot IDs to import determined at '+str(len(swissprot_ids_to_import)))
+    if not swissprot_ids_to_import:
+        print(f'WARNING: {diamond_file_path} contains no alignments; no organism can be assigned')
 
     try:
         swissprot_data = load_metadata(swissprot_db_file, database_format,
