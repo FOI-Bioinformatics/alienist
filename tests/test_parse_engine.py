@@ -753,7 +753,8 @@ def test_load_metadata_tsv_blank_lines_are_not_counted_as_malformed(tmp_path, ca
 
 
 def test_load_metadata_sql_closes_the_connection_on_a_broken_database(tmp_path):
-    # a file that is not an SQLite database: the loader must raise, and must not
+    # a file that is not an SQLite database: the loader must raise MetadataError (which
+    # main() reports as one line), keep the sqlite error as its cause, and must not
     # leave the connection open behind the exception
     import sqlite3
     p = tmp_path / 'broken.sql'
@@ -776,8 +777,9 @@ def test_load_metadata_sql_closes_the_connection_on_a_broken_database(tmp_path):
     orig = parse_mod.sqlite3.connect
     parse_mod.sqlite3.connect = spy_connect
     try:
-        with pytest.raises(sqlite3.DatabaseError):
+        with pytest.raises(parse.MetadataError) as exc:
             parse.load_metadata(str(p), 'uniprot_sql', {'X'})
+        assert isinstance(exc.value.__cause__, sqlite3.DatabaseError)
     finally:
         parse_mod.sqlite3.connect = orig
     assert opened and all(s.closed for s in opened)
