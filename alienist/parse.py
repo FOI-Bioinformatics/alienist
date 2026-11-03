@@ -717,12 +717,24 @@ def load_metadata(path, database_format, wanted_ids):
     Dispatches on the resolved format and returns {entry_name: entry}. Raises
     MetadataError when the file cannot be used at all.
     """
-    if database_format == 'uniprot_sql':
-        return _load_metadata_sql(path, wanted_ids)
-    if database_format == 'uniprot_dat':
-        return _load_metadata_dat(path, wanted_ids)
-    if database_format == 'tsv':
-        return _load_metadata_tsv(path, wanted_ids)
+    try:
+        if database_format == 'uniprot_sql':
+            return _load_metadata_sql(path, wanted_ids)
+        if database_format == 'uniprot_dat':
+            return _load_metadata_dat(path, wanted_ids)
+        if database_format == 'tsv':
+            return _load_metadata_tsv(path, wanted_ids)
+    except sqlite3.Error as exc:
+        raise MetadataError(f'{path} is not a usable alienist SQLite metadata database '
+                            f'({exc}); build one with `alienist metadata`') from exc
+    except SwissProt.SwissProtParserError as exc:
+        raise MetadataError(f'{path} could not be read as a UniProt .dat file ({exc}); '
+                            'check --metadata_format and that the file is UniProt flat-file format') from exc
+    except (EOFError, zlib.error) as exc:
+        raise MetadataError(f'{path} is a truncated or corrupt gzip file ({exc}); '
+                            'the download or copy is probably incomplete') from exc
+    except UnicodeDecodeError as exc:
+        raise MetadataError(f'{path} is not a text metadata file ({exc})') from exc
     raise MetadataError(f'unknown metadata format: {database_format}')
 
 
@@ -1757,8 +1769,14 @@ def load_taxonomy(taxdump_dir):
     return taxonomy_db
 
 
+class QueryFastaError(Exception):
+    """The --query FASTA exists but cannot be read (binary, truncated or corrupt)."""
+
+
 def load_query_sequences(fasta_query_file):
-    """The query FASTA (optional): contig -> sequence, for the GC/composition signals."""
+    """The query FASTA (optional): contig -> sequence, for the GC/composition signals.
+
+    Raises QueryFastaError when the file exists but cannot be read."""
     query_sequences = {}
     if not fasta_query_file:
         return query_sequences
@@ -1768,15 +1786,41 @@ def load_query_sequences(fasta_query_file):
         return query_sequences
     print('Loading query FASTA for GC content analysis...',flush=True)
     num_dup_query_ids = 0
-    for record in global_functions.iter_fasta_records(fasta_query_file):
-        if record.id in query_sequences:
-            num_dup_query_ids += 1
-        query_sequences[record.id] = record.seq
+    try:
+        for record in global_functions.iter_fasta_records(fasta_query_file):
+            if record.id in query_sequences:
+                num_dup_query_ids += 1
+            query_sequences[record.id] = record.seq
+    except (ValueError, EOFError, zlib.error, OSError) as exc:   # ValueError: not FASTA, or undecodable
+        raise QueryFastaError(f'{fasta_query_file} could not be read as a FASTA file '
+                              f'({type(exc).__name__}: {exc}); is it the assembly, and is it complete?') from exc
     if num_dup_query_ids:
         print(f'WARNING: {num_dup_query_ids} duplicate sequence ID(s) in the query FASTA; '
               'only the last occurrence of each is used')
-    print(f'Loaded {len(query_sequences)} sequences from query FASTA')
+    if not query_sequences:
+        print(f'WARNING: no sequences were found in the query FASTA {fasta_query_file} '
+              '(is it a FASTA file?); GC and composition signals will be skipped')
+    else:
+        print(f'Loaded {len(query_sequences)} sequences from query FASTA')
     return query_sequences
+
+
+def query_alignment_mismatch(alignment_contigs, query_sequences, max_listed=5):
+    """A warning when the contigs in the alignment are not (all) in the query FASTA, else
+    None. A --query that is not the file the alignment was made from silently drops the
+    GC/composition signals for the unmatched contigs."""
+    if not query_sequences or not alignment_contigs:
+        return None
+    missing = sorted(set(alignment_contigs) - set(query_sequences))
+    if not missing:
+        return None
+    if len(missing) == len(set(alignment_contigs)):
+        return (f'none of the {len(missing)} contig(s) in the alignment are in the --query FASTA '
+                f'(e.g. {", ".join(map(repr, missing[:max_listed]))}); is --query the assembly the '
+                'alignment was made from? Composition signals for the insertions will be missing')
+    return (f'{len(missing)} of {len(set(alignment_contigs))} contig(s) in the alignment are not in the '
+            f'--query FASTA (e.g. {", ".join(map(repr, missing[:max_listed]))}); GC and composition '
+            'signals are skipped for them')
 
 
 def assign_contigs(ctx, ctg_diamond_idxs, num_threads):
@@ -2332,7 +2376,11 @@ def main(argv=None):
             return 1
 
     ### Load query FASTA for GC content analysis (optional)
-    query_sequences = load_query_sequences(args.query)
+    try:
+        query_sequences = load_query_sequences(args.query)
+    except QueryFastaError as exc:
+        print(f'ERROR: {exc}')
+        return 1
 
     ### Parse DIAMOND output (second streaming pass over the file)
     try:
@@ -2341,6 +2389,10 @@ def main(argv=None):
     except DiamondFormatError as exc:
         print(f'ERROR: malformed DIAMOND alignment file {diamond_file_path}: {exc}')
         return 1
+
+    mismatch = query_alignment_mismatch({e['qname'] for e in diamond_idx_hits.values()}, query_sequences)
+    if mismatch:
+        print(f'WARNING: {mismatch}')
 
     ### Derive the per-taxid and per-contig lookups
     indices = build_indices(diamond_idx_hits, swissprot_data)

@@ -22,6 +22,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   200,000 codons) is also taken in coordinate order, so `ins.tsv` `codon_bias` is stable;
   its values change slightly on assemblies larger than the cap. No call, assignment or
   confidence changed on the example assembly.
+- Unusable inputs now fail with a one-line error instead of a traceback: a metadata file
+  that is not UniProt flat-file or SQLite format, a truncated or corrupt `.dat.gz` (in
+  both `parse` and `metadata`), and a `--query` that is binary, not FASTA, or truncated.
+- `parse --query` now warns when the contigs in the alignment are not in the query FASTA
+  (naming examples), and warns when the query FASTA holds no sequences. Previously a
+  `--query` that was not the aligned assembly was accepted silently and the composition
+  signals for the insertions were simply missing.
 
 ### Changed
 - Calibration re-validated for 1.10.0 (no value changed). The region benchmark was

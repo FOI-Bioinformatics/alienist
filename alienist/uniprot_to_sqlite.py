@@ -5,6 +5,7 @@ import sys
 import argparse
 import sqlite3
 import json
+import zlib
 from Bio import SwissProt
 
 from alienist import global_functions
@@ -100,22 +101,32 @@ def main(argv=None):
     metadata_keys_type = {}
     uniproddb_num_lines = 0
     ln = -1  # stays -1 when the file yields no entries at all
-    for ln,entry in enumerate(uniprotdb_fo):
-        # INFO-printer
-        if ln%100000 == 0: print(f'Processed {ln} lines')
-        uniproddb_num_lines += 1
-        # Check keys and value types
-        for key,value in entry.__dict__.items():
-            # check if user supplied keys_to_parse, then skip this key if not part of that set
-            if keys_to_parse_user != None and not key.lower() in keys_to_parse_user: continue
-            # check if user supplied keys_to_ignore, then skip this key if part of that set
-            if keys_to_ignore_user != None and key.lower() in keys_to_ignore_user: continue
+    try:
+        for ln,entry in enumerate(uniprotdb_fo):
+            # INFO-printer
+            if ln%100000 == 0: print(f'Processed {ln} lines')
+            uniproddb_num_lines += 1
+            # Check keys and value types
+            for key,value in entry.__dict__.items():
+                # check if user supplied keys_to_parse, then skip this key if not part of that set
+                if keys_to_parse_user != None and not key.lower() in keys_to_parse_user: continue
+                # check if user supplied keys_to_ignore, then skip this key if part of that set
+                if keys_to_ignore_user != None and key.lower() in keys_to_ignore_user: continue
 
-            if not key in metadata_keys_count:            metadata_keys_count[key] = 0
-            metadata_keys_count[key] += 1
+                if not key in metadata_keys_count:            metadata_keys_count[key] = 0
+                metadata_keys_count[key] += 1
 
-            if not key in metadata_keys_type:             metadata_keys_type[key] = set()
-            metadata_keys_type[key].add(type(value))
+                if not key in metadata_keys_type:             metadata_keys_type[key] = set()
+                metadata_keys_type[key].add(type(value))
+    except (EOFError, zlib.error) as exc:
+        uniprotdb_fo_raw.close()
+        print(f'ERROR: {uniprot_db_file} is a truncated or corrupt gzip file ({exc}); '
+              'the download or copy is probably incomplete.')
+        return 1
+    except (SwissProt.SwissProtParserError, UnicodeDecodeError) as exc:
+        uniprotdb_fo_raw.close()
+        print(f'ERROR: {uniprot_db_file} could not be read as a UniProt .dat file ({exc}).')
+        return 1
     # INFO-printer
     print(f'Processed {ln + 1} entries, now done!')
     # close file handle
