@@ -1003,3 +1003,46 @@ def test_host_codon_reference_does_not_depend_on_alignment_order():
     ref1 = parse.build_host_codon_reference({0: h_a, 1: h_c}, seq)
     ref2 = parse.build_host_codon_reference({0: h_c, 1: h_a}, seq)
     assert ref1 == ref2
+
+
+# ---- helpers of build_assignment_outputs: unresolved families --------------------
+
+def test_conflict_features_skip_an_unresolved_family_with_no_lineage():
+    # no lineage, so no evidence of a second organism: not a "conflict" with the host
+    host = {'family': 'Francisellaceae', 'lineage': ['Bacteria', 'Francisellaceae', 'Francisella']}
+    assert parse._conflict_features('c', host, {}, {'Francisellaceae': [[1, 50]], 'no_fam': [[60, 90]]}) == []
+
+
+def test_conflict_features_keep_a_resolved_family_with_no_lineage():
+    # the skip is for an unresolved family only: a named family differs from the host
+    host = {'family': 'Francisellaceae', 'lineage': ['Bacteria', 'Francisellaceae', 'Francisella']}
+    features = parse._conflict_features('c', host, {}, {'Bacillaceae': [[60, 90]]})
+    assert [(f['start'], f['end'], f['donor_family'], f['tax_distance']) for f in features] == [
+        (60, 90, 'Bacillaceae', None)]
+
+
+class _NoDivergence:
+    """A taxdump that does not contain the taxid: divergence_rank returns None."""
+    def divergence_rank(self, _a, _b):
+        return None
+
+
+def test_foreign_flag_taxid_absent_from_taxdump_uses_families_differ():
+    # an unresolved donor family whose lineage is an ancestor of the host's is not
+    # foreign; a plain string comparison of the two family names would call it foreign
+    from types import SimpleNamespace
+    ctx = SimpleNamespace(taxonomy_db=_NoDivergence())
+    host_lineage = ['Bacteria', 'Proteobacteria', 'Francisellaceae', 'Francisella']
+    is_foreign, rank = parse._insertion_foreign_flag(
+        ctx, 1, 2, 'no_fam', 'Francisellaceae', ['Bacteria', 'Proteobacteria'], host_lineage, 'family')
+    assert (is_foreign, rank) == (False, '')
+
+
+def test_foreign_flag_taxid_absent_from_taxdump_still_calls_a_different_family():
+    # failing open: adding a taxdump must not reduce sensitivity
+    from types import SimpleNamespace
+    ctx = SimpleNamespace(taxonomy_db=_NoDivergence())
+    is_foreign, _rank = parse._insertion_foreign_flag(
+        ctx, 1, 2, 'Bacillaceae', 'Francisellaceae',
+        ['Bacteria', 'Firmicutes', 'Bacillaceae'], ['Bacteria', 'Proteobacteria', 'Francisellaceae'], 'family')
+    assert is_foreign is True
