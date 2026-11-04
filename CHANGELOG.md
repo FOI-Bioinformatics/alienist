@@ -10,6 +10,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `tests/eval/render_example_tables.py` regenerates the README's example tables from a
   real parse output, so they can be refreshed when the outputs change.
 
+### Fixed
+- `screen` with a reduced `--fast_database` names an insertion's donor from the full
+  database. It used to keep the cluster representative: on the example assembly
+  `AMPC_YEREN` at 57% identity instead of `AMPC_ECOLI` at 100%. The sensitive pass now
+  also re-aligns identified insertions and the host genes they interrupt, which takes
+  somewhat longer (about 30 s instead of 7 s on the example).
+
 ### Changed
 - Per-contig outputs list contigs in name order rather than in the order they first
   appear in the alignment, and `.calls.tsv` breaks ties at one start coordinate by the

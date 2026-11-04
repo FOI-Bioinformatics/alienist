@@ -210,6 +210,14 @@ metadata. A database built with `cluster` keeps the UniProt names and needs no
 alienist cluster --input uniprot_trembl.fasta.gz --output trembl_rep.dmnd --approx_id 50
 ```
 
+A reduced database holds a cluster representative rather than the closest protein,
+so with `--fast_database` the sensitive pass also re-aligns each insertion the fast
+pass identified, together with the host gene it interrupts. The donor is then named
+from the full database: on the example assembly, `AMPC_ECOLI` rather than the
+representative `AMPC_YEREN`. Foreign regions that are not insertions are not
+re-aligned, so a foreign gene that the reduced database holds only as a divergent
+representative can stay a low-confidence compositional candidate.
+
 `cluster` builds the full DIAMOND database from `--input` unless `--db` points at
 an existing one. `--method linclust` is linear-time and faster for very large
 inputs, `--memory_limit` is passed to DIAMOND (for example `16G`), and
@@ -224,7 +232,7 @@ their options to the final analysis: `--taxdump`, `--foreign_rank_threshold`,
 `--no_foreign_regions`, `--no_composition_scan`, and (for the nucleotide layer)
 `--scaled`/`--ksize`.
 Anything not given keeps `parse`'s own default. The fast-pass parse, whose only
-job is to emit the unidentified-insertion regions for the sensitive pass, also
+job is to emit the insertion regions for the sensitive pass, also
 receives the options that decide which regions it emits: `--expected_ident`,
 `--min_donor_identity` and `--min_ins_del_size`.
 
