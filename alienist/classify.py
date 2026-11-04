@@ -296,10 +296,15 @@ def is_viral_name(name):
 
 def _host_tokens(query_tsv):
     """The host genus (as a one-element set, the shape the relation test takes)
-    of the dominant organism in .query.tsv. Empty when the file is absent or the
-    name carries no genus."""
+    of the dominant organism in .query.tsv, counting only each contig's first
+    assignment: only that one has to reach --expected_ident, so with a low
+    --min_donor_identity later assignments can outweigh the host and every host
+    match would read as foreign. Empty when the file is absent or the name carries
+    no genus."""
     bp_by_name = {}
     for r in global_functions.read_tsv(query_tsv):    # [] when the file is absent
+        if str(r.get('assignment_iteration', '0')) != '0':
+            continue
         try:
             bp_by_name[r.get('name', '')] = bp_by_name.get(r.get('name', ''), 0) + int(r.get('numBP_uniq', 0) or 0)
         except ValueError:

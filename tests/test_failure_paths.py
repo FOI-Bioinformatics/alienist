@@ -513,3 +513,18 @@ def test_screen_writes_a_provenance_sidecar_for_the_merged_alignment(tmp_path, m
     assert [p['pass'] for p in sidecar['passes']] == ['fast'], 'no sensitive pass ran'
     assert sidecar['passes'][0]['provenance']['diamond_version'] == '2.1.9'
     assert sidecar['alignment_output']['sha256'] is not None
+
+
+def test_parse_main_warns_when_the_dominant_organism_came_through_the_donor_threshold(tmp_path, monkeypatch, capsys):
+    # through main(), so the message path is exercised, not only the pure helper
+    blast = tmp_path / 'aln.blast'
+    blast.write_text('\n'.join(_host_rows()) + '\n')
+    meta = tmp_path / 'meta.tsv'
+    meta.write_text('\n'.join([META_HEADER, f'HOSTP\t100\tHost\t{ECO}\t80',
+                               f'FOREIGNP\t200\tForeign\t{BAC}\t40']) + '\n')
+    out = tmp_path / 'out'
+    monkeypatch.setattr(parse, 'dominant_organism_admitted_as_donor', lambda *a: 'Distant relative')
+    assert not parse.main(['-i', str(blast), '-s', str(meta), '-o', str(out), '-b', 'x',
+                           '--metadata_format', 'tsv', '--min_donor_identity', '50'])
+    assert 'WARNING: "Distant relative"' in capsys.readouterr().out
+    assert 'Warning: "Distant relative"' in (out / 'x.summary.txt').read_text()

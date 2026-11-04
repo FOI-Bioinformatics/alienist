@@ -146,6 +146,25 @@ organisms during the per-contig assignment, so a foreign block from a species ab
 in the reference database — matched only to a distant relative below `--expected_ident`
 — still wins its range and is reported as a foreign region.
 
+Lower it with care. A distant homologue of a host protein can pass the same threshold,
+so low values add regions that are not foreign. On the example assembly against
+Swiss-Prot:
+
+| `--min_donor_identity` | Regions | High | Medium | Largest organism by assigned bp |
+| --- | --- | --- | --- | --- |
+| 90 (default) | 71 | 3 | 1 | *F. tularensis* SCHU S4, 181 kb |
+| 70 | 297 | 38 | 99 | *F. tularensis* SCHU S4, 181 kb |
+| 50 | 891 | 13 | 234 | *E. coli* K12, 597 kb |
+
+The 38 high regions at 70 include 30 from one family (Merismopediaceae), and at 50
+two *Francisella* contigs are called `foreign_contig` and the region holding the
+*E. coli* AmpC insert names *Drosophila* as its donor. These figures come from a single
+assembly, so treat regions found only at a lowered value as candidates to verify, and
+compare with a run at the default. `parse` warns, on the terminal and in
+`<basename>.summary.txt`, when the largest organism got most of its bases through
+this threshold rather than through `--expected_ident`. That check does not cover the
+pattern at 70, where the host stays largest.
+
 Metadata format is detected from the file extension; use `--metadata_format` to
 override. For custom (non-UniProt) databases whose sequence headers contain `|`
 characters, add `--do_not_split_id`.

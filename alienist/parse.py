@@ -1039,10 +1039,35 @@ def parse_diamond_hits(alignment_path, swissprot_data, do_not_split_id=False, wa
     return diamond_idx_hits
 
 
+def dominant_organism_admitted_as_donor(query_rows, expected_ident, min_donor_ident):
+    """The dominant organism's name when most of its bases were assigned only because
+    --min_donor_identity is below --expected_ident, else None.
+
+    The first winner on a contig (iteration 0) has to reach --expected_ident; later
+    winners need only --min_donor_identity. An organism that leads the genome through
+    later iterations is therefore probably a set of distant homologues of host
+    proteins rather than the host."""
+    if min_donor_ident >= expected_ident:
+        return None
+    name_col = QUERY_COLUMNS.index('name')
+    iteration_col = QUERY_COLUMNS.index('assignment_iteration')
+    bp_col = QUERY_COLUMNS.index('numBP_uniq')
+    total, first = defaultdict(int), defaultdict(int)
+    for row in query_rows:
+        total[row[name_col]] += row[bp_col]
+        if row[iteration_col] == 0:
+            first[row[name_col]] += row[bp_col]
+    if not total:
+        return None
+    dominant = max(total, key=total.get)
+    return dominant if first[dominant] * 2 < total[dominant] else None
+
+
 def render_run_summary(output_basename, num_contigs, summary_organism_numBP,
                        summary_organism_contigs, summary_num_conflict_contigs,
                        summary_assignment_confidence, summary_insertions,
-                       summary_foreign_regions, emit_foreign_regions=True):
+                       summary_foreign_regions, emit_foreign_regions=True,
+                       donor_dominant=None):
     """The human-readable run summary, as a string.
 
     Rendering and writing were one block in main(), so the wording and the
@@ -1074,6 +1099,8 @@ def render_run_summary(output_basename, num_contigs, summary_organism_numBP,
             out.append(f'\nNote: the dominant organism call is {top_conf} confidence (reliable to '
                      f'{top_rank}). The genus shown is the nearest relative in the reference '
                      f'database; a broader database (UniRef/TrEMBL) may resolve it more finely.\n')
+    if donor_dominant:
+        out.append(f'\n{_donor_dominant_message(donor_dominant)}\n')
     # foreign insertions ranked by confidence
     foreign = sorted([i for i in summary_insertions if i['foreign']],key=lambda x: x['confidence'],reverse=True)
     out.append(f'\nForeign insertions detected: {len(foreign)}\n')
@@ -1084,6 +1111,13 @@ def render_run_summary(output_basename, num_contigs, summary_organism_numBP,
     if emit_foreign_regions:
         out.append(render_foreign_regions_section(summary_foreign_regions))
     return ''.join(out)
+
+
+def _donor_dominant_message(organism):
+    return (f'Warning: "{organism}" leads the assigned bases only because '
+            '--min_donor_identity is below --expected_ident, so it is probably not the '
+            'host. Regions and calls from this run may be unreliable; compare with a run '
+            'at the default threshold.')
 
 
 #: Opens the summary's foreign-regions section, its last one. `classify` finds
@@ -2477,12 +2511,17 @@ def main(argv=None):
     write_calls(out('.calls.tsv'), ctgs_organisms_assignments_data, diamond_idx_hits)
 
     ## Write a human-readable run summary
+    donor_dominant = dominant_organism_admitted_as_donor(
+        outputs.query_rows, args.expected_ident, min_donor_ident)
+    if donor_dominant:
+        print(_donor_dominant_message(donor_dominant).replace('Warning:', 'WARNING:', 1))
     with global_functions.atomic_write(out('.summary.txt')) as nf:
         nf.write(render_run_summary(
             output_basename, num_contigs, outputs.summary_organism_numBP,
             outputs.summary_organism_contigs, outputs.summary_num_conflict_contigs,
             outputs.summary_assignment_confidence, outputs.summary_insertions,
-            summary_foreign_regions, emit_foreign_regions=emit_foreign_regions))
+            summary_foreign_regions, emit_foreign_regions=emit_foreign_regions,
+            donor_dominant=donor_dominant))
 
     ## Write a provenance manifest
     parameters = {
