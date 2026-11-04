@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.10.1] - 2026-11-04
+
 ### Fixed
 - `build` now verifies that a gzip input decompresses to its end-of-stream marker
   before running `diamond makedb`. DIAMOND stops silently at the end of a truncated
@@ -1054,7 +1056,8 @@ findings were fixed across seven staged changes.
   `alienist` Python package replace the former names, with no backward-compatible
   aliases retained.
 
-[Unreleased]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.10.0...HEAD
+[Unreleased]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.10.1...HEAD
+[1.10.1]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.10.0...v1.10.1
 [1.10.0]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.9.0...v1.10.0
 [1.9.0]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.7.3...v1.8.0
