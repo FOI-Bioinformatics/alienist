@@ -4,7 +4,7 @@
 
 # Alienist
 
-Alienist determines the organism(s) present in a DNA/protein assembly and detects
+Alienist determines the organism(s) present in a DNA sequence assembly and detects
 foreign DNA — insertions, contamination, and genomic islands. It aligns query
 sequences against UniProt protein databases with DIAMOND, assigns organisms per
 contig, and reports a single ranked list of foreign regions
@@ -13,20 +13,22 @@ compositional anomalies, and mobility genes, each with a confidence and a call.
 
 ## Installation
 
-Alienist requires Python 3.12 or later. DIAMOND is an external dependency and is
-installed through conda/mamba; the Python package is installed with pip.
+Alienist requires Python 3.12 or later; CI tests 3.12 and 3.13. DIAMOND is an
+external dependency, installed through conda/mamba from bioconda. Alienist is not
+on PyPI, so the Python package is installed from a clone of this repository.
 
 ```
-mamba create -n alienist diamond biopython
+mamba create -n alienist -c conda-forge -c bioconda python=3.13 diamond biopython
+mamba activate alienist
 git clone https://github.com/FOI-Bioinformatics/alienist
-pip install alienist/
+pip install ./alienist
 ```
 
 Optional features have extra dependencies:
 
 ```
-pip install "alienist[report]"    # HTML/Plotly report
-pip install "alienist[classify]"  # nucleotide k-mer layer (sourmash)
+pip install "./alienist[report]"    # HTML/Plotly report
+pip install "./alienist[classify]"  # nucleotide k-mer layer (sourmash)
 ```
 
 ## Download databases
@@ -50,7 +52,7 @@ By default only the raw files are downloaded and the next command is printed. Wi
 | ------- | -------- | ---------------- |
 | `swissprot` | UniProtKB/Swiss-Prot (reviewed) | DIAMOND `.dmnd` + SQLite `.sql` |
 | `trembl` | UniProtKB/TrEMBL (unreviewed, very large) | DIAMOND `.dmnd` + SQLite `.sql` |
-| `uniref90` / `uniref50` | UniRef clustered sequences | TSV metadata (taxdump auto-fetched) |
+| `uniref90` / `uniref50` | UniRef clustered sequences | DIAMOND `.dmnd` + TSV metadata (taxdump auto-fetched) |
 | `taxdump` | NCBI taxonomy dump | extracted `nodes.dmp` / `names.dmp` |
 | `gtdb` | GTDB R226 sourmash database | already usable by `classify` |
 | `ncbi-viruses` | NCBI viruses sourmash database | already usable by `classify` |
@@ -122,7 +124,7 @@ Per run, written to `<output>/<basename>.*`:
 | `<basename>.foreign_regions.tsv` | Unified ranked list of foreign regions, fusing insertions, organism conflicts, compositional anomalies, protein-free (unassigned) regions and mobility genes into one `confidence`/`call` per region; also records a flanking target-site duplication (`tsd`) and, after `alienist classify`, the nucleotide-layer taxon and its host relation (`nucleotide_taxon`/`nucleotide_relation`) |
 | `<basename>.ins.tsv` | Identified foreign insertions with a graded `foreign_call`, a `confidence`/`call`, a `mobility_evidence` tag, a flanking direct repeat length (`flank_direct_repeat`, the transposon/IS target-site duplication; it counts as region evidence from `tsd_min_length` bp, default 5) and a `codon_bias` (synonymous codon-usage distance vs the host; both need `--query`) |
 | `<basename>.query_conflicts.tsv` | Contigs assigned to more than one family/genus |
-| `<basename>.calls.tsv` | INS/DEL calls (short/large) sorted by coordinate |
+| `<basename>.calls.tsv` | INS/DEL calls (short/large), sorted by start within each contig; contigs follow the alignment's order |
 | `<basename>.calls_overview.tsv` | Call counts |
 | `<basename>.summary.txt` | Human-readable run summary |
 | `<basename>.run_info.json` | Provenance manifest: version, command, input SHA-256 checksums, DIAMOND version and command (from the align sidecar), full parameters, the effective scoring parameters, execution environment (Python/platform/git), and counts |
@@ -149,8 +151,10 @@ Per run, written to `<output>/<basename>.*`:
   distant relative below `--expected_ident` — so it still wins its range and is
   reported. The call thresholds and the composition-only cap live in
   `alienist/_calibration.json` (calibrated against a genomic-island benchmark; see
-  [docs/2026-07-12-region-calibration.md](docs/2026-07-12-region-calibration.md)) and
-  are re-tunable with `alienist calibrate --write_calibration`.
+  [docs/2026-07-12-region-calibration.md](docs/2026-07-12-region-calibration.md), most
+  recently re-validated in
+  [docs/2026-11-02-recalibration.md](docs/2026-11-02-recalibration.md)) and are
+  re-tunable with `alienist calibrate --write_calibration`.
 
 ## Example data
 
@@ -165,11 +169,11 @@ The example dataset in `example_data/query.fasta` is a *Francisella* genome
 
 After a run against Swiss-Prot:
 
-- The AMPC insertion appears in `alienist_out/query.ins.tsv`
-  ![image](example_data/query.ins.png)
-- The Cry recombination appears in `alienist_out/query.query.tsv` and
-  `alienist_out/query.query_conflicts.tsv`
-  ![image](example_data/query.query.png)
+- The AMPC insertion appears in `alienist_out/query.ins.tsv` (selected columns)
+  ![The AMPC_ECOLI insertion in SECA_FRATN, in selected columns of query.ins.tsv](example_data/query.ins.png)
+- The Cry recombination appears in `alienist_out/query.query.tsv` (selected columns)
+  and `alienist_out/query.query_conflicts.tsv`
+  ![Contig NZ_JACVMB010000019.1 assigned to Francisella and Bacillus, in selected columns of query.query.tsv](example_data/query.query.png)
 
 ## Testing
 

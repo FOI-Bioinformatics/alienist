@@ -31,7 +31,7 @@ Issues = "https://github.com/FOI-Bioinformatics/alienist/issues"
 Changelog = "https://github.com/FOI-Bioinformatics/alienist/blob/main/CHANGELOG.md" 
 
 # DIAMOND is an external system dependency (not pip-installable). Install via conda/mamba:
-#   mamba create -n alienist diamond biopython
+#   mamba create -n alienist -c conda-forge -c bioconda python=3.13 diamond biopython
 # It must be available on PATH for the build/align submodules.
 
 [project.optional-dependencies]

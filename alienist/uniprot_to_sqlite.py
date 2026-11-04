@@ -54,7 +54,7 @@ def main(argv=None):
     ## setup
     parser = argparse.ArgumentParser(description=software_description)
 
-    parser.add_argument('-i','--input',required=True,help='Path to diamond output file')
+    parser.add_argument('-i','--input',required=True,help='Path to UniProt data file (.dat or .dat.gz)')
     parser.add_argument('-o','--output',required=True,help='Path to output database file')
 
     parser.add_argument('--keys_to_parse',required=False,default=None,type=str,help='Specify which keys to parse from uniprot database. Separate multiple entries by comma. Spaces forbidden. Case insensitive. (default: parse all keys)')
@@ -197,7 +197,7 @@ def main(argv=None):
 
     conn.commit()
 
-    ## parse unitprot metadata file and add it to the sqlite database as rows
+    ## parse uniprot metadata file and add it to the sqlite database as rows
     # open file handle
     uniprotdb_fo_raw = global_functions.open_maybe_gzip(uniprot_db_file)
 

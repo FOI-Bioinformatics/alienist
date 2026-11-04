@@ -24,13 +24,14 @@ alienist download gtdb     -o ~/alienist_db          # sourmash DB, no build nee
 
 - `swissprot` / `trembl`: build the DIAMOND database (`<name>.dmnd`) and, from the
   `.dat` file, the SQLite metadata (`<name>.sql`).
-- `uniref90` / `uniref50`: build the TSV metadata. UniRef lineage is resolved from
-  an NCBI taxdump; supply one with `--taxdump <dir>` or let it be fetched
+- `uniref90` / `uniref50`: build the DIAMOND database (`<name>.dmnd`) and the TSV
+  metadata (`<name>.tsv`). UniRef lineage is resolved from an NCBI taxdump; supply one with `--taxdump <dir>` or let it be fetched
   automatically. The lineage follows the UniProt OC convention (it ends at the
   genus) and the TSV carries `family` and `genus` columns resolved by true rank,
   which `parse` prefers over its positional guess. A cluster whose common taxon
   sits above the family (common in UniRef50) gets an unresolved family, which is
-  never counted as a family mismatch.
+  compared through the lineages: it differs from the host when the lineages diverge,
+  and not when one is an ancestor of the other or no lineage is known.
 - `taxdump`: extract `nodes.dmp` and `names.dmp` into `<output>/taxdump`.
 - `gtdb` / `ncbi-viruses`: these are already sourmash databases; nothing is built.
 
@@ -55,11 +56,21 @@ alienist metadata --input uniprot_sprot.dat.gz   --output swissprot.sql
 The metadata database is optional. Building the `.sql` once is worthwhile when the
 tool is used more than once, since parsing the `.dat.gz` on every run is slower.
 
+`build` reads a gzipped input through to its end-of-stream marker before starting
+DIAMOND and stops if the archive is truncated, because `diamond makedb` otherwise
+stops silently at the cut and produces a partial database. `metadata` and `parse`
+also report a truncated `.dat.gz` as an error.
+
 ## 2. Alignment
 
 ```
 alienist align --database swissprot.dmnd --query query.fasta --output query.blast
 ```
+
+`align` checks the query before starting DIAMOND. It stops on an empty file, a file
+with no FASTA header, and records that have a header but no sequence (which DIAMOND
+rejects without naming them), and warns when the input looks like protein: `align`
+runs blastx, which needs a nucleotide query.
 
 By default `align` runs an exhaustive search (`--max_target_seqs 0`). This is
 correct but slow for whole genomes, because DIAMOND applies the hit cap per query
@@ -98,6 +109,16 @@ alienist parse --database swissprot.sql --input query.blast --output alienist_ou
 the alignment gaps, identifies inserted sequences that map to a protein, and scores
 each identified insertion. Supplying `--query` enables the compositional signals
 (GC deviation and tetranucleotide-usage deviation) used in the confidence score.
+`--query` should be the assembly the alignment was made from: `parse` warns, with
+examples, when contigs in the alignment are missing from it, since those contigs get
+no GC or composition signals, and stops when the file cannot be read as FASTA.
+
+Candidates are ranked per contig by number of proteins, then mean identity, then
+total mapped bp. A candidate that ties exactly on all three is resolved to the lowest
+taxid, so results do not depend on DIAMOND's output order. Closely related strains
+often tie this way, so the `name` and `taxid` in `<basename>.query.tsv` may be one
+representative of several: read them together with `lca` and `num_tied_candidates`,
+which cover the candidates within `--lca_margin` of the winner's median identity.
 
 `--threads N` parallelises the per-contig assignment (fork on Linux, spawn on
 macOS; the output is identical either way). The gain is modest and saturates
@@ -200,7 +221,8 @@ their options to the final analysis: `--taxdump`, `--foreign_rank_threshold`,
 `--region_merge_gap`, `--composition_window`, `--composition_step`,
 `--composition_fdr`, `--composition_background`, `--composition_local_span`,
 `--composition_score`, `--composition_zthreshold`, `--composition_informative`,
-`--no_foreign_regions`, and (for the nucleotide layer) `--scaled`/`--ksize`.
+`--no_foreign_regions`, `--no_composition_scan`, and (for the nucleotide layer)
+`--scaled`/`--ksize`.
 Anything not given keeps `parse`'s own default. The fast-pass parse, whose only
 job is to emit the unidentified-insertion regions for the sensitive pass, also
 receives the options that decide which regions it emits: `--expected_ident`,
@@ -280,30 +302,40 @@ the now-stale `.region_taxonomy.tsv`.
 alienist report --input alienist_out --basename query
 ```
 
-`report` renders a self-contained HTML file (`<basename>.report.html`) with the
-organism composition, a foreign-insertion confidence view, an insertion location
-map, the compositional anomaly track, and tables of insertions and conflicts.
+`report` renders a self-contained HTML file (`<basename>.report.html`). It opens with
+the ranked foreign regions, followed by the evidence behind them: the organism
+composition, a foreign-insertion confidence view, an insertion location map, the
+compositional anomaly track, tables of insertions and organism conflicts, and, after
+`classify`, the foreign DNA named by the nucleotide layer. It closes with notes on
+methods and interpretation.
 Plotly.js is embedded by default; `--cdn` loads it from a CDN for a smaller file
 that needs network access to view. Requires the `report` extra.
 
 ## 7. Calibration and evaluation
 
-The insertion-confidence score is a heuristic evidence index, not a probability.
-The high/medium cut-offs that turn it into a call can be tuned against a labelled
-benchmark.
+The insertion and foreign-region confidence scores are heuristic evidence indices,
+not probabilities. The cut-offs that turn them into calls, and the weights of the
+region score, can be tuned against a labelled benchmark.
 
 ```
 alienist calibrate --benchmark_dir benchmark --write_calibration
 alienist evaluate  --benchmark_dir benchmark
 ```
 
-`calibrate` reports precision/recall with an ROC/PR sweep and, with
-`--write_calibration`, writes the chosen thresholds to `alienist/_calibration.json`,
-which `parse` loads at import. `evaluate` reports the metrics `calibrate` does not:
+`calibrate` reports precision/recall with an ROC/PR sweep for each kind of case it
+finds and, with `--write_calibration`, writes the chosen parameters to
+`alienist/_calibration.json`, which `parse` loads at import. Insertion thresholds
+are written only with at least 12 labelled insertions, including two or more of each
+class, and region parameters only when the region data suffice; otherwise the
+existing values stay. The shipped file holds region parameters only: the benchmark
+labels a single true foreign insertion, so the insertion thresholds remain at their
+defaults (see `docs/2026-11-02-recalibration.md`). `evaluate` reports the metrics `calibrate` does not:
 false-negative-aware detection precision/recall/F1, organism-assignment accuracy,
 and composition-scan recall against genomic-island truth. A benchmark case is a
-directory holding a `<basename>.ins.tsv` (and optionally `.query.tsv` /
-`.composition.tsv`) plus a `truth.json`; `--truth_name` changes that file name.
+directory holding a `<basename>.ins.tsv` and/or `<basename>.foreign_regions.tsv` (and
+optionally `.query.tsv` / `.composition.tsv`) plus a `truth.json`; `--truth_name`
+changes that file name. `tests/eval/build_region_benchmark.py` assembles the region
+benchmark.
 Both commands write a machine-readable copy of their report with
 `--json_output`, and `calibrate --calibration_out` writes the calibration to a
 path of your choice instead of the package file.

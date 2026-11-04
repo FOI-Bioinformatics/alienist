@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Calibrate the insertion-confidence thresholds against a labelled benchmark.
+"""Calibrate the insertion and foreign-region calls against a labelled benchmark.
 
-Alienist's confidence score is a heuristic evidence index; the high/medium cut-offs
-that turn it into a call were previously asserted constants. This module tunes them
-to data: it pairs Alienist parse outputs (`*.ins.tsv`) with a per-case ground-truth
+Alienist's confidence scores are heuristic evidence indices. For insertions, this
+module tunes the high/medium cut-offs that turn the score into a call to data: it pairs Alienist parse outputs (`*.ins.tsv`) with a per-case ground-truth
 file (`truth.json`), scores each reported insertion as a true or false foreign
 call by coordinate overlap, and reports precision/recall with an ROC/PR sweep over
-the threshold. With `--write_calibration` it writes the chosen cut-offs to
+the threshold. For cases with a `*.foreign_regions.tsv` it does the same for the
+region calls and also searches the region score's weights (optimise_region_params).
+With `--write_calibration` it writes the chosen parameters to
 `alienist/_calibration.json`, which `global_functions.STAT_PARAMS` loads at import.
 
 Benchmark layout (one sub-directory per case under --benchmark_dir):

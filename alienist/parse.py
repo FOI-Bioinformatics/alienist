@@ -77,7 +77,7 @@ def _check_line_terminated(raw_line, line_number):
 
 
 software_description = '''
-                        Classify contigs against UniProt to determine organism and detect foriegn sequences
+                        Classify contigs against UniProt to determine organism and detect foreign sequences
                         '''
 
 ### Parse input arguments
@@ -1004,7 +1004,7 @@ def parse_diamond_hits(alignment_path, swissprot_data, do_not_split_id=False, wa
         aln_frac = alen/rlen
         # compute identity based on mismatches and without gaps (gaps can be inserted sequences and an insertion of e.g. 1kbp will drastically reduce the reported "perc_ident")
         ident_MM = ((alen - num_MM) / alen ) * 100
-        # compute identity to overall protein, i.e. partial matches will recieve great punishment for not covering the full protien
+        # compute identity to overall protein, i.e. partial matches will receive great punishment for not covering the full protien
         ident_protein = min(aln_frac,1) * ident_MM  # use "min" to never give bonuses to inserted sequences (it will increase the rcoords span and thus the "r_aln_frac" becomes >1)
         # compute number of base pairs excluding gaps (insertion/deletion)
         q_numBP_gaps = qseq.count('-')
