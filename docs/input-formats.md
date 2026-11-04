@@ -1,10 +1,7 @@
 # Input formats Alienist reads
 
 Reference for the external formats the pipeline consumes: the DIAMOND alignment,
-UniProt `.dat` records, and the generic TSV metadata. Previously these
-notes sat inside `alienist/parse.py` as bare string literals — expressions
-evaluated and discarded at import, one of them 29 lines long and wedged inside
-`main()` between two unrelated steps.
+UniProt `.dat` records, and the generic TSV metadata.
 
 ## DIAMOND alignment (outfmt 6, 15 columns)
 
@@ -18,6 +15,13 @@ The list is also the `DIAMOND_COLUMNS` constant in `alienist/parse.py`, which is
 what the format check validates against — a file produced with DIAMOND's default
 outfmt 6 (12 columns, no gapped sequences) is rejected with a diagnostic, because
 the gapped query and subject sequences are what insertion detection reads.
+
+`parse` also rejects a file that appears truncated, for example by an interrupted
+DIAMOND run: a row whose gapped query and subject sequences differ in length, a
+final line with no newline (DIAMOND always writes one, so a hand-edited file needs
+one too), or a truncated gzip stream. A file cut exactly at a row boundary cannot be
+told apart from a complete one. A file with no rows produces a warning, not an error,
+because a search can legitimately find nothing.
 
 Equivalent command:
 

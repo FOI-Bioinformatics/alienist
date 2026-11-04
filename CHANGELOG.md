@@ -38,6 +38,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   used `curl -k`).
 
 ### Changed
+- Documentation audit. The install commands now work on a clean system: they name
+  the conda channels, activate the environment, pin Python to a version CI tests, and
+  install the extras from the clone, since Alienist is not on PyPI. Corrected the
+  claim that a protein assembly is accepted (`align` needs nucleotides), what
+  `download --build` produces for UniRef (`.dmnd` as well as `.tsv`), how an unresolved
+  family is compared, the report's contents, the scope of `calibrate`, and the sort
+  order of `.calls.tsv`. Documented this release's input checks and the taxid
+  tie-break. The example screenshots in the README are regenerated from a current run.
+  Help text: `parse` no longer misspells "foreign", and `uniprot_to_sqlite --input` no
+  longer describes its input as DIAMOND output.
 - `parse.build_assignment_outputs` and `parse.detect_insertions_deletions` are split
   into named helpers: per-winner summary, conflict row and conflict features, the
   foreign flag and sequence signals of an identified insert, and per-alignment gap

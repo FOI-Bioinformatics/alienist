@@ -4,15 +4,16 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Alienist is a bioinformatics tool that determines the organism(s) present in a DNA/protein sequence assembly and detects foreign insertions. It works by aligning query sequences against UniProt protein databases using DIAMOND, then classifying organisms and identifying contamination or inserted sequences.
+Alienist is a bioinformatics tool that determines the organism(s) present in a DNA sequence assembly and detects foreign insertions. It works by aligning query sequences against UniProt protein databases using DIAMOND, then classifying organisms and identifying contamination or inserted sequences.
 
 ## Installation
 
 ```bash
-# Dependencies (via conda/mamba)
-mamba create -n alienist diamond biopython
+# Dependencies (via conda/mamba; python pinned to a version CI tests)
+mamba create -n alienist -c conda-forge -c bioconda python=3.13 diamond biopython
+mamba activate alienist
 
-# Install package
+# Install package (not on PyPI; run from a clone)
 pip install .
 ```
 
@@ -35,7 +36,7 @@ alienist cluster         # Build a reduced "representative" DIAMOND database
 alienist align     # Run DIAMOND blastx alignment
 alienist parse     # Classify organisms and detect foreign sequences
 alienist report    # Render a self-contained HTML/Plotly report from a parse output dir
-                 # (requires the optional "report" extra: pip install "alienist[report]")
+                 # (requires the optional "report" extra: pip install ".[report]")
 alienist screen    # Two-pass workflow: fast align over the whole assembly (optionally
                  # against a reduced --fast_database), then a sensitive re-alignment
                  # restricted to unidentified insertion regions (much faster against
@@ -43,9 +44,10 @@ alienist screen    # Two-pass workflow: fast align over the whole assembly (opti
                  # fast database, e.g. UniRef next to UniProt). Forwards an explicit subset of parse's
                  # options (declared once in alienist/cli_args.py); --threads is DIAMOND's,
                  # --parse_threads sets the parse worker count
-alienist calibrate # Tune the insertion-confidence high/medium thresholds against a
-                 # labelled benchmark (parse outputs + per-case truth.json). Reports
-                 # precision/recall + ROC/PR and can write alienist/_calibration.json
+alienist calibrate # Tune the insertion and foreign-region call thresholds and the region
+                 # weights against a labelled benchmark (parse outputs + per-case
+                 # truth.json). Reports precision/recall + ROC/PR and can write
+                 # alienist/_calibration.json
 alienist evaluate  # Quantify performance against a labelled benchmark: FN-aware
                  # insertion precision/recall/F1, organism-assignment accuracy, and
                  # composition-scan recall vs genomic-island truth (markdown + JSON)
@@ -81,8 +83,10 @@ higher values add serialisation cost without further gain.
 1. Parse DIAMOND alignment output into `diamond_idx_hits` dict
 2. Load UniProt metadata (from .dat or .sql) into `swissprot_data`
 3. Group alignments by contig (`ctg_diamond_idxs`)
-4. Iteratively assign organisms via `get_winner()` best-hit selection (also reports
-   an LCA over organisms that tie within `--lca_margin`, exposing taxonomic ambiguity)
+4. Iteratively assign organisms via `get_winner()` best-hit selection; an exact tie
+   goes to the lowest taxid, so results do not depend on DIAMOND's row order (also
+   reports an LCA over organisms that tie within `--lca_margin`, exposing taxonomic
+   ambiguity)
 5. Compute overlap ranges to detect organism conflicts
 6. Detect insertions/deletions through alignment gap analysis
 7. Score each identified insertion (`.ins.tsv` `confidence`/`call` columns) by
@@ -152,7 +156,7 @@ Per run, written to `<output>/<basename>.*`:
   needs `--query`), and a `codon_bias` (synonymous codon-usage distance of the insert
   vs the host genome, an HGT signal complementary to GC/tetranucleotide; needs `--query`)
 - `.query_conflicts.tsv` - contigs assigned to more than one family/genus
-- `.calls.tsv` - INS/DEL calls (short/large) sorted by coordinate
+- `.calls.tsv` - INS/DEL calls (short/large), sorted by start within each contig
 - `.calls_overview.tsv` - call counts
 - `.summary.txt` - human-readable run summary (dominant organisms, conflicts, ranked foreign insertions)
 - `.run_info.json` - provenance manifest: version, command, input SHA-256 checksums,
@@ -227,7 +231,7 @@ which is why insertion-detection cases hand-build the alignment.
   asserts the documented ground truth (Francisella; the AMPC E. coli insertion on
   contig ...018; the Bacillus Cry recombination conflict on contig ...019). Skipped
   unless `ALIENIST_REALDATA=1` and `swissprot.dmnd`/`swissprot.sql` are present in
-  `ALIENIST_SWISSPROT_DIR` (default `~/Desktop/UniProt`). Caches the exhaustive
+  `ALIENIST_SWISSPROT_DIR` (else `~/alienist_bench/db`, then `~/Desktop/UniProt`). Caches the exhaustive
   alignment as `example_query.blast` so reruns only re-parse.
 - `tests/test_composition.py` (no DIAMOND) - sliding-window scan: island flagged at
   FDR, background not, p/q-values present, short contigs reported untestable.
@@ -251,11 +255,18 @@ which is why insertion-detection cases hand-build the alignment.
   (taxdump-graded calls), `tests/test_coordinate_frames.py` (content-vs-MSA frame
   correctness incl. planted TSDs), `tests/test_regions.py` and
   `tests/test_whole_contig.py` (region caller), `tests/test_failure_paths.py`
-  (crash/silent-failure hardening), `tests/test_robustness.py` (input validation,
+  (crash/silent-failure hardening), `tests/test_truncated_inputs.py` (truncated gzip
+  and alignment inputs), `tests/test_input_diagnostics.py` (unreadable metadata and
+  query files, `--query` mismatch), `tests/test_robustness.py` (input validation,
   binary guards, tiling guard), `tests/test_screen.py` + `tests/test_screen_args.py`
   (two-pass orchestration and option forwarding), `tests/test_cli.py`,
   `tests/test_pipeline.py`, `tests/test_cluster.py` (DIAMOND-gated),
   `tests/test_download.py`, `tests/test_uniprot_to_sqlite.py`,
   `tests/test_uniref_metadata.py`, `tests/test_taxonomy.py`,
   `tests/test_report.py` (plotly-gated), `tests/test_packaging.py`
-  (calibration ships as package data), `tests/test_synth.py`.
+  (calibration ships as package data), `tests/test_synth.py`,
+  `tests/test_golden_outputs.py` (parse outputs byte for byte against committed
+  fixtures), `tests/test_properties.py` (hypothesis invariants of the pure stats; it
+  samples randomly, so run several `--hypothesis-seed` values after a stats change),
+  `tests/test_types.py` (declared dict shapes match their producers),
+  `tests/test_benchmark_builder.py` (`tests/eval/build_region_benchmark.py`).

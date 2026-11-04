@@ -30,7 +30,8 @@ above that rank); `parse` prefers them over the positional guess.
 Caveat: UniRef taxonomy is the *common (LCA) taxon* of the cluster, which may be
 coarser than a species, so a cluster can have no genus or even no family.
 UniRef90 keeps this specific; UniRef50 can be much coarser. An unresolved family
-is reported as such and never counted as a family mismatch.
+is reported as such and compared through the lineages: it differs from the host
+when the lineages diverge, not when one is an ancestor of the other.
 """
 
 import argparse

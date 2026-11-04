@@ -10,8 +10,9 @@ By default it downloads the raw files only and prints the next command. With
 --build it also produces the ready-to-use database:
   - swissprot / trembl : build the DIAMOND database (.dmnd) and, from the .dat,
     the SQLite metadata (.sql)
-  - uniref90 / uniref50: build the TSV metadata (needs an NCBI taxdump; one is
-    fetched automatically when --taxdump is not supplied)
+  - uniref90 / uniref50: build the DIAMOND database (.dmnd) and the TSV metadata
+    (needs an NCBI taxdump; one is fetched automatically when --taxdump is not
+    supplied)
   - taxdump            : extract nodes.dmp / names.dmp
   - gtdb / ncbi-viruses: already usable sourmash databases; nothing to build
 
@@ -76,7 +77,7 @@ _NCBI_VIRUSES_URL = ('https://farm.cse.ucdavis.edu/~ctbrown/sourmash-db.new/'
 # rolling "current_release" path whose content changes every release, and the
 # sourmash/taxdump hosts publish none alongside the files. The slot exists so a
 # pinned mirror can be verified.
-# build kinds: 'uniprot' (DIAMOND db + SQLite metadata), 'uniref' (TSV metadata),
+# build kinds: 'uniprot' (DIAMOND db + SQLite metadata), 'uniref' (DIAMOND db + TSV metadata),
 # 'taxdump' (extract the tarball), or None (already usable as-is).
 DATASETS = {
     'swissprot': {
