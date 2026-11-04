@@ -21,7 +21,8 @@ DIAMOND run: a row whose gapped query and subject sequences differ in length, a
 final line with no newline (DIAMOND always writes one, so a hand-edited file needs
 one too), or a truncated gzip stream. A file cut exactly at a row boundary cannot be
 told apart from a complete one. A file with no rows produces a warning, not an error,
-because a search can legitimately find nothing.
+because a search can legitimately find nothing. The row order of the file does not
+affect any output: contigs are processed and written in name order.
 
 Equivalent command:
 
