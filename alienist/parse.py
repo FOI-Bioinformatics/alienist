@@ -11,7 +11,7 @@ import ast
 from Bio import SwissProt
 from bisect import bisect_right
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import multiprocessing
 from statistics import mean,median
 
@@ -1125,6 +1125,302 @@ class AssignmentOutputs:
     summary_num_conflict_contigs: int
 
 
+QUERY_COLUMNS = ['query','family','genus','lineage','name','taxid','assignment_iteration','numBP','numBP_uniq','num_uniq_ranges','num_targets','identity_global_median','identity_global_min','identity_global_max','lca','num_tied_candidates','resolved_rank','assignment_confidence']
+
+INS_COLUMNS = ['ins_name','ins_site','ins_loci_name','ins_loci_coordinates',
+               'ins_family','ins_genus','ins_lineage','ins_organism','ins_taxid',
+               'target_family','target_genus','target_lineage','target_name','target_taxid','foreign_insertion',
+               'divergence_rank','foreign_call',
+               'identity_global','alen_AA','alen_nucl',
+               'insertion_gc','host_gc','gc_deviation','tetra_zscore',
+               'taxonomic_distance','confidence','call','n_signals','evidence','mobility_evidence',
+               'flank_direct_repeat','codon_bias']
+
+CONFLICT_COLUMNS = ['ctg','families_numBPs_uniq','genuses_numBPs_uniq','families_uniqRanges','genuses_uniqRanges']
+
+
+@dataclass
+class _AssignmentAccumulator:
+    """Everything build_assignment_outputs gathers while walking the contigs."""
+    query_rows: list = field(default_factory=list)
+    ins_rows: list = field(default_factory=list)
+    conflict_rows: list = field(default_factory=list)
+    # run-summary stats
+    summary_organism_numBP: dict = field(default_factory=lambda: defaultdict(int))    # organism -> total uniq bp
+    summary_organism_contigs: dict = field(default_factory=lambda: defaultdict(set))  # organism -> contigs
+    summary_num_conflict_contigs: int = 0
+    summary_insertions: list = field(default_factory=list)              # for ranking foreign insertions
+    summary_assignment_confidence: list = field(default_factory=list)   # (numBP, organism, resolved_rank, confidence)
+    # unified foreign-region caller: candidate features from every signal, plus
+    # per-contig host info used to damp the taxonomy signal
+    region_features: list = field(default_factory=list)   # feature dicts (see regions.merge_feature_regions)
+    ctg_host_info: dict = field(default_factory=dict)     # contig -> {'family','genus','confidence','lineage','numBP'}
+    ctg_extent: dict = field(default_factory=dict)        # contig -> (min_start, max_end) of assigned ranges
+    # genome-level roll-up, for detecting a whole contig that belongs to a different
+    # family than the rest of the assembly (a foreign contig -- plasmid / prophage /
+    # contaminant -- which has no intra-contig competitor to flag it as a conflict)
+    genome_family_numBP: dict = field(default_factory=lambda: defaultdict(int))   # family -> assigned bp
+    genome_family_lineage: dict = field(default_factory=dict)                     # family -> representative lineage
+
+
+@dataclass(frozen=True)
+class _WinnerSummary:
+    """One winner on one contig: its .query.tsv row and the values rolled up from it."""
+    row: list
+    family: str
+    genus: str
+    name: str
+    numBP_uniq: int
+    resolved_rank: object
+    assign_conf: object
+    lineage_list: list
+
+
+def _winner_summary(ctx, ctg, taxid, winner_data, assigned_in_iteration, lineages_data):
+    """Compute the .query.tsv row for one winner and the values other roll-ups need."""
+    taxid_name = ctx.taxid2organism[taxid]
+    family, genus = get_family_genus_from_taxids_input(ctx, taxid, input_is_single=True)
+    # lineage ('' when the genus is a placeholder or, with a taxdump, a
+    # rank-resolved name absent from every metadata lineage)
+    lineage = lineages_data.get(genus, '')
+    # count number of BPs [all mapped and uniqranges], uniqranges, number of hits, identities
+    num_targets = len(winner_data['diamond_idxs'])
+    numBP = 0
+    idents = []
+    for diamond_idx in winner_data['diamond_idxs']:
+        diamond_entry = ctx.hits[diamond_idx]
+        numBP += diamond_entry['qcoords'][-1] - diamond_entry['qcoords'][0] + 1
+        idents.append(diamond_entry[ctx.identity_key])
+    idents_median = round(median(idents), 2)
+    idents_min = round(min(idents), 2)
+    idents_max = round(max(idents), 2)
+    num_uniqRanges = len(winner_data['ranges'][ctg])
+    numBP_uniqRanges = global_functions.union_bp(winner_data['ranges'][ctg])
+    # LCA over organisms that tie with the winner on identity (taxonomic ambiguity)
+    lca_str = ', '.join(winner_data.get('lca_lineage') or []) or 'unresolved'
+    num_tied = winner_data.get('num_tied_candidates', 1)
+    # reference-bias signalling: the rank the call is reliable to, and a confidence
+    resolved_rank = resolve_assignment_rank(ctx, taxid, winner_data.get('tied_taxids'),
+                                            family, genus, winner_data.get('lca_lineage'))
+    assign_conf = assignment_confidence(idents_median)
+    winner_lineage = ctx.taxids_sID_entry[taxid]['organism_classification'] if taxid in ctx.taxids_sID_entry else []
+    row = [ctg, family, genus, lineage, taxid_name, taxid, assigned_in_iteration, numBP,
+           numBP_uniqRanges, num_uniqRanges, num_targets, idents_median, idents_min, idents_max,
+           lca_str, num_tied, resolved_rank, assign_conf]
+    return _WinnerSummary(row=row, family=family, genus=genus, name=taxid_name,
+                          numBP_uniq=numBP_uniqRanges, resolved_rank=resolved_rank,
+                          assign_conf=assign_conf, lineage_list=winner_lineage)
+
+
+def _conflict_row(ctg, families_numBP, families_ranges, genuses_numBP, genuses_ranges):
+    """The .query_conflicts.tsv row for a contig assigned to more than one family/genus."""
+    def fmt(numBP_by_name, ranges_by_name):
+        numBP_arr, ranges_arr = [], []
+        for name, numBP in sorted(numBP_by_name.items(), key=lambda x: x[1], reverse=True):
+            numBP_arr.append(name + ': ' + str(numBP))
+            ranges_arr.append(name + ': ' + ';'.join('-'.join(map(str, r)) for r in ranges_by_name[name]))
+        return ', '.join(numBP_arr), ', '.join(ranges_arr)
+    fam_numBP, fam_ranges = fmt(families_numBP, families_ranges)
+    gen_numBP, gen_ranges = fmt(genuses_numBP, genuses_ranges)
+    return [ctg, fam_numBP, gen_numBP, fam_ranges, gen_ranges]
+
+
+def _conflict_features(ctg, ctg_host, ctg_family_lineage, families_ranges):
+    """A family other than the host on this contig is foreign relative to it: emit
+    each of its winner ranges as a conflict feature (host lineage vs donor)."""
+    host_family = ctg_host.get('family')
+    host_lineage = ctg_host.get('lineage') or []
+    region_features = []
+    for fam, franges in families_ranges.items():
+        if fam == host_family:
+            continue
+        donor_lineage = ctg_family_lineage.get(fam) or []
+        tax_dist = global_functions.taxonomic_distance(host_lineage, donor_lineage) if donor_lineage else None
+        # an unresolved family whose lineage does not diverge from the host's
+        # (an ancestor, or no lineage at all) is no evidence of a second
+        # organism: skip it rather than emit a "conflict" with the host
+        if tax_dist is None and not families_differ(fam, host_family):
+            continue
+        for rangee in franges:
+            region_features.append({'contig': ctg, 'start': rangee[0], 'end': rangee[-1],
+                             'etype': 'conflict', 'tax_distance': tax_dist,
+                             'donor_org': fam, 'donor_family': fam})
+    return region_features
+
+
+def _add_contig_assignments(ctx, ctg, assignment_data, lineages_data, acc):
+    """Query rows, host, extent, conflict row and conflict features for one contig."""
+    # which families/genuses were assigned on this contig; more than one is a conflict
+    families_numBPs_uniq = {}
+    genuses_numBPs_uniq = {}
+    families_numBPs_uniqRanges = {}
+    genuses_numBPs_uniqRanges = {}
+    ctg_host = {'numBP': -1}          # the dominant (host) winner on this contig
+    ctg_family_lineage = {}           # family -> a representative root->leaf lineage
+    for taxid, winner_data in assignment_data['winners_data'].items():
+        w = _winner_summary(ctx, ctg, taxid, winner_data, assignment_data['winners'][taxid], lineages_data)
+        # track the dominant winner (host) and a representative lineage per family
+        ctg_family_lineage.setdefault(w.family, w.lineage_list)
+        # genome-level roll-up (across all contigs)
+        acc.genome_family_numBP[w.family] += w.numBP_uniq
+        acc.genome_family_lineage.setdefault(w.family, w.lineage_list)
+        if w.numBP_uniq > ctg_host['numBP']:
+            ctg_host = {'numBP': w.numBP_uniq, 'family': w.family, 'genus': w.genus,
+                        'confidence': w.assign_conf, 'lineage': w.lineage_list, 'taxid': taxid}
+        acc.query_rows.append(w.row)
+        # run-summary stats: the dominant organism's confidence and per-organism totals
+        acc.summary_assignment_confidence.append((w.numBP_uniq, w.name, w.resolved_rank, w.assign_conf))
+        acc.summary_organism_numBP[w.name] += w.numBP_uniq
+        acc.summary_organism_contigs[w.name].add(ctg)
+        # numBP/uniqRanges per genus/family. Union over the accumulated ranges: two
+        # assignment iterations can cover overlapping stretches, so adding their
+        # totals double-counts
+        ranges_sorted = sorted(winner_data['ranges'][ctg], key=lambda x: x[0])
+        global_functions.init(families_numBPs_uniqRanges, w.family, [])
+        families_numBPs_uniqRanges[w.family] += ranges_sorted
+        families_numBPs_uniq[w.family] = global_functions.union_bp(families_numBPs_uniqRanges[w.family])
+        global_functions.init(genuses_numBPs_uniqRanges, w.genus, [])
+        genuses_numBPs_uniqRanges[w.genus] += ranges_sorted
+        genuses_numBPs_uniq[w.genus] = global_functions.union_bp(genuses_numBPs_uniqRanges[w.genus])
+    # remember the host (dominant winner) for the foreign-region caller
+    if ctg_host['numBP'] >= 0:
+        acc.ctg_host_info[ctg] = ctg_host
+    # remember the contig's assigned extent (min..max over every family's ranges),
+    # used as the span of a whole-contig foreign feature
+    all_ranges = [r for franges in families_numBPs_uniqRanges.values() for r in franges]
+    if all_ranges:
+        acc.ctg_extent[ctg] = (min(r[0] for r in all_ranges), max(r[-1] for r in all_ranges))
+    acc.region_features += _conflict_features(ctg, ctg_host, ctg_family_lineage, families_numBPs_uniqRanges)
+    if len(genuses_numBPs_uniq) > 1 or len(families_numBPs_uniq) > 1:
+        acc.summary_num_conflict_contigs += 1
+        acc.conflict_rows.append(_conflict_row(ctg, families_numBPs_uniq, families_numBPs_uniqRanges,
+                                               genuses_numBPs_uniq, genuses_numBPs_uniqRanges))
+
+
+def _insertion_foreign_flag(ctx, ins_taxid, target_taxid, ins_family, target_family,
+                            ins_lineage_list, target_lineage_list, foreign_rank_threshold):
+    """Is the donor foreign to the host? Returns (is_foreign, divergence_rank).
+
+    Default: family mismatch (families_differ). With a taxdump, grade by how far the
+    donor and host diverge and call foreign at/above --foreign_rank_threshold.
+    """
+    if ctx.taxonomy_db is None:
+        return families_differ(ins_family, target_family, ins_lineage_list, target_lineage_list), ''
+    div = ctx.taxonomy_db.divergence_rank(ins_taxid, target_taxid)
+    if div is None:
+        # taxid absent from the taxdump: fail OPEN to the positional family
+        # comparison rather than silently calling it native, so adding a
+        # taxdump never reduces sensitivity.
+        return families_differ(ins_family, target_family, ins_lineage_list, target_lineage_list), ''
+    return taxonomy_module.rank_at_least_as_coarse(div, foreign_rank_threshold), div
+
+
+def _insertion_sequence_signals(INS, qname, qcoords, query_sequences, host_codon_ref):
+    """Sequence-level signals of one identified insert: (flanking direct repeat,
+    codon-usage bias). Both need --query; '' when unavailable."""
+    if not (query_sequences and qname in query_sequences and qcoords):
+        return '', ''
+    # target-site duplication: a direct repeat flanking the inserted element is a
+    # hallmark of transposon/IS-element integration. The length is reported as
+    # is; only a repeat of at least `tsd_min_length` bp reaches the region caller
+    # as evidence (short repeats are common by chance).
+    tsd = global_functions.flanking_direct_repeat(query_sequences[qname], qcoords[0], qcoords[-1])
+    # codon-usage bias of the inserted (coding) element vs the host genome's
+    # codon usage -- a horizontally-transferred gene often keeps its donor's
+    # codon preference. Reporting-only (needs --query and the donor frame).
+    codon_bias = ''
+    if host_codon_ref:
+        ins_sub = query_sequences[qname][qcoords[0] - 1:qcoords[-1]]
+        if INS['insertion_data'].get('strand') == '-':
+            ins_sub = global_functions.revcomp(ins_sub)
+        cb = global_functions.codon_usage_distance(global_functions.codon_counts(ins_sub), host_codon_ref)
+        codon_bias = cb if cb is not None else ''
+    return tsd, codon_bias
+
+
+def _add_contig_insertions(ctx, assignment_data, lineages_data, swissprot_data, query_sequences,
+                           host_codon_ref, foreign_rank_threshold, acc):
+    """The .ins.tsv row, run-summary entry and region feature of each identified insert."""
+    for INS in assignment_data.get('INS_large_identified') or []:
+        called_within_entry = ctx.hits[INS['called_within']]
+        called_from_entry = ctx.hits[INS['called_from']]
+        insertion_name = INS['insertion']
+        insertion_site_name = called_within_entry['sID']
+        ins_taxid = called_from_entry['taxid']
+        ins_taxid_name = ctx.taxid2organism[ins_taxid]
+        target_taxid = called_within_entry['taxid']
+        target_taxid_name = ctx.taxid2organism[target_taxid]
+        ins_family, ins_genus = get_family_genus_from_taxids_input(ctx, ins_taxid, input_is_single=True)
+        ins_lineage = lineages_data.get(ins_genus, '')
+        target_family, target_genus = get_family_genus_from_taxids_input(ctx, target_taxid, input_is_single=True)
+        target_lineage = lineages_data.get(target_genus, '')
+        ins_lineage_list = ctx.taxids_sID_entry[ins_taxid]['organism_classification']
+        target_lineage_list = ctx.taxids_sID_entry[target_taxid]['organism_classification']
+        is_foreign, divergence_rank = _insertion_foreign_flag(
+            ctx, ins_taxid, target_taxid, ins_family, target_family,
+            ins_lineage_list, target_lineage_list, foreign_rank_threshold)
+        qname = INS['insertion_data']['qname']  # query name of insertion loci
+        # drift-free query span of the inserted ELEMENT. The donor HSP's own qcoords
+        # describe where the donor protein aligned, not the element boundaries --
+        # using them put the TSD/codon-bias windows and every reported coordinate
+        # on the donor gene instead of the insert.
+        qcoords = INS['qspan']
+        qcoords_format = '-'.join(map(str, qcoords))
+        ident = round(INS['insertion_data'][ctx.identity_key], 2)
+        alen_AA = INS['insertion_data']['alen']
+        ins_gc = INS.get('insertion_gc', '')
+        host_gc = INS.get('host_gc', '')
+        gc_dev = INS.get('gc_deviation', '')
+        tetra_z = INS.get('tetra_zscore', None)
+        # confidence score combining taxonomy, composition and identification quality
+        tax_distance = global_functions.taxonomic_distance(target_lineage_list, ins_lineage_list)
+        ins_coverage = INS['insertion_data'].get('r_aln_frac', None)
+        ins_identity = INS.get('insertion_ident', ident)
+        gc_dev_for_score = gc_dev if gc_dev != '' else None
+        confidence, call, n_signals, evidence = global_functions.insertion_confidence(
+            ins_identity, ins_coverage, gc_dev_for_score, tetra_z, tax_distance)
+        # mobility-element corroboration (IslandPath-DIMOB / GIHunter signal): is the
+        # inserted protein itself HGT machinery (integrase/transposase/recombinase/
+        # phage/conjugation)? Such an insert is the classic genomic island even
+        # when it stays within the host family.
+        mobility = global_functions.mobility_evidence(
+            swissprot_data.get(insertion_name, {}).get('description', ''))
+        # graded foreign tier: "foreign" when rank-foreign; "suspect" when within the
+        # threshold but compositionally anomalous OR carrying mobility machinery, with
+        # a confident identification; otherwise "native".
+        suspect_gc = global_functions.STAT_PARAMS['gc_deviation_suspect']
+        gc_anomalous = gc_dev_for_score is not None and abs(gc_dev_for_score) >= suspect_gc
+        if is_foreign:
+            foreign_call = 'foreign'
+        elif call in ('high', 'medium') and (gc_anomalous or mobility):
+            foreign_call = 'suspect'
+        else:
+            foreign_call = 'native'
+        tetra_out = tetra_z if tetra_z is not None else ''
+        tsd, codon_bias = _insertion_sequence_signals(INS, qname, qcoords, query_sequences, host_codon_ref)
+        acc.ins_rows.append([insertion_name, insertion_site_name, qname, qcoords_format,
+                             ins_family, ins_genus, ins_lineage, ins_taxid_name, ins_taxid,
+                             target_family, target_genus, target_lineage, target_taxid_name, target_taxid,
+                             is_foreign, divergence_rank, foreign_call,
+                             ident, alen_AA, alen_AA * 3,
+                             ins_gc, host_gc, gc_dev, tetra_out,
+                             tax_distance if tax_distance is not None else '',
+                             confidence, call, n_signals, evidence, mobility, tsd, codon_bias])
+        # accumulate for run-summary insertion ranking
+        acc.summary_insertions.append({'contig': qname, 'ins_name': insertion_name, 'ins_site': insertion_site_name,
+                                       'coords': (qcoords[0], qcoords[-1]),
+                                       'confidence': confidence, 'call': call, 'foreign': is_foreign,
+                                       'mobility': mobility})
+        # feed the unified foreign-region caller (foreign or suspect inserts)
+        if foreign_call in ('foreign', 'suspect'):
+            acc.region_features.append({'contig': qname, 'start': qcoords[0], 'end': qcoords[-1],
+                                        'etype': 'insertion', 'tax_distance': tax_distance,
+                                        'donor_org': ins_taxid_name, 'donor_family': ins_family,
+                                        'tetra_z': tetra_z, 'mobility': mobility,
+                                        'tsd': global_functions.tsd_supported(tsd),
+                                        'ins_name': insertion_name})
+
+
 def build_assignment_outputs(ctx, ctgs_organisms_assignments_data, lineages_data,
                             swissprot_data, query_sequences, host_codon_ref,
                             foreign_rank_threshold):
@@ -1139,298 +1435,24 @@ def build_assignment_outputs(ctx, ctgs_organisms_assignments_data, lineages_data
     files -- so the region caller could not be reached without producing TSVs, and
     a change to the roll-ups meant re-reading output to see its effect.
     """
-    query_rows, ins_rows, conflict_rows = [], [], []
-    ## Accumulate stats for the run summary (populated during the writes below)
-    summary_organism_numBP = defaultdict(int)    # organism name -> total uniq bp assigned
-    summary_organism_contigs = defaultdict(set)  # organism name -> contigs assigned
-    summary_num_conflict_contigs = 0
-    summary_insertions = []                       # for ranking foreign insertions
-    summary_assignment_confidence = []            # (numBP, organism, resolved_rank, confidence) per winner
-
-    # Unified foreign-region caller: candidate features gathered from every signal
-    # (insertions, conflict subranges, composition windows, mobility, unassigned
-    # stretches), plus per-contig host info used to damp the taxonomy signal.
-    region_features = []          # list of feature dicts (see regions.merge_feature_regions)
-    ctg_host_info = {}            # contig -> {'family','genus','confidence','lineage','numBP'}
-    # genome-level roll-up, for detecting a whole contig that belongs to a different
-    # family than the rest of the assembly (a foreign contig -- plasmid / prophage /
-    # contaminant -- which has no intra-contig competitor to flag it as a conflict).
-    genome_family_numBP = defaultdict(int)   # family -> total assigned bp across all contigs
-    genome_family_lineage = {}               # family -> representative root->leaf lineage
-    ctg_extent = {}                          # contig -> (min_start, max_end) of assigned ranges
-
-
-    # write headers
-    header = ['query','family','genus','lineage','name','taxid','assignment_iteration','numBP','numBP_uniq','num_uniq_ranges','num_targets','identity_global_median','identity_global_min','identity_global_max','lca','num_tied_candidates','resolved_rank','assignment_confidence']
-    query_columns = list(header)
-
-    header = ['ins_name','ins_site','ins_loci_name','ins_loci_coordinates',
-              'ins_family','ins_genus','ins_lineage','ins_organism','ins_taxid',
-              'target_family','target_genus','target_lineage','target_name','target_taxid','foreign_insertion',
-              'divergence_rank','foreign_call',
-              'identity_global','alen_AA','alen_nucl',
-              'insertion_gc','host_gc','gc_deviation','tetra_zscore',
-              'taxonomic_distance','confidence','call','n_signals','evidence','mobility_evidence',
-              'flank_direct_repeat','codon_bias']
-
-    ins_columns = list(header)
-
-    header = ['ctg','families_numBPs_uniq','genuses_numBPs_uniq','families_uniqRanges','genuses_uniqRanges']
-    conflict_columns = list(header)
-    # write data
-    for ctg,assignment_data in ctgs_organisms_assignments_data.items():
-        # write taxid ctg winners
-        families_numBPs_uniq = {} # keep track of which genuses/families were written for contig. If multiple families then write it in separate file
-        genuses_numBPs_uniq = {}
-        families_numBPs_uniqRanges = {} # keep track of which genuses/families were written for contig. If multiple families then write it in separate file
-        genuses_numBPs_uniqRanges = {}
-        ctg_host = {'numBP': -1}          # the dominant (host) winner on this contig
-        ctg_family_lineage = {}           # family -> a representative root->leaf lineage
-        for taxid,winner_data in assignment_data['winners_data'].items():
-            # get which iteration this taxid was a winner
-            assigned_in_iteration = assignment_data['winners'][taxid]
-            # get winner genus/family
-            taxid_name = ctx.taxid2organism[taxid]
-            family,genus = get_family_genus_from_taxids_input( ctx, taxid, input_is_single=True )
-            # get lineage ('' when the genus is a placeholder or, with a taxdump,
-            # a rank-resolved name absent from every metadata lineage)
-            lineage = lineages_data.get(genus, '')
-            # count number of BPs [all mapped and uniqranges], uniqranges, number of swissprots hits, identities of hits
-            num_targets = len(winner_data['diamond_idxs'])
-            numBP = 0
-            idents = []
-            for diamond_idx in winner_data['diamond_idxs']:
-                diamond_entry = ctx.hits[diamond_idx]
-                numBP += diamond_entry['qcoords'][-1]-diamond_entry['qcoords'][0]+1
-                idents.append(diamond_entry[ctx.identity_key])
-            #idents_sorted = sorted(idents,reverse=True)
-            idents_median = round(median(idents),2)
-            idents_min = round(min(idents),2)
-            idents_max = round(max(idents),2)
-
-            num_uniqRanges = len(winner_data['ranges'][ctg])
-            numBP_uniqRanges = global_functions.union_bp(winner_data['ranges'][ctg])
-            # LCA over organisms that tie with the winner on identity (taxonomic ambiguity)
-            lca_str = ', '.join(winner_data.get('lca_lineage') or []) or 'unresolved'
-            num_tied = winner_data.get('num_tied_candidates', 1)
-            # reference-bias signalling: the rank the call is reliable to, and a confidence
-            resolved_rank = resolve_assignment_rank(ctx, taxid, winner_data.get('tied_taxids'),
-                                                    family, genus, winner_data.get('lca_lineage'))
-            assign_conf = assignment_confidence(idents_median)
-            # track the dominant winner (host) and a representative lineage per family
-            winner_lineage = ctx.taxids_sID_entry[taxid]['organism_classification'] if taxid in ctx.taxids_sID_entry else []
-            ctg_family_lineage.setdefault(family, winner_lineage)
-            # genome-level roll-up (across all contigs)
-            genome_family_numBP[family] += numBP_uniqRanges
-            genome_family_lineage.setdefault(family, winner_lineage)
-            if numBP_uniqRanges > ctg_host['numBP']:
-                ctg_host = {'numBP': numBP_uniqRanges, 'family': family, 'genus': genus,
-                            'confidence': assign_conf, 'lineage': winner_lineage, 'taxid': taxid}
-            # compile writeArr and write
-            writeArr = [ ctg,family,genus,lineage,taxid_name,taxid,assigned_in_iteration,numBP,numBP_uniqRanges,num_uniqRanges,num_targets,idents_median,idents_min,idents_max,lca_str,num_tied,resolved_rank,assign_conf ]
-            query_rows.append(list(writeArr))
-            # track the dominant organism's confidence for the run-summary caveat
-            summary_assignment_confidence.append((numBP_uniqRanges, taxid_name, resolved_rank, assign_conf))
-            # accumulate organism stats for the run summary
-            summary_organism_numBP[taxid_name] += numBP_uniqRanges
-            summary_organism_contigs[taxid_name].add(ctg)
-            # save numBP/uniqRanges per genus/family
-            global_functions.init(families_numBPs_uniqRanges,family,[])
-            families_numBPs_uniqRanges[family] += sorted(winner_data['ranges'][ctg],key=lambda x: x[0])
-            # union over the accumulated ranges: two assignment iterations can
-            # cover overlapping stretches, so adding their totals double-counts
-            families_numBPs_uniq[family] = global_functions.union_bp(families_numBPs_uniqRanges[family])
-
-            global_functions.init(genuses_numBPs_uniqRanges,genus,[])
-            genuses_numBPs_uniqRanges[genus] += sorted(winner_data['ranges'][ctg],key=lambda x: x[0])
-            genuses_numBPs_uniq[genus] = global_functions.union_bp(genuses_numBPs_uniqRanges[genus])
-        # remember the host (dominant winner) for the foreign-region caller
-        if ctg_host['numBP'] >= 0:
-            ctg_host_info[ctg] = ctg_host
-        # remember the contig's assigned extent (min..max over every family's ranges),
-        # used as the span of a whole-contig foreign feature
-        all_ranges = [r for franges in families_numBPs_uniqRanges.values() for r in franges]
-        if all_ranges:
-            ctg_extent[ctg] = (min(r[0] for r in all_ranges), max(r[-1] for r in all_ranges))
-        # a family other than the host on this contig is foreign relative to it:
-        # emit each of its winner ranges as a conflict feature (host lineage vs donor)
-        host_family = ctg_host.get('family')
-        host_lineage = ctg_host.get('lineage') or []
-        for fam, franges in families_numBPs_uniqRanges.items():
-            if fam == host_family:
-                continue
-            donor_lineage = ctg_family_lineage.get(fam) or []
-            tax_dist = global_functions.taxonomic_distance(host_lineage, donor_lineage) if donor_lineage else None
-            # an unresolved family whose lineage does not diverge from the host's
-            # (an ancestor, or no lineage at all) is no evidence of a second
-            # organism: skip it rather than emit a "conflict" with the host
-            if tax_dist is None and not families_differ(fam, host_family):
-                continue
-            for rangee in franges:
-                region_features.append({'contig': ctg, 'start': rangee[0], 'end': rangee[-1],
-                                        'etype': 'conflict', 'tax_distance': tax_dist,
-                                        'donor_org': fam, 'donor_family': fam})
-        # check if there was organism-conflicts on ctg, and if so then write
-        if len(genuses_numBPs_uniq) > 1 or len(families_numBPs_uniq) > 1:
-            summary_num_conflict_contigs += 1
-            # format family
-            family_numBP_arr = []
-            family_ranges_arr = []
-            for family,numBPs_uniq in sorted(families_numBPs_uniq.items(),key=lambda x: x[1], reverse=True):
-                family_numBP_arr.append(family+': '+str(numBPs_uniq))
-                family_ranges_arr.append(family+': '+str(';'.join(['-'.join(map(str,uniqRange)) for uniqRange in families_numBPs_uniqRanges[family]])))
-            # format genus
-            genus_numBP_arr = []
-            genus_ranges_arr = []
-            for genus,numBPs_uniq in sorted(genuses_numBPs_uniq.items(),key=lambda x: x[1], reverse=True):
-                genus_numBP_arr.append(genus+': '+str(numBPs_uniq))
-                genus_ranges_arr.append(genus+': '+str(';'.join(['-'.join(map(str,uniqRange)) for uniqRange in genuses_numBPs_uniqRanges[genus]])))
-            # compile writeArr and write
-            writeArr = [ctg]
-
-            writeArr.append(', '.join(family_numBP_arr))
-            writeArr.append(', '.join(genus_numBP_arr))
-
-            writeArr.append(', '.join(family_ranges_arr))
-            writeArr.append(', '.join(genus_ranges_arr))
-
-            conflict_rows.append(list(writeArr))
-        # write insertions
-        if 'INS_large_identified' in assignment_data and assignment_data['INS_large_identified']:
-            for INS in assignment_data['INS_large_identified']:
-                #
-                called_within = INS['called_within']
-                called_within_entry = ctx.hits[called_within]
-                called_from = INS['called_from']
-                called_from_entry = ctx.hits[called_from]
-                insertion_name = INS['insertion']
-                insertion_site_name = called_within_entry['sID']
-                ins_taxid = called_from_entry['taxid']
-                ins_taxid_name = ctx.taxid2organism[ins_taxid]
-                target_taxid = called_within_entry['taxid']
-                target_taxid_name = ctx.taxid2organism[target_taxid]
-                # get INS genus/family/lineage
-                ins_family,ins_genus = get_family_genus_from_taxids_input( ctx, called_from_entry['taxid'], input_is_single=True )
-                ins_lineage = lineages_data.get(ins_genus, '')
-                # get target genus/family/lineage
-                target_family,target_genus = get_family_genus_from_taxids_input( ctx, called_within_entry['taxid'], input_is_single=True )
-                target_lineage = lineages_data.get(target_genus, '')
-                # add a check if insertion and target have same family ("foreign insertion")
-                # Default: positional family mismatch. With a taxdump, grade by how far the
-                # donor and host diverge and call foreign at/above --foreign_rank_threshold.
-                divergence_rank = ''
-                ins_lineage_list = ctx.taxids_sID_entry[ins_taxid]['organism_classification']
-                target_lineage_list = ctx.taxids_sID_entry[target_taxid]['organism_classification']
-                if ctx.taxonomy_db is not None:
-                    div = ctx.taxonomy_db.divergence_rank(ins_taxid, target_taxid)
-                    divergence_rank = div if div is not None else ''
-                    if div is not None:
-                        ins_and_target_different_family = taxonomy_module.rank_at_least_as_coarse(div, foreign_rank_threshold)
-                    else:
-                        # taxid absent from the taxdump: fail OPEN to the positional
-                        # family comparison rather than silently calling it native,
-                        # so adding a taxdump never reduces sensitivity.
-                        ins_and_target_different_family = families_differ(
-                            ins_family, target_family, ins_lineage_list, target_lineage_list)
-                else:
-                    ins_and_target_different_family = families_differ(
-                        ins_family, target_family, ins_lineage_list, target_lineage_list)
-                #
-                qname = INS['insertion_data']['qname'] # query name of insertion loci
-                # drift-free query span of the inserted ELEMENT. The donor HSP's own
-                # qcoords describe where the donor protein aligned, not the element
-                # boundaries -- using them put the TSD/codon-bias windows and every
-                # reported coordinate on the donor gene instead of the insert.
-                qcoords = INS['qspan']
-                qcoords_format = '-'.join(map(str,qcoords))
-                ident = round(INS['insertion_data'][ctx.identity_key],2)
-                alen_AA = INS['insertion_data']['alen']
-                alen_nucl = alen_AA*3
-                # compile writeArr and write
-                ins_gc = INS.get('insertion_gc','')
-                host_gc = INS.get('host_gc','')
-                gc_dev = INS.get('gc_deviation','')
-                tetra_z = INS.get('tetra_zscore', None)
-                # confidence score combining taxonomy, composition and identification quality
-                tax_distance = global_functions.taxonomic_distance(target_lineage_list, ins_lineage_list)
-                ins_coverage = INS['insertion_data'].get('r_aln_frac', None)
-                ins_identity = INS.get('insertion_ident', ident)
-                gc_dev_for_score = gc_dev if gc_dev != '' else None
-                confidence, call, n_signals, evidence = global_functions.insertion_confidence(
-                    ins_identity, ins_coverage, gc_dev_for_score, tetra_z, tax_distance)
-                # mobility-element corroboration (IslandPath-DIMOB / GIHunter signal):
-                # is the inserted protein itself HGT machinery (integrase/transposase/
-                # recombinase/phage/conjugation)? Such an insert is the classic genomic
-                # island even when it stays within the host family.
-                mobility = global_functions.mobility_evidence(
-                    swissprot_data.get(insertion_name, {}).get('description', ''))
-                # graded foreign tier: "foreign" when rank-foreign; "suspect" when within the
-                # threshold but compositionally anomalous OR carrying mobility machinery, with a
-                # confident identification; otherwise "native".
-                suspect_gc = global_functions.STAT_PARAMS['gc_deviation_suspect']
-                gc_anomalous = gc_dev_for_score is not None and abs(gc_dev_for_score) >= suspect_gc
-                if ins_and_target_different_family:
-                    foreign_call = 'foreign'
-                elif call in ('high', 'medium') and (gc_anomalous or mobility):
-                    foreign_call = 'suspect'
-                else:
-                    foreign_call = 'native'
-                tetra_out = tetra_z if tetra_z is not None else ''
-                # target-site duplication: a direct repeat flanking the inserted element
-                # is a hallmark of transposon/IS-element integration. The length is
-                # reported as is; only a repeat of at least `tsd_min_length` bp reaches
-                # the region caller as evidence (short repeats are common by chance).
-                tsd = ''
-                if query_sequences and qname in query_sequences and qcoords:
-                    tsd = global_functions.flanking_direct_repeat(
-                        query_sequences[qname], qcoords[0], qcoords[-1])
-                # codon-usage bias of the inserted (coding) element vs the host genome's
-                # codon usage -- a horizontally-transferred gene often keeps its donor's
-                # codon preference. Reporting-only (needs --query and the donor frame).
-                codon_bias = ''
-                if host_codon_ref and query_sequences and qname in query_sequences and qcoords:
-                    ins_sub = query_sequences[qname][qcoords[0] - 1:qcoords[-1]]
-                    if INS['insertion_data'].get('strand') == '-':
-                        ins_sub = global_functions.revcomp(ins_sub)
-                    cb = global_functions.codon_usage_distance(
-                        global_functions.codon_counts(ins_sub), host_codon_ref)
-                    codon_bias = cb if cb is not None else ''
-                writeArr = [ insertion_name,insertion_site_name,qname,qcoords_format,
-                            ins_family,ins_genus,ins_lineage,ins_taxid_name,ins_taxid,
-                            target_family,target_genus,target_lineage,target_taxid_name,target_taxid,
-                            ins_and_target_different_family,divergence_rank,foreign_call,
-                            ident,alen_AA,alen_nucl,
-                            ins_gc,host_gc,gc_dev,tetra_out,
-                            tax_distance if tax_distance is not None else '',
-                            confidence,call,n_signals,evidence,mobility,tsd,codon_bias ]
-
-                ins_rows.append(list(writeArr))
-                # accumulate for run-summary insertion ranking
-                summary_insertions.append({'contig':qname,'ins_name':insertion_name,'ins_site':insertion_site_name,
-                                           'coords':(qcoords[0],qcoords[-1]),
-                                           'confidence':confidence,'call':call,'foreign':ins_and_target_different_family,
-                                           'mobility':mobility})
-                # feed the unified foreign-region caller (foreign or suspect inserts)
-                if foreign_call in ('foreign', 'suspect'):
-                    region_features.append({'contig':qname,'start':qcoords[0],'end':qcoords[-1],
-                                            'etype':'insertion','tax_distance':tax_distance,
-                                            'donor_org':ins_taxid_name,'donor_family':ins_family,
-                                            'tetra_z':tetra_z,'mobility':mobility,
-                                            'tsd':global_functions.tsd_supported(tsd),
-                                            'ins_name':insertion_name})
+    acc = _AssignmentAccumulator()
+    for ctg, assignment_data in ctgs_organisms_assignments_data.items():
+        _add_contig_assignments(ctx, ctg, assignment_data, lineages_data, acc)
+        _add_contig_insertions(ctx, assignment_data, lineages_data, swissprot_data, query_sequences,
+                               host_codon_ref, foreign_rank_threshold, acc)
     return AssignmentOutputs(
-        query_columns=query_columns, query_rows=query_rows,
-        ins_columns=ins_columns, ins_rows=ins_rows,
-        conflict_columns=conflict_columns, conflict_rows=conflict_rows,
-        ctg_host_info=ctg_host_info, ctg_extent=ctg_extent,
-        genome_family_numBP=genome_family_numBP,
-        genome_family_lineage=genome_family_lineage,
-        region_features=region_features,
-        summary_organism_numBP=summary_organism_numBP,
-        summary_organism_contigs=summary_organism_contigs,
-        summary_insertions=summary_insertions,
-        summary_assignment_confidence=summary_assignment_confidence,
-        summary_num_conflict_contigs=summary_num_conflict_contigs)
+        query_columns=list(QUERY_COLUMNS), query_rows=acc.query_rows,
+        ins_columns=list(INS_COLUMNS), ins_rows=acc.ins_rows,
+        conflict_columns=list(CONFLICT_COLUMNS), conflict_rows=acc.conflict_rows,
+        ctg_host_info=acc.ctg_host_info, ctg_extent=acc.ctg_extent,
+        genome_family_numBP=acc.genome_family_numBP,
+        genome_family_lineage=acc.genome_family_lineage,
+        region_features=acc.region_features,
+        summary_organism_numBP=acc.summary_organism_numBP,
+        summary_organism_contigs=acc.summary_organism_contigs,
+        summary_insertions=acc.summary_insertions,
+        summary_assignment_confidence=acc.summary_assignment_confidence,
+        summary_num_conflict_contigs=acc.summary_num_conflict_contigs)
 
 
 @dataclass(frozen=True)
@@ -1441,6 +1463,214 @@ class CallCounts:
     small_ins: int
     large_ins: int
     large_ins_identified: int
+
+
+## The per-contig INS/DEL call lists detect_insertions_deletions adds to the
+## assignment data (short/large insertion, short/large deletion, and the large
+## insertions whose inserted protein was identified).
+_CALL_KEYS = ('INS_short', 'DEL_short', 'DEL_large', 'INS_large', 'INS_large_identified')
+
+# ignore proteins that are too large to be inserted fully (i.e. if set to 0.7, it
+# will consider all proteins that can fit with >70% of their sequence)
+_INS_PROTEIN_COMPLETENESS_FRAC = 0.7
+
+
+def _split_gap_ranges_by_size(gap_ranges, threshold_nt, nt_per_unit):
+    """Group gap ranges as (large, short) by their drift-free content length in nt.
+
+    The reference side of a deletion advances in AA, so its content length is
+    scaled by 3; --min_ins_del_size is documented in bp. (The MSA-column span
+    used previously mixed units and drifted through upstream gaps.)
+    """
+    large, short = [], []
+    for gap_range in gap_ranges:
+        len_nt = (gap_range[1]['content_end'] - gap_range[1]['content_start'] + 1) * nt_per_unit
+        if len_nt >= threshold_nt:
+            large.append(gap_range)
+        else:
+            short.append(gap_range)
+    return large, short
+
+
+def _deletion_call(del_range, diamond_idx):
+    """'len' is the deleted reference span in amino acids."""
+    return {'rcoords': del_range,
+            'len': del_range[1]['content_end'] - del_range[1]['content_start'] + 1,
+            'called_within': diamond_idx}
+
+
+def _insertion_call(ins_range, diamond_idx):
+    """'qspan' is the drift-free query span of the inserted element (content
+    coordinates) -- the single source of truth for every downstream coordinate
+    report; 'qcoords' keeps the raw MSA-frame range for the gap-calling internals
+    only. 'len' is the inserted query span in nt (not the reference-side collapse,
+    which is always ~1)."""
+    return {'qcoords': ins_range,
+            'qspan': (ins_range[1]['content_start'], ins_range[1]['content_end']),
+            'len': ins_range[1]['content_end'] - ins_range[1]['content_start'] + 1,
+            'called_within': diamond_idx}
+
+
+def _window_matches(diamond_entry, ins_qstart, ins_qend):
+    """Matching bases of a candidate alignment within [ins_qstart, ins_qend],
+    walking it with a drift-free query position (the position advances only on
+    non-gap query columns)."""
+    qstart = diamond_entry['qcoords'][0]
+    matched = 0
+    for qpos, rnucl, qnucl in global_functions.iter_query_positions(
+            diamond_entry['qseq'], diamond_entry['rseq'], qstart, step=3):
+        if qpos > ins_qend: break  # early exit: past insertion end
+        if qpos < ins_qstart: continue  # before insertion start
+        if rnucl != '-' and rnucl == qnucl:
+            matched += 3
+    return matched
+
+
+def _identify_insertion_donor(ctx, swissprot_data, diamond_idx, ins_qstart, ins_qend,
+                              coord_index, coord_starts, coord_max_end):
+    """Find the contig's alignment that best explains the inserted window
+    [ins_qstart, ins_qend]: (diamond entry, within-window identity %), or None.
+
+    The window is the insertion's drift-free QUERY span (the content coordinates).
+    The MSA-column frame shifts 3 nt per upstream query gap in the HSP, and the
+    reference-side seq1_start/seq1_end collapse to the insertion START point (the
+    reference does not advance through the gap) -- so neither of those frames can
+    be used here.
+    """
+    ins_len = ins_qend - ins_qstart + 1
+    if ins_len <= 0:
+        return None
+    # candidates are the hits that can overlap [ins_qstart, ins_qend]. bisect
+    # bounds the right side; the left side is bounded by the running max end --
+    # scanning backwards, once no earlier entry reaches ins_qstart, none of the
+    # remaining ones can either.
+    right_bound = bisect_right(coord_starts, ins_qend)
+    best = None
+    best_ident = None
+    best_key = None
+    for ci in range(right_bound - 1, -1, -1):
+        if coord_max_end[ci] < ins_qstart:
+            break
+        cand_qstart, cand_qend, diamond_idx2 = coord_index[ci]
+        # skip the host alignment we are calling the insertion within: it spans the
+        # gap with reference gaps, so it would be a spurious 0%-identity "self" match
+        if diamond_idx2 == diamond_idx: continue
+        # skip if candidate ends before insertion starts (no overlap)
+        if cand_qend < ins_qstart: continue
+        diamond_entry2 = ctx.hits[diamond_idx2]
+        # skip the candidate if the inserted size deviates too much from the protein size
+        diamond_entry2_rlen = swissprot_data[diamond_entry2['sID']]['sequence_length'] * 3
+        if diamond_entry2_rlen < ins_len * _INS_PROTEIN_COMPLETENESS_FRAC: continue
+        if global_functions.getRangeOvlp([ins_qstart, ins_qend], diamond_entry2['qcoords']) < 0: continue
+        matched = _window_matches(diamond_entry2, ins_qstart, ins_qend)
+        # identity within the insertion window, as a percentage (capped: the
+        # per-codon counting can overshoot the window edge by <3 nt)
+        ident = min(100.0, (matched / ins_len) * 100)
+        # a candidate with no matching bases in the insertion window is not an
+        # identification (guards against spurious 0%-identity calls)
+        if matched == 0: continue
+        # Keep the candidate with the highest within-window identity. (Both sides
+        # are percentages: a prior version compared a fraction against a
+        # percentage, so the first candidate always won and the true donor could
+        # be missed.)
+        #
+        # Ties are broken deterministically -- higher bitscore, then the
+        # lexicographically smaller subject ID -- rather than by whichever
+        # candidate the scan happened to reach first. Two strains of the same
+        # protein routinely tie at 100% within the window, and with a first-wins
+        # rule the reported donor flipped whenever the iteration order changed,
+        # which is invisible in synthetic fixtures.
+        cand_key = (ident, diamond_entry2['bitscore'])
+        if (best is None
+                or cand_key > best_key
+                or (cand_key == best_key and diamond_entry2['sID'] < best['sID'])):
+            best = diamond_entry2
+            best_key = cand_key
+            best_ident = ident
+    if best is None:
+        return None
+    return best, best_ident
+
+
+def _add_composition_signals(call, query_sequences, qname, ins_qstart, ins_qend):
+    """GC and tetranucleotide deviation of the inserted span vs the rest of its contig, when
+    the query FASTA is available and the drift-free span lies within the contig."""
+    if not (query_sequences and qname in query_sequences
+            and 0 < ins_qstart <= ins_qend <= len(query_sequences[qname])):
+        return
+    contig_seq = str(query_sequences[qname])
+    ins_seq = contig_seq[ins_qstart - 1:ins_qend]
+    # leave-one-out host: the contig WITHOUT the insert. With the insert left in, it
+    # shaped its own background (the host GC, the host tetranucleotide profile and
+    # the chunk null all contained it), which deflated the signal most on short
+    # contigs and large islands -- a 5 kb insert in a 200 kb contig scored z 0.07
+    # against itself and 0.52 against the rest of the contig. Same principle as the
+    # leave-one-out z of the composition scan.
+    host_seq = contig_seq[:ins_qstart - 1] + contig_seq[ins_qend:]
+    call['host_gc'] = global_functions.gc_content(host_seq)
+    # an insert with no unambiguous base (an assembly gap) has no GC content;
+    # leaving the signal absent drops it from the confidence blend instead of
+    # scoring 0 - host_gc as a large deviation. Nor is there a host GC worth comparing
+    # with when the rest of the contig is only a short flank: 80 bp of host gave
+    # |deviation| >= 0.10 on 7.8% of native inserts, enough for a spurious "suspect" call
+    host_ok = (global_functions.unambiguous_length(host_seq)
+               >= global_functions.STAT_PARAMS['gc_min_host_length'])
+    if host_ok and global_functions.unambiguous_length(ins_seq) > 0:
+        call['insertion_gc'] = global_functions.gc_content(ins_seq)
+        call['gc_deviation'] = round(call['insertion_gc'] - call['host_gc'], 4)
+    # tetranucleotide-usage-deviation z of the insert vs the host's own
+    # variability; None when the insert is too short to trust (length gate)
+    call['tetra_zscore'] = global_functions.tetranucleotide_zscore(ins_seq, host_seq)
+
+
+def _call_hsp_insertions_deletions(ctx, diamond_idx, swissprot_data, query_sequences,
+                                   ctg_coord_index, ctg_coord_starts, ctg_coord_max_end,
+                                   min_ins_del_size):
+    """INS/DEL calls from one winner alignment, keyed as in _CALL_KEYS."""
+    diamond_entry = ctx.hits[diamond_idx]
+    rseq = diamond_entry['rseq']
+    qseq = diamond_entry['qseq']
+    gap_ranges = global_functions.get_seq2_content_ranges_in_seq1_gaps
+    # insertions: seq2 is the query -> content coords in query nt (step 3), based
+    # at the query HSP start.
+    ins_ranges = gap_ranges(rseq, qseq, msa_base_coord=diamond_entry['qcoords'][0],
+                            seq1_base_coord=diamond_entry['qcoords'][0],
+                            seq2_base_coord=diamond_entry['qcoords'][0], seq2_step=3)
+    # deletions: seq2 is the reference -> content coords in reference AA (step 1),
+    # based at the reference HSP start.
+    del_ranges = gap_ranges(qseq, rseq, msa_base_coord=diamond_entry['rcoords'][0],
+                            seq1_base_coord=diamond_entry['rcoords'][0],
+                            seq2_base_coord=diamond_entry['rcoords'][0], seq2_step=1)
+    large_dels, short_dels = _split_gap_ranges_by_size(del_ranges, min_ins_del_size, 3)
+    large_inses, short_inses = _split_gap_ranges_by_size(ins_ranges, min_ins_del_size, 1)
+    calls = {key: [] for key in _CALL_KEYS}
+    calls['DEL_short'] = [_deletion_call(d, diamond_idx) for d in short_dels]
+    calls['DEL_large'] = [_deletion_call(d, diamond_idx) for d in large_dels]
+    calls['INS_short'] = [_insertion_call(i, diamond_idx) for i in short_inses]
+    # large insertions: look for the inserted protein among the contig's other
+    # alignments (coordinate index for fast overlap lookup) and record the
+    # compositional signals of the inserted span
+    qname = diamond_entry['qname']
+    coord_index = ctg_coord_index.get(qname, [])
+    coord_starts = ctg_coord_starts.get(qname, [])
+    coord_max_end = ctg_coord_max_end.get(qname, [])
+    for ins_range in large_inses:
+        call = _insertion_call(ins_range, diamond_idx)
+        ins_qstart, ins_qend = call['qspan']
+        _add_composition_signals(call, query_sequences, qname, ins_qstart, ins_qend)
+        donor = _identify_insertion_donor(ctx, swissprot_data, diamond_idx, ins_qstart, ins_qend,
+                                          coord_index, coord_starts, coord_max_end)
+        if donor is None:
+            # no info about what was inserted
+            calls['INS_large'].append(call)
+            continue
+        donor_entry, donor_ident = donor
+        call['called_from'] = donor_entry['idx']
+        call['insertion'] = donor_entry['sID']
+        call['insertion_data'] = donor_entry
+        call['insertion_ident'] = donor_ident
+        calls['INS_large_identified'].append(call)
+    return calls
 
 
 def detect_insertions_deletions(ctx, ctgs_organisms_assignments_data,
@@ -1461,247 +1691,29 @@ def detect_insertions_deletions(ctx, ctgs_organisms_assignments_data,
     counts. Extraction only: no algorithmic change, and the golden outputs are
     byte-identical across it.
     """
-    large_INS_DEL_threshold = min_ins_del_size
-    num_small_dels_called = 0
-    num_large_dels_called = 0
-    num_small_ins_called = 0
-    num_large_ins_called = 0
-    num_large_ins_called_identified = 0
-
     # counts only: these were lists of "ctg||enum" strings whose sole consumers
     # were len(). The enum restarted per organism iteration, so the strings were
     # not even unique -- they identified nothing they claimed to.
-
-    ## Function to call INS/DEL given alignment between two sequences (now in global_functions for testability)
-    get_seq2_content_ranges_in_seq1_gaps = global_functions.get_seq2_content_ranges_in_seq1_gaps
-
+    totals = {key: 0 for key in _CALL_KEYS}
     for assignment_data in ctgs_organisms_assignments_data.values():
-        ##
-        ## Init placeholders for INS/DEL calls
-        assignment_data['INS_short'] = []
-        assignment_data['DEL_short'] = []
-        assignment_data['DEL_large'] = []
-        assignment_data['INS_large'] = []
-        assignment_data['INS_large_identified'] = []
-
-        ## Run (1)
-        for _iteration,organism in assignment_data['iterations_organisms'].items():
-            # get data for organism at this iteration
+        for key in _CALL_KEYS:
+            assignment_data[key] = []
+        for organism in assignment_data['iterations_organisms'].values():
             organism_winner_data = assignment_data['winners_data'][organism]
-            ## Traverse diamond idxs of the winner and check if there are insertions/deletions. For large insertions, check if there is inserted proteins.
-            DEL_short = [] # array of dicts: {'qcoords':[qstart,qend],'called_within':diamond_idx}
-            DEL_large = [] # array of dicts: {'qcoords':[qstart,qend],'called_within':diamond_idx}
-            INS_short = [] # array of dicts: {'qcoords':[qstart,qend],'called_within':diamond_idx}
-            INS_large = [] # for insertions where the inserted sequence was not mapped to a protein, array of dicts: {'qcoords':[qstart,qend],'called_within':diamond_idx}
-            INS_large_identified = [] # array of dicts: {'qcoords':[qstart,qend],'called_within':diamond_idx,'called_from':diamond_idx2,'insertion_data':<data>}
             # sorted so insertion/deletion detection order (and thus output order) is
             # deterministic; diamond_idxs is a set whose iteration order varies
             for diamond_idx in sorted(organism_winner_data['diamond_idxs']):
-                # get diamond entry
-                diamond_entry = ctx.hits[diamond_idx]
-                # get rseq/qseq
-                rseq = diamond_entry['rseq']
-                qseq = diamond_entry['qseq']
-                # get insertions in this alignment
-                # insertions: seq2 is the query -> content coords in query nt (step 3),
-                # based at the query HSP start.
-                ins_ranges = get_seq2_content_ranges_in_seq1_gaps(rseq,qseq,msa_base_coord=diamond_entry['qcoords'][0],seq1_base_coord=diamond_entry['qcoords'][0],seq2_base_coord=diamond_entry['qcoords'][0],seq2_step=3)
-                # deletions: seq2 is the reference -> content coords in reference AA (step 1),
-                # based at the reference HSP start.
-                del_ranges = get_seq2_content_ranges_in_seq1_gaps(qseq,rseq,msa_base_coord=diamond_entry['rcoords'][0],seq1_base_coord=diamond_entry['rcoords'][0],seq2_base_coord=diamond_entry['rcoords'][0],seq2_step=1)
-                ## Group deletions as "small" or "large". Size is the drift-free content
-                ## length converted to nt (the reference side of a deletion advances in
-                ## AA, so *3); --min_ins_del_size is documented in bp. The MSA-column
-                ## span used previously mixed units and drifted through upstream gaps.
-                large_dels = []
-                short_dels = []
-                for del_range in del_ranges:
-                    del_len_nt = (del_range[1]['content_end'] - del_range[1]['content_start'] + 1) * 3
-                    if del_len_nt >= large_INS_DEL_threshold:
-                        large_dels.append(del_range)
-                    else:
-                        short_dels.append(del_range)
-                ## Check insertions, group as "small" or "large. For large insertions, check if there is diamond mappings that match the insertion coordinates
-                # sort inses (size = drift-free content length of the inserted query span, in nt)
-                large_inses = []
-                short_inses = []
-                for ins_range in ins_ranges:
-                    ins_len_nt = ins_range[1]['content_end'] - ins_range[1]['content_start'] + 1
-                    if ins_len_nt >= large_INS_DEL_threshold:
-                        large_inses.append(ins_range)
-                    else:
-                        short_inses.append(ins_range)
-                # check large inses for inserted sequence match to protein
-                ins_protein_completeness_threshold_frac = 0.7 # ignore proteins that are too large to be inserted fully (i.e. if set to 0.7, it will consider all proteins that can fit with >70% of their sequence)
-                ins_ranges_insertions = {} # ins_range enum -> best candidate insertion
-                # get coordinate index for this contig (for fast overlap lookup)
-                ctg_qname = diamond_entry['qname']
-                coord_index = ctg_coord_index.get(ctg_qname, [])
-                coord_starts = ctg_coord_starts.get(ctg_qname, [])
-                coord_max_end = ctg_coord_max_end.get(ctg_qname, [])
-                for ins_range_enum,ins_range in enumerate(large_inses):
-                    # Spatial filter uses the insertion's drift-free QUERY span (the
-                    # content coordinates). The MSA-column frame (ins_range[0]..[-1])
-                    # shifts 3 nt per upstream query gap in this HSP, and the
-                    # reference-side seq1_start/seq1_end collapse to the insertion
-                    # START point (the reference does not advance through the gap) --
-                    # so neither of those frames can be used here.
-                    ins_qstart = ins_range[1]['content_start']
-                    ins_qend = ins_range[1]['content_end']
-                    ins_len = ins_qend - ins_qstart + 1
-                    if ins_len <= 0: continue
-                    # candidates are the hits that can overlap [ins_qstart, ins_qend].
-                    # bisect bounds the right side; the left side is bounded by the
-                    # running max end -- scanning backwards, once no earlier entry
-                    # reaches ins_qstart, none of the remaining ones can either.
-                    right_bound = bisect_right(coord_starts, ins_qend)
-                    best_insertion_candidate = None
-                    best_insertion_candidate_ident = None
-                    best_insertion_candidate_key = None
-                    for ci in range(right_bound - 1, -1, -1):
-                        if coord_max_end[ci] < ins_qstart:
-                            break
-                        cand_qstart, cand_qend, diamond_idx2 = coord_index[ci]
-                        # skip the host alignment we are calling the insertion within: it spans the
-                        # gap with reference gaps, so it would be a spurious 0%-identity "self" match
-                        if diamond_idx2 == diamond_idx: continue
-                        # skip if candidate ends before insertion starts (no overlap)
-                        if cand_qend < ins_qstart: continue
-                        diamond_entry2 = ctx.hits[diamond_idx2]
-                        # skip the diamond_entry2 if the inserted size deviates too much from the protein size
-                        diamond_entry2_swissprot = swissprot_data[diamond_entry2['sID']]
-                        diamond_entry2_rlen = diamond_entry2_swissprot['sequence_length']*3
-                        if diamond_entry2_rlen < ins_len*ins_protein_completeness_threshold_frac: continue
-                        # compute overlap
-                        ins_candidate_numBP_ovlp = global_functions.getRangeOvlp([ins_qstart,ins_qend],diamond_entry2['qcoords'])
-                        if ins_candidate_numBP_ovlp < 0: continue
-                        # compute identity within the insertion window, walking the
-                        # candidate alignment with a drift-free query position (the
-                        # position advances only on non-gap query columns)
-                        qseq2 = diamond_entry2['qseq']
-                        rseq2 = diamond_entry2['rseq']
-                        qstart2 = diamond_entry2['qcoords'][0]
-                        diamond_entry2_ins_numBP_match = 0
-                        for qpos, rnucl, qnucl in global_functions.iter_query_positions(qseq2, rseq2, qstart2, step=3):
-                            if qpos > ins_qend: break # early exit: past insertion end
-                            if qpos < ins_qstart: continue # before insertion start
-                            if rnucl != '-' and rnucl == qnucl:
-                                diamond_entry2_ins_numBP_match += 3
-                        # identity within the insertion window, as a percentage (capped:
-                        # the per-codon counting can overshoot the window edge by <3 nt)
-                        diamond_entry2_ins_ident = min(100.0, (diamond_entry2_ins_numBP_match / ins_len) * 100)
-                        # a candidate with no matching bases in the insertion window is not an
-                        # identification (guards against spurious 0%-identity calls)
-                        if diamond_entry2_ins_numBP_match == 0: continue
-                        # Keep the candidate with the highest within-window identity.
-                        # (Both sides are percentages: a prior version compared a fraction
-                        # against a percentage, so the first candidate always won and the
-                        # true donor could be missed.)
-                        #
-                        # Ties are broken deterministically -- higher bitscore, then the
-                        # lexicographically smaller subject ID -- rather than by whichever
-                        # candidate the scan happened to reach first. Two strains of the
-                        # same protein routinely tie at 100% within the window, and with a
-                        # first-wins rule the reported donor flipped whenever the iteration
-                        # order changed, which is invisible in synthetic fixtures.
-                        cand_key = (diamond_entry2_ins_ident, diamond_entry2['bitscore'])
-                        if (best_insertion_candidate is None
-                                or cand_key > best_insertion_candidate_key
-                                or (cand_key == best_insertion_candidate_key
-                                    and diamond_entry2['sID'] < best_insertion_candidate['sID'])):
-                            best_insertion_candidate = diamond_entry2
-                            best_insertion_candidate_key = cand_key
-                            best_insertion_candidate_ident = diamond_entry2_ins_ident
-                    # save to outer
-                    if best_insertion_candidate:
-                        ins_ranges_insertions[ins_range_enum] = {'winner':best_insertion_candidate,'ident':best_insertion_candidate_ident}
-                ## Save to outer
-                # save short deletions ('len' is the deleted reference span in amino acids)
-                for del_range  in short_dels:
-                    tmp_save = {'rcoords':del_range,'len':del_range[1]['content_end']-del_range[1]['content_start']+1,'called_within':diamond_idx}
-                    DEL_short.append(tmp_save)
-                # save large deletions
-                for del_range  in large_dels:
-                    tmp_save = {'rcoords':del_range,'len':del_range[1]['content_end']-del_range[1]['content_start']+1,'called_within':diamond_idx}
-                    DEL_large.append(tmp_save)
-                # save short insertions ('len' is the inserted query span in nt, not the
-                # reference-side collapse which is always ~1)
-                for short_ins in short_inses:
-                    tmp_save = {'qcoords':short_ins,
-                                'qspan':(short_ins[1]['content_start'],short_ins[1]['content_end']),
-                                'len':short_ins[1]['content_end']-short_ins[1]['content_start']+1,'called_within':diamond_idx}
-                    INS_short.append(tmp_save)
-                # save large insertions. 'qspan' is the drift-free query span of the
-                # inserted element (content coordinates) -- the single source of truth
-                # for every downstream coordinate report; 'qcoords' keeps the raw
-                # MSA-frame range for the gap-calling internals only.
-                for ins_range_enum,ins_range in enumerate(large_inses):
-                    tmp_save = {'qcoords':ins_range,
-                                'qspan':(ins_range[1]['content_start'],ins_range[1]['content_end']),
-                                'len':ins_range[1]['content_end']-ins_range[1]['content_start']+1,'called_within':diamond_idx}
-                    # compute compositional signals (GC + tetranucleotide deviation) if query FASTA available.
-                    # The insertion's query span is ins_range[0]..ins_range[-1] (MSA-derived); the reference-side
-                    # seq1_start/seq1_end collapse to a point for an insertion, so they cannot be used here.
-                    if query_sequences:
-                        qname = diamond_entry['qname']
-                        # drift-free query span of the insert (not the MSA-column frame,
-                        # which shifts by 3 nt per upstream query gap in this HSP)
-                        ins_qstart = ins_range[1]['content_start']
-                        ins_qend = ins_range[1]['content_end']
-                        if qname in query_sequences and 0 < ins_qstart <= ins_qend <= len(query_sequences[qname]):
-                            contig_seq = str(query_sequences[qname])
-                            ins_seq = contig_seq[ins_qstart-1:ins_qend]
-                            # leave-one-out host: the contig WITHOUT the insert. With
-                            # the insert left in, it shaped its own background (the
-                            # host GC, the host tetranucleotide profile and the chunk
-                            # null all contained it), which deflated the signal most
-                            # on short contigs and large islands -- a 5 kb insert in
-                            # a 200 kb contig scored z 0.07 against itself and 0.52
-                            # against the rest of the contig. Same principle as the
-                            # leave-one-out z of the composition scan.
-                            host_seq = contig_seq[:ins_qstart-1] + contig_seq[ins_qend:]
-                            tmp_save['host_gc'] = global_functions.gc_content(host_seq)
-                            # an insert with no unambiguous base (an assembly gap) has no GC
-                            # content; leaving the signal absent drops it from the confidence
-                            # blend instead of scoring 0 - host_gc as a large deviation. Nor
-                            # is there a host GC worth comparing with when the rest of the
-                            # contig is only a short flank: 80 bp of host gave |deviation| >= 0.10
-                            # on 7.8% of native inserts, enough for a spurious "suspect" call
-                            host_ok = (global_functions.unambiguous_length(host_seq)
-                                       >= global_functions.STAT_PARAMS['gc_min_host_length'])
-                            if host_ok and global_functions.unambiguous_length(ins_seq) > 0:
-                                tmp_save['insertion_gc'] = global_functions.gc_content(ins_seq)
-                                tmp_save['gc_deviation'] = round(tmp_save['insertion_gc'] - tmp_save['host_gc'], 4)
-                            # tetranucleotide-usage-deviation z of the insert vs the host's own
-                            # variability; None when the insert is too short to trust (length gate)
-                            tmp_save['tetra_zscore'] = global_functions.tetranucleotide_zscore(ins_seq, host_seq)
-                    # if there was no info about what was inserted, then save it and move on
-                    if not ins_range_enum in ins_ranges_insertions:
-                        INS_large.append(tmp_save)
-                    # check if there is data about what was inserted
-                    if ins_range_enum in ins_ranges_insertions:
-                        tmp_save['called_from'] = ins_ranges_insertions[ins_range_enum]['winner']['idx']
-                        tmp_save['insertion'] = ins_ranges_insertions[ins_range_enum]['winner']['sID']
-                        tmp_save['insertion_data'] = ins_ranges_insertions[ins_range_enum]['winner']
-                        tmp_save['insertion_ident'] = ins_ranges_insertions[ins_range_enum]['ident']
-                        INS_large_identified.append(tmp_save)
-            ## Save to outer
-            assignment_data['INS_short'] += INS_short
-            assignment_data['DEL_short'] += DEL_short
-            assignment_data['DEL_large'] += DEL_large
-            assignment_data['INS_large'] += INS_large
-            assignment_data['INS_large_identified'] += INS_large_identified
-            ## Save some INFO
-            num_small_dels_called += len(DEL_short)
-            num_large_dels_called += len(DEL_large)
-            num_small_ins_called += len(INS_short)
-            num_large_ins_called += len(INS_large)
-            num_large_ins_called_identified += len(INS_large_identified)
-    return CallCounts(small_dels=num_small_dels_called,
-                      large_dels=num_large_dels_called,
-                      small_ins=num_small_ins_called,
-                      large_ins=num_large_ins_called,
-                      large_ins_identified=num_large_ins_called_identified)
+                calls = _call_hsp_insertions_deletions(
+                    ctx, diamond_idx, swissprot_data, query_sequences,
+                    ctg_coord_index, ctg_coord_starts, ctg_coord_max_end, min_ins_del_size)
+                for key in _CALL_KEYS:
+                    assignment_data[key] += calls[key]
+                    totals[key] += len(calls[key])
+    return CallCounts(small_dels=totals['DEL_short'],
+                      large_dels=totals['DEL_large'],
+                      small_ins=totals['INS_short'],
+                      large_ins=totals['INS_large'],
+                      large_ins_identified=totals['INS_large_identified'])
 
 
 class WorkersInterrupted(KeyboardInterrupt):

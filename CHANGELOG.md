@@ -38,6 +38,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   used `curl -k`).
 
 ### Changed
+- `parse.build_assignment_outputs` and `parse.detect_insertions_deletions` are split
+  into named helpers: per-winner summary, conflict row and conflict features, the
+  foreign flag and sequence signals of an identified insert, and per-alignment gap
+  classification, donor search, window identity and compositional signals. Extraction
+  only: outputs are byte-identical on the example assembly and the benchmark cases.
+  Cyclomatic complexity falls from 52 and 38 to at most 14 (the donor search). Tests
+  now cover the conflict skip for an unresolved family and the foreign flag for a
+  taxid absent from the taxdump, which no test exercised.
 - Calibration re-validated for 1.10.0 (no value changed). The region benchmark was
   rebuilt from scratch against the current Swiss-Prot release (948 labelled regions,
   140 true); 1.9.0 and 1.10.0 give identical region-level labelled data on the same
