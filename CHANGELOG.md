@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- `tests/eval/render_example_tables.py` regenerates the README's example tables from a
+  real parse output, so they can be refreshed when the outputs change.
+
 ### Changed
 - Per-contig outputs list contigs in name order rather than in the order they first
   appear in the alignment, and `.calls.tsv` breaks ties at one start coordinate by the
