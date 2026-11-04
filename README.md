@@ -175,6 +175,9 @@ After a run against Swiss-Prot:
   and `alienist_out/query.query_conflicts.tsv`
   ![Contig NZ_JACVMB010000019.1 assigned to Francisella and Bacillus, in selected columns of query.query.tsv](example_data/query.query.png)
 
+Both tables are rendered from a real run's output with
+`tests/eval/render_example_tables.py`, which needs Pillow.
+
 ## Testing
 
 ```

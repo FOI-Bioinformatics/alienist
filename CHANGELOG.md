@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- `tests/eval/render_example_tables.py` regenerates the README's example tables from a
+  real parse output, so they can be refreshed when the outputs change.
+
 ## [1.10.1] - 2026-11-04
 
 ### Fixed
