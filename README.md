@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/images/alienist_logo.png" alt="Alienist: detecting foreign genetic elements" width="700">
+</p>
+
 # Alienist
 
 Alienist determines the organism(s) present in a DNA/protein assembly and detects
