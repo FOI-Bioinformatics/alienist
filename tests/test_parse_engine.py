@@ -1046,3 +1046,45 @@ def test_foreign_flag_taxid_absent_from_taxdump_still_calls_a_different_family()
         ctx, 1, 2, 'Bacillaceae', 'Francisellaceae',
         ['Bacteria', 'Firmicutes', 'Bacillaceae'], ['Bacteria', 'Proteobacteria', 'Francisellaceae'], 'family')
     assert is_foreign is True
+
+
+# ---- a lowered --min_donor_identity displacing the host --------------------------
+
+def _query_row(name, iteration, bp):
+    row = [''] * len(parse.QUERY_COLUMNS)
+    row[parse.QUERY_COLUMNS.index('name')] = name
+    row[parse.QUERY_COLUMNS.index('assignment_iteration')] = iteration
+    row[parse.QUERY_COLUMNS.index('numBP_uniq')] = bp
+    return row
+
+
+# the example assembly at --min_donor_identity 50: E. coli never wins a first iteration
+_DISPLACED = [_query_row('Francisella tularensis', 0, 169369), _query_row('Francisella tularensis', 1, 1186),
+              _query_row('Escherichia coli', 1, 300000), _query_row('Escherichia coli', 2, 296618)]
+
+
+def test_dominant_admitted_as_donor_is_named():
+    assert parse.dominant_organism_admitted_as_donor(_DISPLACED, 90, 50) == 'Escherichia coli'
+
+
+def test_dominant_admitted_as_donor_not_named_when_the_host_stays_largest():
+    rows = [_query_row('Francisella tularensis', 0, 169369), _query_row('Pseudomonas aeruginosa', 1, 60000)]
+    assert parse.dominant_organism_admitted_as_donor(rows, 90, 70) is None
+
+
+def test_dominant_admitted_as_donor_needs_a_lowered_threshold():
+    # at the default a later winner met --expected_ident too, so no warning applies
+    assert parse.dominant_organism_admitted_as_donor(_DISPLACED, 90, 90) is None
+
+
+def test_dominant_admitted_as_donor_with_no_rows():
+    assert parse.dominant_organism_admitted_as_donor([], 90, 50) is None
+
+
+def test_summary_carries_the_donor_dominant_warning():
+    args = ('x', 1, {'Escherichia coli': 10}, {'Escherichia coli': {'c'}}, 0,
+            [(10, 'Escherichia coli', 'genus', 'high')], [], [])
+    assert 'Warning' not in parse.render_run_summary(*args)
+    text = parse.render_run_summary(*args, donor_dominant='Escherichia coli')
+    assert 'Warning: "Escherichia coli"' in text
+    assert '--min_donor_identity' in text

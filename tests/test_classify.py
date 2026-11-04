@@ -449,3 +449,19 @@ def test_a_phage_is_foreign_even_when_the_host_genus_is_unknown():
     with no readable host name left every phage match blank."""
     assert classify.is_foreign_to_host('Escherichia phage Lambda', set()) == 'foreign'
     assert classify.is_foreign_to_host('Bacillus subtilis', set()) == ''
+
+
+def test_host_tokens_ignores_later_assignments(tmp_path):
+    # a low --min_donor_identity let E. coli outweigh the host through later iterations
+    p = tmp_path / 'x.query.tsv'
+    p.write_text('query\tname\tassignment_iteration\tnumBP_uniq\n'
+                 'c1\tFrancisella tularensis\t0\t169369\n'
+                 'c1\tEscherichia coli\t1\t300000\n'
+                 'c2\tEscherichia coli\t1\t296618\n')
+    assert classify._host_tokens(str(p)) == {'francisella'}
+
+
+def test_host_tokens_without_an_iteration_column(tmp_path):
+    p = tmp_path / 'x.query.tsv'
+    p.write_text('query\tname\tnumBP_uniq\nc1\tFrancisella tularensis\t100\nc2\tEscherichia coli\t50\n')
+    assert classify._host_tokens(str(p)) == {'francisella'}

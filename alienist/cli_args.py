@@ -79,7 +79,9 @@ _VALUE_OPTIONS = (
         help='Minimum identity for SECONDARY (non-host) organism candidates during the '
              'iterative per-contig assignment. Lower than --expected_ident, this lets a '
              'divergent foreign organism still win its own range and be reported as a '
-             'foreign region. Default: same as --expected_ident')),
+             'foreign region. Values well below --expected_ident also admit distant '
+             'homologues of host proteins, which adds spurious regions and can displace '
+             'the host; see docs/usage.md. Default: same as --expected_ident')),
     ('lca_margin', dict(
         default=2.0, type=non_negative_float,
         help='Identity margin (percent) within which competing organisms are treated as '

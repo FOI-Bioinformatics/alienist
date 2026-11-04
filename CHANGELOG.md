@@ -7,8 +7,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- `parse` warns, on the terminal and in `.summary.txt`, when the largest organism got
+  most of its bases through a lowered `--min_donor_identity`. `docs/usage.md` and
+  `--help` now describe what low values do, with figures from the example assembly.
 - `tests/eval/render_example_tables.py` regenerates the README's example tables from a
   real parse output, so they can be refreshed when the outputs change.
+
+### Fixed
+- `classify` takes the host genus from each contig's first assignment. With a low
+  `--min_donor_identity` the largest organism could be a distant relative, and host
+  matches were then labelled `foreign` and given the nucleotide bonus.
 
 ### Changed
 - Per-contig outputs list contigs in name order rather than in the order they first

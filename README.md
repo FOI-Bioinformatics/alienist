@@ -149,7 +149,8 @@ Per run, written to `<output>/<basename>.*`:
   `--no_foreign_regions`; `--region_merge_gap` coalesces adjacent features).
   `--min_donor_identity` admits a divergent foreign organism — matched only to a
   distant relative below `--expected_ident` — so it still wins its range and is
-  reported. The call thresholds and the composition-only cap live in
+  reported. Low values also admit distant homologues of host proteins and add spurious
+  regions; see [docs/usage.md](docs/usage.md) before lowering it. The call thresholds and the composition-only cap live in
   `alienist/_calibration.json` (calibrated against a genomic-island benchmark; see
   [docs/2026-07-12-region-calibration.md](docs/2026-07-12-region-calibration.md), most
   recently re-validated in
