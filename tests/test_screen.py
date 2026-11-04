@@ -227,3 +227,103 @@ def test_screen_with_a_differently_named_fast_database_and_fast_metadata(tmp_pat
     import csv
     query = list(csv.DictReader(open(os.path.join(outdir, 'syn.query.tsv')), delimiter='\t'))
     assert any(q['family'] == 'Enterobacteriaceae' for q in query), query
+
+
+# ---- a reduced fast database names a cluster representative ----------------------
+
+def _build_rep_db_and_meta(work, host, foreign):
+    """A reduced fast database in which the insert's closest protein (FOREIGNP) is
+    replaced by a divergent cluster representative (REPP, about 60% identical), and
+    metadata naming every protein in either database."""
+    rep = _mutate(foreign, 40, 11)
+    faa = os.path.join(work, 'rep.faa')
+    with open(faa, 'w') as f:
+        f.write(f'>HOSTP\n{host}\n>REPP\n{rep}\n')
+    db = os.path.join(work, 'rep.dmnd')
+    subprocess.run(['diamond', 'makedb', '--in', faa, '--db', db], check=True, capture_output=True)
+    meta = os.path.join(work, 'meta.tsv')
+    with open(meta, 'a') as f:
+        f.write(f'REPP\t300\tRepresentative organism\tBacteria;Firmicutes;Bacilli;Bacillales;Bacillaceae;Geobacillus\t{len(rep)}\n')
+    return db
+
+
+def test_screen_realigns_an_insert_named_after_a_cluster_representative(tmp_path):
+    work = str(tmp_path)
+    host, foreign, full_db, meta = _build_db_and_meta(work)
+    fast_db = _build_rep_db_and_meta(work, host, foreign)
+    contig = _contig_with_insertion(work, host, foreign)
+    outdir = os.path.join(work, 'out')
+
+    r = _run_screen(contig, full_db, meta, outdir,
+                    extra=['--fast_database', fast_db, '--keep_intermediate',
+                           '--min_donor_identity', '50'])
+    assert r.returncode == 0, f'screen failed:\n{r.stderr}'
+
+    # the premise: the fast pass named the representative, so it emitted no unidentified region
+    work_dir = os.path.join(outdir, 'syn_screen_work')
+    p1 = open(os.path.join(work_dir, 'pass1_parse', 'p1.ins.tsv')).read()
+    assert 'REPP' in p1, f'expected the fast pass to identify the representative:\n{p1}'
+    assert len(open(os.path.join(work_dir, 'pass1_parse', 'p1.ins_regions.tsv')).read().strip().splitlines()) == 1
+
+    # the sensitive pass ran on the insert, and the closest protein is now the donor
+    assert os.path.getsize(os.path.join(work_dir, 'pass2.blast')) > 0
+    names = [x['ins_name'] for x in _read_ins(outdir)]
+    assert 'FOREIGNP' in names and 'REPP' not in names, names
+
+
+def _args(fast, full='full.dmnd'):
+    import argparse
+    return argparse.Namespace(fast_database=fast, database=full)
+
+
+def _write_p1(tmp_path, regions='', ins='', hits=()):
+    from alienist import screen
+    d = tmp_path / 'p1'
+    d.mkdir()
+    (d / 'p1.ins_regions.tsv').write_text('contig\tstart\tend\n' + regions)
+    (d / 'p1.ins.tsv').write_text('ins_name\tins_site\tins_loci_name\tins_loci_coordinates\n' + ins)
+    blast = tmp_path / 'pass1.blast'
+    blast.write_text(''.join(_blast_row(*h) for h in hits))
+    return screen, str(d), str(blast)
+
+
+def _blast_row(contig, qstart, qend):
+    return '\t'.join([contig, 'sp|X|P', '90', '100', '1', '0', str(qstart), str(qend)] + ['1'] * 7) + '\n'
+
+
+def test_second_pass_regions_adds_identified_inserts_only_with_a_reduced_database(tmp_path):
+    screen, d, blast = _write_p1(tmp_path, regions='c1\t10\t20\n', ins='A\tH\tc2\t100-200\n')
+    assert screen.second_pass_regions(_args('rep.dmnd'), d, blast) == [('c1', 10, 20), ('c2', 100, 200)]
+    assert screen.second_pass_regions(_args(None), d, blast) == [('c1', 10, 20)]
+    assert screen.second_pass_regions(_args('full.dmnd'), d, blast) == [('c1', 10, 20)]
+
+
+def test_second_pass_regions_does_not_repeat_a_span(tmp_path):
+    # two database entries for the host protein report one insert twice
+    screen, d, blast = _write_p1(tmp_path, regions='c1\t10\t20\n',
+                                 ins='A\tH1\tc2\t100-200\nA\tH2\tc2\t100-200\nB\tH\tc1\t10-20\n')
+    assert screen.second_pass_regions(_args('rep.dmnd'), d, blast) == [('c1', 10, 20), ('c2', 100, 200)]
+
+
+def test_second_pass_regions_includes_the_host_gene_around_the_insert(tmp_path):
+    # the host HSP spans the insert (qend < qstart on the minus strand), a hit inside
+    # the insert and one on another contig do not widen it
+    screen, d, blast = _write_p1(tmp_path, ins='A\tH\tc1\t16131-17261\n',
+                                 hits=[('c1', 18476, 14631), ('c1', 16132, 17259), ('c2', 1, 99999)])
+    assert screen.second_pass_regions(_args('rep.dmnd'), d, blast) == [('c1', 16131, 17261), ('c1', 14631, 18476)]
+
+
+def test_widen_merges_spans_that_share_a_host_gene(tmp_path):
+    from alienist import screen
+    blast = tmp_path / 'p.blast'
+    blast.write_text(_blast_row('c1', 100, 900) + _blast_row('c1', 5000, 5100))
+    got = screen.widen_to_containing_hits([('c1', 200, 300), ('c1', 500, 600), ('c1', 2000, 2100)], str(blast))
+    assert got == [('c1', 100, 900), ('c1', 2000, 2100)]
+
+
+def test_identified_insert_regions_skips_unreadable_rows(tmp_path):
+    from alienist import screen
+    p = tmp_path / 'x.ins.tsv'
+    p.write_text('ins_loci_name\tins_loci_coordinates\nc1\tnot-a-span\nc2\t5\nc3\t7-9\n')
+    assert screen.identified_insert_regions(str(p)) == [('c3', 7, 9)]
+    assert screen.identified_insert_regions(str(tmp_path / 'absent.tsv')) == []

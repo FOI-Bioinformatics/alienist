@@ -8,7 +8,8 @@ sensitive search. This orchestrator therefore:
 
   1. aligns all contigs with a fast DIAMOND pass and assigns organisms,
   2. extracts the query regions of large insertions whose inserted sequence the
-     fast pass could not identify,
+     fast pass could not identify (and, with a reduced --fast_database, those it
+     identified, since it can only name a cluster representative),
   3. re-aligns only those (small) sub-regions at high sensitivity,
   4. merges the two alignment sets and runs the final analysis.
 
@@ -85,6 +86,79 @@ def _write_merged_sidecar(merged_blast, pass1_blast, pass2_blast):
             json.dump(info, fo, indent=2)
     except OSError as exc:
         log.warning(f'could not write merged alignment provenance sidecar: {exc}')
+
+
+def identified_insert_regions(ins_tsv):
+    """The (contig, start, end) spans of the insertions a parse identified, from its
+    .ins.tsv, without repeats. An absent file is an empty list."""
+    seen = {}
+    for row in global_functions.read_tsv(ins_tsv):
+        try:
+            start, end = row['ins_loci_coordinates'].split('-')
+            seen[(row['ins_loci_name'], int(start), int(end))] = None
+        except (KeyError, ValueError):
+            continue
+    return list(seen)
+
+
+def widen_to_containing_hits(spans, pass1_blast):
+    """Each (contig, start, end) widened to the fast-pass alignments that contain it,
+    that is, to the host gene the insert interrupts. Overlapping results are merged,
+    since the sensitive pass would otherwise report their hits more than once. The
+    fast-pass file is streamed once; a span no alignment contains stays as it is."""
+    by_contig = {}
+    for contig, start, end in spans:
+        by_contig.setdefault(contig, []).append([start, end, start, end])
+    with open(pass1_blast) as fo:
+        for line in fo:
+            fields = line.split('\t', 8)
+            if len(fields) < 8 or fields[0] not in by_contig:
+                continue
+            a, b = int(fields[6]), int(fields[7])
+            lo, hi = min(a, b), max(a, b)
+            for span in by_contig[fields[0]]:
+                if lo <= span[0] and span[1] <= hi:
+                    span[2], span[3] = min(span[2], lo), max(span[3], hi)
+    widened = []
+    for contig, contig_spans in by_contig.items():
+        current = None
+        for _, _, lo, hi in sorted(contig_spans, key=lambda s: s[2:]):
+            if current is not None and lo <= current[1]:
+                current[1] = max(current[1], hi)
+                continue
+            current = [lo, hi]
+            widened.append((contig, current))
+    return [(contig, span[0], span[1]) for contig, span in widened]
+
+
+def second_pass_regions(args, pass1_parse_dir, pass1_blast):
+    """The regions the sensitive pass re-aligns.
+
+    Always the insertions the fast pass could not identify. With a reduced
+    --fast_database also those it did identify: a reduced database holds a cluster
+    representative rather than the closest protein, so the insert is named after the
+    representative. On the example assembly the E. coli AmpC insert was reported as
+    AMPC_YEREN at 57% identity while the full database holds AMPC_ECOLI at 100%.
+    parse keeps the candidate with the highest identity within the insert, so the
+    closer protein replaces the representative once the merged alignment holds it.
+
+    The host gene the insert interrupts is re-aligned as well, as a query of its own.
+    The reduced database may hold only a relative of that gene; re-aligning the insert
+    alone then lets the donor outrank the host across that range, and on the example it
+    made E. coli the largest organism on a Francisella contig. The insert stays a
+    separate query because --sensitive_max_target_seqs applies per query: homologues of
+    the host gene filled all 25 places of the wider one and left out AMPC_ECOLI."""
+    regions = global_functions.read_ins_regions(os.path.join(pass1_parse_dir, 'p1.ins_regions.tsv'))
+    if args.fast_database is None or args.fast_database == args.database:
+        return regions
+    identified = identified_insert_regions(os.path.join(pass1_parse_dir, 'p1.ins.tsv'))
+    if not identified:
+        return regions
+    log.info(f'{len(identified)} insertion(s) identified against the reduced fast database '
+             'will be re-aligned against the full database, with their host genes')
+    widened = widen_to_containing_hits(identified, pass1_blast)
+    # dict: keeps the order and drops a span listed twice
+    return list(dict.fromkeys(regions + identified + widened))
 
 
 def _write_fasta(records, path):
@@ -415,7 +489,6 @@ def _run_pipeline(args, fast_database, workdir):
     work directory."""
     pass1_blast = os.path.join(workdir, 'pass1.blast')
     pass1_parse_dir = os.path.join(workdir, 'pass1_parse')
-    regions_file = os.path.join(pass1_parse_dir, 'p1.ins_regions.tsv')
     regions_fasta = os.path.join(workdir, 'regions.fasta')
     pass2_blast = os.path.join(workdir, 'pass2.blast')
     merged_blast = os.path.join(workdir, 'merged.blast')
@@ -444,10 +517,10 @@ def _run_pipeline(args, fast_database, workdir):
         return rc
 
     ### Pass 2: sensitive re-alignment of insertion regions (best-effort enhancement)
-    regions = global_functions.read_ins_regions(regions_file)
+    regions = second_pass_regions(args, pass1_parse_dir, pass1_blast)
     remapped_rows = []
     if regions:
-        log.info(f'Found {len(regions)} unidentified insertion region(s); running sensitive second pass')
+        log.info(f'Found {len(regions)} insertion region(s) to re-align; running sensitive second pass')
         sequences = {rec.id: rec.seq for rec in global_functions.iter_fasta_records(args.query)}
         records, origin_map = global_functions.extract_regions(sequences, regions, padding=args.region_padding)
         if records:
@@ -464,6 +537,9 @@ def _run_pipeline(args, fast_database, workdir):
                 # genes' hits come back again; drop the ones the fast pass already
                 # holds (parse indexes every row and would count them twice)
                 n_before = len(remapped_rows)
+                # the insert is searched alone and within its host gene, so a hit can
+                # come back twice with the same coordinates
+                remapped_rows = list({tuple(row): row for row in remapped_rows}.values())
                 remapped_rows = _drop_fast_pass_duplicates(pass1_blast, remapped_rows, regions)
                 if n_before != len(remapped_rows):
                     log.info(f'{n_before - len(remapped_rows)} sensitive-pass alignment(s) '
@@ -477,7 +553,7 @@ def _run_pipeline(args, fast_database, workdir):
                         'extracted from the query FASTA (contig names or coordinates do not '
                         'match); skipping the sensitive second pass')
     else:
-        log.info('No unidentified insertion regions; skipping the sensitive second pass')
+        log.info('No insertion regions to re-align; skipping the sensitive second pass')
 
     ### Merge alignments (fast pass + remapped sensitive hits)
     # assembled in a temporary file and moved into place, so an interrupted run

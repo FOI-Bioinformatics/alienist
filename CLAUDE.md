@@ -39,7 +39,8 @@ alienist report    # Render a self-contained HTML/Plotly report from a parse out
                  # (requires the optional "report" extra: pip install ".[report]")
 alienist screen    # Two-pass workflow: fast align over the whole assembly (optionally
                  # against a reduced --fast_database), then a sensitive re-alignment
-                 # restricted to unidentified insertion regions (much faster against
+                 # restricted to unidentified insertion regions, and with a reduced
+                 # --fast_database to identified ones and their host genes (much faster against
                  # large databases like TrEMBL; --fast_metadata names a differently named
                  # fast database, e.g. UniRef next to UniProt). Forwards an explicit subset of parse's
                  # options (declared once in alienist/cli_args.py); --threads is DIAMOND's,
