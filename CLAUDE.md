@@ -142,7 +142,8 @@ Per run, written to `<output>/<basename>.*`:
   damped by host assignment confidence; `region_*` weights in `STAT_PARAMS` are
   calibratable. Off with `--no_foreign_regions`; `--region_merge_gap` coalesces features.
   `--min_donor_identity` lets a divergent foreign organism (below `--expected_ident`) win
-  its range and appear here. A target-site duplication flanking a foreign insert adds a
+  its range and appear here; low values also admit distant homologues of host proteins
+  (figures in `docs/usage.md`), and `parse` warns when such an organism becomes the largest. A target-site duplication flanking a foreign insert adds a
   bounded corroboration bonus (`tsd` column; `region_tsd_bonus`) once the repeat is at
   least `tsd_min_length` bp (default 5; shorter repeats are common by chance)
 - `.ins.tsv` - identified foreign insertions with GC deviation + `tetra_zscore` (both
