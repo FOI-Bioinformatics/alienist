@@ -551,6 +551,9 @@ def build_indices(diamond_idx_hits, swissprot_data):
     ctg_diamond_idxs = defaultdict(set)
     for entry_idx, entry in diamond_idx_hits.items():
         ctg_diamond_idxs[entry['qname']].add(entry_idx)
+    # contigs in name order, which every per-contig output follows: first-seen order
+    # would make row order depend on DIAMOND's output order, which varies between runs
+    ctg_diamond_idxs = dict(sorted(ctg_diamond_idxs.items()))
 
     # sorted (qstart, qend, idx) per contig, for the bisect-driven overlap queries
     # during insertion identification
@@ -2183,8 +2186,9 @@ def write_calls(path, ctgs_organisms_assignments_data, diamond_idx_hits):
                     start, end = feat['content_start'], feat['content_end']
                     within = diamond_idx_hits[call['called_within']]['sID']
                     rows.append((start, [ctg,call_type,'reference',start,end,end-start+1,within]))
-            # sort by start coordinate and write
-            for _,row in sorted(rows,key=lambda x: x[0]):
+            # sort by start coordinate and write; the rest of the row breaks ties, so
+            # calls with one start are not left in alignment order
+            for _,row in sorted(rows,key=lambda x: (x[0], x[1][1:])):
                 nf.write('\t'.join(map(str,row))+'\n')
 
 

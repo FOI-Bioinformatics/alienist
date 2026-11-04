@@ -156,7 +156,8 @@ Per run, written to `<output>/<basename>.*`:
   needs `--query`), and a `codon_bias` (synonymous codon-usage distance of the insert
   vs the host genome, an HGT signal complementary to GC/tetranucleotide; needs `--query`)
 - `.query_conflicts.tsv` - contigs assigned to more than one family/genus
-- `.calls.tsv` - INS/DEL calls (short/large), sorted by start within each contig
+- `.calls.tsv` - INS/DEL calls (short/large), sorted by start within each contig; every
+  per-contig output lists contigs in name order, so outputs do not depend on alignment row order
 - `.calls_overview.tsv` - call counts
 - `.summary.txt` - human-readable run summary (dominant organisms, conflicts, ranked foreign insertions)
 - `.run_info.json` - provenance manifest: version, command, input SHA-256 checksums,
@@ -269,4 +270,5 @@ which is why insertion-detection cases hand-build the alignment.
   fixtures), `tests/test_properties.py` (hypothesis invariants of the pure stats; it
   samples randomly, so run several `--hypothesis-seed` values after a stats change),
   `tests/test_types.py` (declared dict shapes match their producers),
+  `tests/test_output_order.py` (outputs independent of alignment row order),
   `tests/test_benchmark_builder.py` (`tests/eval/build_region_benchmark.py`).
