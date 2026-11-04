@@ -7,6 +7,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- `classify` reports a non-host match below the best match: `nonhost_taxon`/`nonhost_bp`
+  in `.region_taxonomy.tsv`, `nucleotide_nonhost_taxon`/`nucleotide_nonhost_bp` in
+  `.foreign_regions.tsv` and a note in the report. A window that is mostly host DNA has
+  the host as its best match, so a foreign insert in it used to go unmentioned. The
+  columns are new in `.foreign_regions.tsv`, and scores and calls do not change. These
+  matches can rest on a single hash; see `docs/usage.md`.
 - `parse` warns, on the terminal and in `.summary.txt`, when the largest organism got
   most of its bases through a lowered `--min_donor_identity`. `docs/usage.md` and
   `--help` now describe what low values do, with figures from the example assembly.

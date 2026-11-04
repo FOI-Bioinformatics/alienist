@@ -316,9 +316,32 @@ organism's is `foreign`, the same genus is `host`, and a name with no recognisab
 genus is left blank. A phage or virus match is always `foreign`, since phage are
 named after their host (*Escherichia phage Lambda*). Two regions with the same
 sequence, in either orientation, are sketched once and share the result.
+
+The relation describes only the best match, and a window that is mostly host DNA
+has the host as its best match even when it holds a foreign insert. `nonhost_taxon`
+therefore names the largest later match that is foreign to the host, and `nonhost_bp`
+estimates the bases of all such matches together. Both are empty when the best match
+is itself foreign. They do not change the relation or the score, and they need
+checking before use, because they often rest on very little. With GTDB
+representatives (scaled=1000), 1000 bp is a single hash. Against GTDB R226, on the
+example assembly and random 20 kb windows:
+
+| Windows | Tested | With a non-host match |
+| --- | --- | --- |
+| Region holding the *E. coli* AmpC insert | 1 | 1 (*Leclercia*, 1000 bp) |
+| Region holding the *Bacillus* Cry insert | 1 | 0 |
+| Other flagged regions (no known insert) | 17 | 2 (*Geothrix*, 1000 bp each) |
+| Random *Francisella* | 5 | 0 |
+| Random *Salmonella* | 8 | 0 |
+
+The two *Geothrix* matches come from contig ends that share most of their sequence,
+so they are one signal rather than two, and they are as large as the AmpC match. A
+single-hash match therefore does not by itself show foreign DNA, and its absence does
+not show the region is free of it. These figures come from a small set of windows.
 `--sourmash_db` may be given once with several paths or repeated; every database is
-searched. `classify` writes the taxon and relation back into
-`<basename>.foreign_regions.tsv`, re-scores the regions it touched, and refreshes
+searched. `classify` writes the taxon, the relation and the non-host match back into
+`<basename>.foreign_regions.tsv` (`nucleotide_nonhost_taxon`, `nucleotide_nonhost_bp`),
+re-scores the regions it touched, and refreshes
 the foreign-region section of `<basename>.summary.txt` and the counts in
 `<basename>.run_info.json` to match. A later `parse` into the same folder removes
 the now-stale `.region_taxonomy.tsv`.

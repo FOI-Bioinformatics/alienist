@@ -517,13 +517,21 @@ def _conflicts_table(conflict_rows):
             f'<th>genera (bp)</th></tr></thead><tbody>{body}</tbody></table></div>')
 
 
+def _nonhost_cell(taxon, bp):
+    """A non-host match below a region's top match, with its estimated overlap."""
+    if not taxon:
+        return '<span class="muted">&ndash;</span>'
+    return f'{_esc(taxon)} <span class="muted">(~{_esc(bp)} bp)</span>'
+
+
 def _region_taxonomy_table(region_rows):
     """Nucleotide-layer (sourmash) classification of flagged regions."""
     classified = [r for r in region_rows if r.get('reason') == 'ok' and r.get('assigned_taxon')]
     if not classified:
         return ''
     classified.sort(key=lambda r: r.get('host_relation') != 'foreign')  # foreign first
-    cols = ['contig', 'region', 'length', 'source', 'assigned organism', 'containment', 'vs host']
+    cols = ['contig', 'region', 'length', 'source', 'assigned organism', 'containment', 'vs host',
+            'smaller non-host match']
     head = ''.join(f'<th>{_esc(c)}</th>' for c in cols)
     body = ''
     for r in classified:
@@ -538,6 +546,7 @@ def _region_taxonomy_table(region_rows):
             _esc(r.get('assigned_taxon', '')),
             _esc(r.get('f_match', '')),
             rel_cell,
+            _nonhost_cell(r.get('nonhost_taxon', ''), r.get('nonhost_bp', '')),
         ]
         body += '<tr>' + ''.join(f'<td>{c}</td>' for c in cells) + '</tr>'
     return (f'<h2>Foreign DNA by nucleotide layer</h2>'
@@ -589,6 +598,8 @@ def _foreign_regions_table(region_rows):
              else '<span class="muted">&ndash;</span>'),
             (f'{_esc(r.get("nucleotide_taxon", ""))} '
              f'<span class="muted">({_esc(r.get("nucleotide_relation", ""))})</span>'
+             + (f'<br>also {_nonhost_cell(r.get("nucleotide_nonhost_taxon", ""), r.get("nucleotide_nonhost_bp", ""))}'
+                if r.get('nucleotide_nonhost_taxon', '') else '')
              if r.get('nucleotide_taxon', '') else '<span class="muted">&ndash;</span>'),
             f'<b>{_fmt_pct(r.get("confidence"))}</b>',
         ]

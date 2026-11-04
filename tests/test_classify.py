@@ -465,3 +465,139 @@ def test_host_tokens_without_an_iteration_column(tmp_path):
     p = tmp_path / 'x.query.tsv'
     p.write_text('query\tname\tnumBP_uniq\nc1\tFrancisella tularensis\t100\nc2\tEscherichia coli\t50\n')
     assert classify._host_tokens(str(p)) == {'francisella'}
+
+# ---- non-host matches below the top match ----------------------------------
+
+# Real gather rows (GTDB R226 representatives) for the example's contig 018 window
+# holding the E. coli AmpC insert: the host tops the list and the insert is a smaller
+# match, one hash at the database's scaled=1000.
+_AMPC_WINDOW_CSV = (
+    'name,filename,f_match,unique_intersect_bp\n'
+    'GCF_000833475.1 Francisella tularensis subsp. tularensis,gtdb,0.003421,6000\n'
+    'GCF_006874705.1 Leclercia adecarboxylata,gtdb,0.000206,1000\n')
+
+
+def _matches(*rows):
+    return [{'name': name, 'f_match': 0.1, 'bp': bp} for name, bp in rows]
+
+
+def test_parse_matches_keeps_every_row_in_gather_order(tmp_path):
+    p = tmp_path / 'g.csv'
+    p.write_text(_AMPC_WINDOW_CSV)
+    got = classify._parse_matches(str(p))
+    assert [m['name'].split()[1] for m in got] == ['Francisella', 'Leclercia']
+    assert [m['bp'] for m in got] == [6000, 1000]
+
+
+def test_parse_matches_empty_csv_and_unnamed_signature(tmp_path):
+    p = tmp_path / 'g.csv'
+    p.write_text('')
+    assert classify._parse_matches(str(p)) == []
+    p.write_text('name,filename,f_match,unique_intersect_bp\n,/db/Bacillus_sp.fna,0.5,2000\n')
+    assert classify._parse_matches(str(p))[0]['name'] == 'Bacillus_sp'
+
+
+def test_nonhost_match_names_a_smaller_foreign_match():
+    m = _matches(('GCF_1.1 Francisella tularensis', 6000), ('GCF_2.1 Leclercia adecarboxylata', 1000))
+    assert classify.nonhost_match(m, {'francisella'}) == ('GCF_2.1 Leclercia adecarboxylata', 1000)
+
+
+def test_nonhost_match_sums_all_foreign_matches_and_skips_host_ones():
+    m = _matches(('Francisella tularensis', 15000), ('Escherichia coli', 3000),
+                 ('Francisella opportunistica', 2000), ('Kluyvera intermedia', 1000))
+    assert classify.nonhost_match(m, {'francisella'}) == ('Escherichia coli', 4000)
+
+
+@pytest.mark.parametrize('rows, host', [
+    ([('Francisella tularensis', 6000), ('Francisella opportunistica', 1000)], {'francisella'}),  # all host
+    ([('Escherichia coli', 6000), ('Klebsiella sp', 1000)], {'francisella'}),   # the top is already foreign
+    ([('Francisella tularensis', 6000)], {'francisella'}),                      # a single match
+    ([('Francisella tularensis', 6000), ('Escherichia coli', 1000)], set()),    # host unknown
+])
+def test_nonhost_match_is_empty_when_there_is_nothing_to_add(rows, host):
+    assert classify.nonhost_match(_matches(*rows), host) == ('', '')
+
+
+def test_nonhost_match_without_matches():
+    assert classify.nonhost_match(None, {'francisella'}) == ('', '')
+    assert classify.nonhost_match([], {'francisella'}) == ('', '')
+
+
+def test_nonhost_match_counts_a_phage_named_after_the_host():
+    m = _matches(('Escherichia coli K-12', 6000), ('Escherichia phage Lambda', 2000))
+    assert classify.nonhost_match(m, {'escherichia'}) == ('Escherichia phage Lambda', 2000)
+
+
+def _fr_row(header, **values):
+    return '\t'.join(str(values.get(c, '')) for c in header) + '\n'
+
+
+def test_nonhost_match_is_recorded_and_leaves_relation_and_score_alone(tmp_path):
+    from alienist import parse, regions as regions_module
+    header = parse.FOREIGN_REGION_COLUMNS
+    score, call, n_ev, _e = regions_module.score_region(None, 'high', 3.0, None, '', 'host', tsd=False)
+    fr = tmp_path / 'x.foreign_regions.tsv'
+    fr.write_text('\t'.join(header) + '\n' + _fr_row(
+        header, contig='ctg1', start=100, end=5000, length=4901, evidence_types='composition',
+        n_evidence=1, host_family='Francisellaceae', host_confidence='high', gc_z=3.0,
+        confidence=score, call=call))
+    results = [{'contig': 'ctg1', 'start': 100, 'end': 5000, 'reason': 'ok',
+                'assigned_taxon': 'Francisella tularensis', 'f_match': 0.003,
+                'matches': _matches(('Francisella tularensis', 6000), ('Leclercia adecarboxylata', 1000))}]
+    assert classify.backfill_foreign_regions(str(fr), results, {'francisella'}) == 1
+    got = list(__import__('csv').DictReader(open(fr), delimiter='\t'))[0]
+    assert got['nucleotide_taxon'] == 'Francisella tularensis'
+    assert got['nucleotide_relation'] == 'host'           # still the top match's relation
+    assert got['nucleotide_nonhost_taxon'] == 'Leclercia adecarboxylata'
+    assert got['nucleotide_nonhost_bp'] == '1000'
+    assert float(got['confidence']) == score and got['call'] == call
+    assert int(got['n_evidence']) == n_ev
+
+
+def test_backfill_tolerates_a_file_without_the_nonhost_columns(tmp_path):
+    from alienist import parse
+    header = [c for c in parse.FOREIGN_REGION_COLUMNS if 'nonhost' not in c]
+    fr = tmp_path / 'x.foreign_regions.tsv'
+    fr.write_text('\t'.join(header) + '\n' + _fr_row(
+        header, contig='ctg1', start=100, end=5000, gc_z=3.0, confidence=0.3, call='low'))
+    results = [{'contig': 'ctg1', 'start': 100, 'end': 5000, 'assigned_taxon': 'Francisella tularensis',
+                'f_match': 0.003, 'matches': _matches(('Francisella tularensis', 6000), ('Leclercia sp', 1000))}]
+    assert classify.backfill_foreign_regions(str(fr), results, {'francisella'}) == 1
+    assert fr.read_text().splitlines()[0].split('\t') == header
+
+
+def test_write_results_reports_the_nonhost_columns(tmp_path):
+    out = tmp_path / 'x.region_taxonomy.tsv'
+    classify.write_results(
+        [{'contig': 'c', 'start': 1, 'end': 9, 'length': 9, 'sources': 'comp', 'reason': 'ok',
+          'assigned_taxon': 'Francisella tularensis', 'f_match': 0.003,
+          'matches': _matches(('Francisella tularensis', 6000), ('Leclercia sp', 1000))},
+         {'contig': 'd', 'start': 1, 'end': 9, 'length': 9, 'sources': 'comp', 'reason': 'no_match',
+          'assigned_taxon': '', 'f_match': ''}],
+        {'francisella'}, str(out))
+    rows = list(__import__('csv').DictReader(open(out), delimiter='\t'))
+    assert (rows[0]['host_relation'], rows[0]['nonhost_taxon'], rows[0]['nonhost_bp']) == ('host', 'Leclercia sp', '1000')
+    assert (rows[1]['host_relation'], rows[1]['nonhost_taxon'], rows[1]['nonhost_bp']) == ('', '', '')
+
+
+@pytest.mark.skipif(not classify.sourmash_available(), reason='requires the sourmash CLI')
+def test_classify_reports_an_insert_in_a_mostly_host_window(tmp_path):
+    # the window is 80% host, so the host is the top match and the insert comes second
+    host, donor = _dna(120000, 11), _dna(80000, 12)
+    window = host[20000:32000] + donor[10000:13000] + host[32000:35000]
+    db = tmp_path / 'refdb.zip'
+    sigs = []
+    for ref, name in ((host, 'Escherichia coli HOST'), (donor, 'Bacillus subtilis DONOR')):
+        fa = tmp_path / (name.split()[0] + '.fa'); fa.write_text(f'>x\n{ref}\n')
+        sigs.append(str(fa) + '.sig')
+        subprocess.run(['sourmash', 'sketch', 'dna', '-p', 'k=31,scaled=200', str(fa),
+                        '--name', name, '-o', sigs[-1]], check=True, capture_output=True)
+    subprocess.run(['sourmash', 'sig', 'cat', *sigs, '-o', str(db)], check=True, capture_output=True)
+    results = classify.classify_regions([('ctg1', 1, len(window), 'comp')], {'ctg1': window},
+                                        str(db), scaled=200, min_len=2000)
+    r = results[0]
+    assert 'Escherichia' in r['assigned_taxon']
+    assert classify.is_foreign_to_host(r['assigned_taxon'], {'escherichia'}) == 'host'
+    taxon, bp = classify.nonhost_match(r['matches'], {'escherichia'})
+    assert 'Bacillus' in taxon
+    assert 1500 <= bp <= 4500          # about 3 kb, estimated from the sketch
