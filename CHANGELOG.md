@@ -10,6 +10,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `tests/eval/render_example_tables.py` regenerates the README's example tables from a
   real parse output, so they can be refreshed when the outputs change.
 
+### Changed
+- Per-contig outputs list contigs in name order rather than in the order they first
+  appear in the alignment, and `.calls.tsv` breaks ties at one start coordinate by the
+  rest of the row. Row order therefore no longer depends on DIAMOND's output order, so
+  repeated runs of one input give byte-identical files. The content of the rows is
+  unchanged; only their order differs from earlier versions.
+
 ## [1.10.1] - 2026-11-04
 
 ### Fixed
