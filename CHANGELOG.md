@@ -20,6 +20,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   real parse output, so they can be refreshed when the outputs change.
 
 ### Fixed
+- Retired NCBI taxids resolve to their replacements. `download taxdump` now extracts
+  `merged.dmp`, and `parse --taxdump` and `uniref_metadata --taxdump` read it when
+  present. An existing taxdump directory without the file behaves as before.
 - `screen` with a reduced `--fast_database` names an insertion's donor from the full
   database. It used to keep the cluster representative: on the example assembly
   `AMPC_YEREN` at 57% identity instead of `AMPC_ECOLI` at 100%. The sensitive pass now

@@ -32,7 +32,9 @@ alienist download gtdb     -o ~/alienist_db          # sourmash DB, no build nee
   sits above the family (common in UniRef50) gets an unresolved family, which is
   compared through the lineages: it differs from the host when the lineages diverge,
   and not when one is an ancestor of the other or no lineage is known.
-- `taxdump`: extract `nodes.dmp` and `names.dmp` into `<output>/taxdump`.
+- `taxdump`: extract `nodes.dmp`, `names.dmp` and `merged.dmp` into `<output>/taxdump`.
+  `merged.dmp` maps retired taxids to their replacements. It is optional when you
+  supply your own directory, but without it a retired taxid stays unresolved.
 - `gtdb` / `ncbi-viruses`: these are already sourmash databases; nothing is built.
 
 An already-present file is skipped (after a size check against its own
