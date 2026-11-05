@@ -28,6 +28,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `classify` takes the host genus from each contig's first assignment. With a low
   `--min_donor_identity` the largest organism could be a distant relative, and host
   matches were then labelled `foreign` and given the nucleotide bonus.
+- `classify` exits 1 when `--input`/`--basename` match no parse output. A mistyped
+  basename used to exit 0 with a warning that no regions were found, and that warning
+  named the deprecated `--composition_scan`.
+- `classify` reports a damaged or incomplete sourmash database as unreadable and names
+  it. It used to print a traceback and suggest a `--ksize`/`--scaled` mismatch.
+- The report's nucleotide-layer column labelled "containment" is now "fraction of
+  reference", which is what it shows (`f_match`).
 
 ### Changed
 - Per-contig outputs list contigs in name order rather than in the order they first

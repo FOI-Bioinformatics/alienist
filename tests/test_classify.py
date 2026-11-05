@@ -601,3 +601,50 @@ def test_classify_reports_an_insert_in_a_mostly_host_window(tmp_path):
     taxon, bp = classify.nonhost_match(r['matches'], {'escherichia'})
     assert 'Bacillus' in taxon
     assert 1500 <= bp <= 4500          # about 3 kb, estimated from the sketch
+
+
+def test_classify_main_errors_when_no_parse_output_exists(tmp_path, monkeypatch):
+    # a mistyped basename used to exit 0 with a "no regions" warning
+    indir, genome, _ = _classify_inputs(tmp_path)
+    db = tmp_path / 'db.zip'; db.write_text('x')
+    monkeypatch.setattr(classify, 'sourmash_available', lambda: True)
+    assert classify.main(['-i', indir, '-b', 'mistyped', '-q', genome, '--sourmash_db', str(db)]) == 1
+
+
+def test_no_regions_warning_does_not_name_the_deprecated_option(tmp_path, monkeypatch):
+    import logging
+    indir, genome, _ = _classify_inputs(tmp_path, with_regions=False)
+    db = tmp_path / 'db.zip'; db.write_text('x')
+    monkeypatch.setattr(classify, 'sourmash_available', lambda: True)
+    with caplog_records(logging.WARNING) as records:
+        classify.main(['-i', indir, '-b', 'x', '-q', genome, '--sourmash_db', str(db)])
+    assert not any('--composition_scan' in r for r in records)
+
+
+@pytest.mark.skipif(not classify.sourmash_available(), reason='requires the sourmash CLI')
+@pytest.mark.parametrize('db_name', ['damaged.zip', 'damaged.sig'])
+def test_unreadable_database_is_reported_as_unreadable(tmp_path, db_name):
+    # real sourmash: a .zip raises a traceback, a .sig reports a read error. The
+    # message used to suggest a --ksize/--scaled mismatch for both.
+    db = tmp_path / db_name
+    db.write_bytes(b'not a sourmash database\n' * 50)
+    region = ('ctg', 1, 2000, 'ins')
+    rng = random.Random(3)
+    seq = ''.join(rng.choice('ACGT') for _ in range(2000))
+    with pytest.raises(RuntimeError) as exc:
+        classify.classify_regions([region], {'ctg': seq}, [str(db)])
+    message = str(exc.value)
+    assert 'could not read the database' in message and db_name in message
+    assert '--ksize' not in message and 'Traceback' not in message and '\x1b' not in message
+
+
+@pytest.mark.skipif(not classify.sourmash_available(), reason='requires the sourmash CLI')
+def test_ksize_mismatch_still_points_at_the_parameters(tmp_path):
+    rng = random.Random(4)
+    seq = ''.join(rng.choice('ACGT') for _ in range(5000))
+    fasta = tmp_path / 'g.fasta'; fasta.write_text(f'>g\n{seq}\n')
+    db = tmp_path / 'g.zip'
+    subprocess.run(['sourmash', 'sketch', 'dna', '-p', 'k=21,scaled=100', str(fasta), '-o', str(db)],
+                   check=True, capture_output=True)
+    with pytest.raises(RuntimeError, match='--ksize'):
+        classify.classify_regions([('g', 1, 2000, 'ins')], {'g': seq}, [str(db)], ksize=31, scaled=100)

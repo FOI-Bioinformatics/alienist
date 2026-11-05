@@ -179,7 +179,8 @@ Per run, written to `<output>/<basename>.*`:
   (`--composition_background local`, `--composition_informative`, `--composition_score
   dias`) is available; defaults reproduce the whole-contig behaviour.
 - `.region_taxonomy.tsv` - only with `alienist classify` (or `screen --sourmash_db`):
-  per-flagged-region sourmash best-match organism, containment, and a `host_relation`
+  per-flagged-region sourmash best-match organism, the fraction of that reference
+  matched (`f_match`), and a `host_relation`
   (foreign/host) flag - the nucleotide identity for foreign DNA with no protein hit.
   The relation compares the match's genus (first name token that is not an
   accession, a rank/qualifier word or a viral word) with the dominant organism's;
