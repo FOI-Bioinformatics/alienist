@@ -36,6 +36,7 @@ import argparse
 import csv
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -98,6 +99,10 @@ def sourmash_available():
     return shutil.which('sourmash') is not None
 
 
+_ANSI_ERASE = re.compile(r'\x1b\[[0-9;]*K')
+_UNREADABLE_DB_MARKERS = ('Invalid Zip archive', 'Error while reading signatures')
+
+
 def _parse_matches(csv_path):
     """Matches from a sourmash gather/multigather CSV, in gather's order (largest
     remaining overlap first): [{name, f_match, bp}, ...]. `bp` is the overlap not
@@ -122,7 +127,24 @@ def _parse_matches(csv_path):
 
 def _stderr_tail(text, n=20):
     """Last n lines of a captured stderr, for error reporting."""
-    return '\n'.join((text or '').strip().splitlines()[-n:])
+    # sourmash clears its progress line with an ANSI erase, also when not on a terminal
+    return '\n'.join(_ANSI_ERASE.sub('', text or '').strip().splitlines()[-n:])
+
+
+def _multigather_failure(returncode, stderr, ksize, scaled):
+    """The error message for a failed multigather. A database that cannot be read
+    is reported as that: sourmash raises a traceback for a truncated .zip, and the
+    parameter hint would point away from the cause."""
+    tail = _stderr_tail(stderr)
+    if any(marker in stderr for marker in _UNREADABLE_DB_MARKERS):
+        loading = re.findall(r"loading from '([^']+)'", stderr)
+        which = f' {loading[-1]}' if loading else ''
+        return (f'sourmash could not read the database{which} (exit {returncode}); the file '
+                f'may be damaged or an incomplete download:\n{tail.splitlines()[-1]}')
+    # the other common cause is a --ksize/--scaled mismatch against the database
+    return (f'sourmash multigather failed (exit {returncode}); check that --ksize '
+            f'(here {ksize}) and --scaled (here {scaled}) are compatible with the '
+            f'database(s):\n{tail}')
 
 
 def _sig_md5_to_name(sig_path):
@@ -219,11 +241,7 @@ def classify_regions(regions, query_index, dbs, ksize=31, scaled=200, min_len=0)
             r = subprocess.run(['sourmash', 'multigather', '--query', sig, '--db'] + dbs +
                                ['--threshold-bp', '0', '-U'], cwd=workdir, capture_output=True, text=True)
             if r.returncode != 0:
-                # the common cause is a --ksize/--scaled mismatch against the database
-                raise RuntimeError(
-                    f'sourmash multigather failed (exit {r.returncode}); check that --ksize '
-                    f'(here {ksize}) and --scaled (here {scaled}) are compatible with the '
-                    f'database(s):\n{_stderr_tail(r.stderr)}')
+                raise RuntimeError(_multigather_failure(r.returncode, r.stderr, ksize, scaled))
             matched = {}
             for fn in os.listdir(workdir):
                 if not fn.endswith('.csv'):
@@ -521,10 +539,16 @@ def main(argv=None):
     args.sourmash_db = [os.path.abspath(d) for d in args.sourmash_db]
 
     base = os.path.join(args.input, args.basename)
+    # a mistyped --input or --basename finds no file at all, which is different from
+    # a run that flagged nothing, and used to exit 0 as if it were
+    if not any(os.path.exists(base + suffix) for suffix in
+               ('.query.tsv', '.ins_regions.tsv', '.composition.tsv')):
+        log.error(f'no parse outputs found for {base}.*; check --input and --basename')
+        return 1
     regions = read_ins_regions(base + '.ins_regions.tsv') + read_anomalous_windows(base + '.composition.tsv')
     if not regions:
         log.warning('No regions of interest found (.ins_regions.tsv / anomalous .composition.tsv). '
-                    'Run parse with --emit_ins_regions and/or --composition_scan first.')
+                    'They need parse with --emit_ins_regions, or with --query for the composition scan.')
         return 0
     merged = merge_regions(regions, gap=args.merge_gap)
     log.info(f'{len(regions)} ROI(s) -> {len(merged)} merged region(s) to classify')

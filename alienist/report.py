@@ -530,7 +530,7 @@ def _region_taxonomy_table(region_rows):
     if not classified:
         return ''
     classified.sort(key=lambda r: r.get('host_relation') != 'foreign')  # foreign first
-    cols = ['contig', 'region', 'length', 'source', 'assigned organism', 'containment', 'vs host',
+    cols = ['contig', 'region', 'length', 'source', 'assigned organism', 'fraction of reference', 'vs host',
             'smaller non-host match']
     head = ''.join(f'<th>{_esc(c)}</th>' for c in cols)
     body = ''
