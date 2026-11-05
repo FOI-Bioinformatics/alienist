@@ -311,6 +311,21 @@ forwards `--min_region_len`, `--merge_gap`, `--scaled` and `--ksize` to it; the
 default minimum skips most single-gene insertions, so lower it there to classify
 them.
 
+Plan for the cost of a large database, since `sourmash multigather` searches it once
+per region on a single thread. Against GTDB R226 representatives (3.6 GB), on an
+Apple M3 Pro laptop:
+
+| Run | Regions | Time | Per region | Peak memory |
+|---|---|---|---|---|
+| Example assembly, `classify` | 19 | 49 min | 2.6 min | 5.2 GB |
+| Control windows, `multigather` alone at low priority | 31 | 105 min | 3.4 min | not measured |
+
+These are two runs on one machine, so treat them as an indication. The NCBI-viruses
+database was not measured. The number of merged regions is logged at the start of a
+run, and a genome with many anomalous windows can have far more than the example:
+the *Salmonella* LT2 benchmark case has 49. To reduce the count, raise `--merge_gap`
+or `--min_region_len`.
+
 Each classified region gets a `host_relation`. The best match's genus is the first
 word of its name that is not an accession, a rank or qualifier word (`subsp.`,
 `strain`, `serovar`, ...) or a viral word; a different genus from the dominant

@@ -16,6 +16,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `parse` warns, on the terminal and in `.summary.txt`, when the largest organism got
   most of its bases through a lowered `--min_donor_identity`. `docs/usage.md` and
   `--help` now describe what low values do, with figures from the example assembly.
+- `docs/usage.md` gives the measured cost of `classify` against GTDB R226
+  representatives: about 2.5-3.5 minutes per region and 5 GB of memory.
 - `tests/eval/render_example_tables.py` regenerates the README's example tables from a
   real parse output, so they can be refreshed when the outputs change.
 
