@@ -253,6 +253,9 @@ def test_report_includes_region_taxonomy(tmp_path):
     assert 'Foreign DNA by nucleotide layer' in page
     assert 'Bacillus subtilis DONOR' in page
     assert 'Nucleotide layer' in page  # glossary entry
+    # f_match is the fraction of the reference, not containment of the region
+    assert '<th>fraction of reference</th>' in page
+    assert '<th>containment</th>' not in page
 
 
 def test_report_handles_no_insertions(tmp_path):
