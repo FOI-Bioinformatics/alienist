@@ -511,3 +511,20 @@ def test_sensitive_rows_inside_the_insert_are_kept_and_flank_repeats_dropped(tmp
                 row('c1', 'sp|P2|DONOR', 2000, 3500)]        # the donor
     kept = screen_mod._drop_fast_pass_duplicates(str(p1), remapped, [('c1', 2000, 3500)])
     assert [r[1] for r in kept] == ['UniRef90_HOST', 'sp|P2|DONOR']
+
+
+@pytest.mark.parametrize('extra, expect_hint', [
+    (['--fast_database', 'FAST'], True),
+    (['--fast_database', 'FAST', '--fast_metadata', 'META'], False),
+    ([], False),
+])
+def test_failed_fast_pass_parse_hints_at_fast_metadata(tmp_path, monkeypatch, caplog, extra, expect_hint):
+    # the hint is only for a fast database parsed with the main metadata
+    q, d, s, out = _screen_inputs(tmp_path)
+    (tmp_path / 'fast.dmnd').write_text('x'); (tmp_path / 'fast.tsv').write_text('x')
+    extra = [{'FAST': str(tmp_path / 'fast.dmnd'), 'META': str(tmp_path / 'fast.tsv')}.get(a, a) for a in extra]
+    monkeypatch.setattr(screen_mod, '_run_module', lambda m, a: _Fake(1 if m == 'parse' else 0))
+    with caplog.at_level('ERROR'):
+        rc = screen_mod.main(['-q', str(q), '-d', str(d), '-s', str(s), '-o', str(out)] + extra)
+    assert rc == 1
+    assert ('needs --fast_metadata' in caplog.text) is expect_hint

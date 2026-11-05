@@ -20,6 +20,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   real parse output, so they can be refreshed when the outputs change.
 
 ### Fixed
+- The error when no alignment subject matches the metadata now names the usual cause,
+  metadata for a different database, and the options that address it. `screen` with a
+  differently named `--fast_database` adds a hint to use `--fast_metadata`. Both used
+  to suggest only `--do_not_split_id`, which does not help in that case.
 - `screen` with a reduced `--fast_database` names an insertion's donor from the full
   database. It used to keep the cluster representative: on the example assembly
   `AMPC_YEREN` at 57% identity instead of `AMPC_ECOLI` at 100%. The sensitive pass now
