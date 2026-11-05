@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-11-05
+
 ### Added
 - `classify` reports a non-host match below the best match: `nonhost_taxon`/`nonhost_bp`
   in `.region_taxonomy.tsv`, `nucleotide_nonhost_taxon`/`nucleotide_nonhost_bp` in
@@ -1108,7 +1110,8 @@ findings were fixed across seven staged changes.
   `alienist` Python package replace the former names, with no backward-compatible
   aliases retained.
 
-[Unreleased]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.10.1...HEAD
+[Unreleased]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.11.0...HEAD
+[1.11.0]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.10.1...v1.11.0
 [1.10.1]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.10.0...v1.10.1
 [1.10.0]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.9.0...v1.10.0
 [1.9.0]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.8.0...v1.9.0
