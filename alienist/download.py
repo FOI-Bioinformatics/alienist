@@ -13,7 +13,7 @@ By default it downloads the raw files only and prints the next command. With
   - uniref90 / uniref50: build the DIAMOND database (.dmnd) and the TSV metadata
     (needs an NCBI taxdump; one is fetched automatically when --taxdump is not
     supplied)
-  - taxdump            : extract nodes.dmp / names.dmp
+  - taxdump            : extract nodes.dmp / names.dmp / merged.dmp
   - gtdb / ncbi-viruses: already usable sourmash databases; nothing to build
 
 Downloads are resumable. When curl or wget is on PATH they are used (their
@@ -103,7 +103,7 @@ DATASETS = {
         'build': 'uniref',
     },
     'taxdump': {
-        'description': 'NCBI taxonomy dump (nodes.dmp + names.dmp) for rank-aware calls (~60 MB)',
+        'description': 'NCBI taxonomy dump (nodes.dmp + names.dmp + merged.dmp) for rank-aware calls (~60 MB)',
         'files': [(_TAXDUMP_URL, 'taxdump.tar.gz')],
         'build': 'taxdump',
     },
@@ -449,11 +449,11 @@ def _write_download_provenance(url, dest, remote=None):
 # ---- building --------------------------------------------------------------
 
 def _extract_taxdump(tarball, outdir):
-    """Extract nodes.dmp/names.dmp from a taxdump.tar.gz into <outdir>/taxdump."""
+    """Extract nodes.dmp/names.dmp/merged.dmp from a taxdump.tar.gz into <outdir>/taxdump."""
     dest = os.path.join(outdir, 'taxdump')
     os.makedirs(dest, exist_ok=True)
     with tarfile.open(tarball, 'r:gz') as tf:
-        members = [m for m in tf.getmembers() if os.path.basename(m.name) in ('nodes.dmp', 'names.dmp')]
+        members = [m for m in tf.getmembers() if os.path.basename(m.name) in ('nodes.dmp', 'names.dmp', 'merged.dmp')]
         for m in members:
             m.name = os.path.basename(m.name)  # flatten; avoid path traversal
             tf.extract(m, dest, filter='data')

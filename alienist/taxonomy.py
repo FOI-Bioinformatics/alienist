@@ -4,7 +4,7 @@
 Alienist's default family/genus assignment is positional (lineage[-2]/lineage[-1]),
 which is fast and needs no extra files but can land on the wrong taxonomic rank
 when a lineage is unusually deep or shallow. When an NCBI taxdump directory
-(nodes.dmp + names.dmp) is supplied, this module resolves true ranks so that
+(nodes.dmp + names.dmp, and merged.dmp for retired taxids) is supplied, this module resolves true ranks so that
 "family" and "genus" mean the family and genus, and a foreign call can be graded
 by how far two taxa diverge (same genus .. cross-family .. cross-kingdom).
 
@@ -35,7 +35,10 @@ class Taxonomy:
     # --- construction ---------------------------------------------------
     @classmethod
     def load(cls, taxdump_dir):
-        """Load nodes.dmp (taxid, parent, rank) and names.dmp (scientific name)."""
+        """Load nodes.dmp (taxid, parent, rank) and names.dmp (scientific name), and
+        merged.dmp when present. A retired taxid becomes a child of its replacement
+        with no rank or name of its own, so every lookup walks through to the current
+        node; without merged.dmp a retired taxid stays unknown."""
         nodes_path = os.path.join(taxdump_dir, 'nodes.dmp')
         names_path = os.path.join(taxdump_dir, 'names.dmp')
         if not (os.path.exists(nodes_path) and os.path.exists(names_path)):
@@ -60,6 +63,15 @@ class Taxonomy:
                 # fields: tax_id, name_txt, unique_name, name_class
                 if len(fields) >= 4 and fields[3] == 'scientific name':
                     names[int(fields[0])] = fields[1]
+
+        merged_path = os.path.join(taxdump_dir, 'merged.dmp')
+        if os.path.exists(merged_path):
+            with open(merged_path) as fo:
+                for line in fo:
+                    fields = [f.strip() for f in line.split('|')]
+                    # fields: old_tax_id, new_tax_id
+                    if len(fields) >= 2 and fields[0] and fields[1]:
+                        parent.setdefault(int(fields[0]), int(fields[1]))
         return cls(parent, rank, names)
 
     # --- lookups --------------------------------------------------------

@@ -53,7 +53,7 @@ By default only the raw files are downloaded and the next command is printed. Wi
 | `swissprot` | UniProtKB/Swiss-Prot (reviewed) | DIAMOND `.dmnd` + SQLite `.sql` |
 | `trembl` | UniProtKB/TrEMBL (unreviewed, very large) | DIAMOND `.dmnd` + SQLite `.sql` |
 | `uniref90` / `uniref50` | UniRef clustered sequences | DIAMOND `.dmnd` + TSV metadata (taxdump auto-fetched) |
-| `taxdump` | NCBI taxonomy dump | extracted `nodes.dmp` / `names.dmp` |
+| `taxdump` | NCBI taxonomy dump | extracted `nodes.dmp` / `names.dmp` / `merged.dmp` |
 | `gtdb` | GTDB R226 sourmash database | already usable by `classify` |
 | `ncbi-viruses` | NCBI viruses sourmash database | already usable by `classify` |
 
@@ -134,7 +134,7 @@ Per run, written to `<output>/<basename>.*`:
 
 ## Optional analyses
 
-- `--taxdump <dir>` (an NCBI taxdump directory with `nodes.dmp`/`names.dmp`)
+- `--taxdump <dir>` (an NCBI taxdump directory with `nodes.dmp`/`names.dmp`, and `merged.dmp` to follow retired taxids)
   resolves family/genus by true taxonomic rank and grades each foreign call by how
   far the donor and host diverge (`divergence_rank`, `foreign_call` =
   foreign/suspect/native). Without it, family/genus fall back to the positional
