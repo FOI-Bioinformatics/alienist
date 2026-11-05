@@ -22,6 +22,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   real parse output, so they can be refreshed when the outputs change.
 
 ### Fixed
+- The error when no alignment subject matches the metadata now names the usual cause,
+  metadata for a different database, and the options that address it. `screen` with a
+  differently named `--fast_database` adds a hint to use `--fast_metadata`. Both used
+  to suggest only `--do_not_split_id`, which does not help in that case.
 - Retired NCBI taxids resolve to their replacements. `download taxdump` now extracts
   `merged.dmp`, and `parse --taxdump` and `uniref_metadata --taxdump` read it when
   present. An existing taxdump directory without the file behaves as before.

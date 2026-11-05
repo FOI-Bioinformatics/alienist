@@ -2414,14 +2414,17 @@ def main(argv=None):
     # Check that number of ids to import equals to the number returned (i.e. does the SQL query truncate on very long "swissprot_ids_to_import" lists?).
     # This is not fatal: alignment hits to IDs absent from the metadata are skipped during
     # parsing (counted as num_not_in_DB), which is expected with a metadata release that
-    # differs slightly from the alignment database. A full mismatch usually means a header
-    # split issue (try --do_not_split_id), so warn loudly but continue with what we have.
+    # differs slightly from the alignment database. A full mismatch usually means the
+    # metadata describes another database, or a header split issue, so warn loudly but
+    # continue with what we have.
     if not len(swissprot_ids_to_import) == len(swissprot_data):
         n_missing = len(swissprot_ids_to_import) - len(swissprot_data)
         print(f'WARNING: {n_missing} of {len(swissprot_ids_to_import)} alignment subject ID(s) '
               f'were not found in the metadata (returned N={len(swissprot_data)}); those hits '
-              f'will be skipped. If ALL are missing and your custom .faa headers contain "|" '
-              f'signs, re-run with --do_not_split_id.')
+              f'will be skipped. If ALL are missing, the metadata probably describes a '
+              f'different database from the alignment (a UniRef database needs its own '
+              f'metadata: --extra_metadata here, --fast_metadata with screen), or custom .faa '
+              f'headers contain "|" signs (re-run with --do_not_split_id).')
         if len(swissprot_data) == 0:
             print('ERROR: no alignment subject IDs matched the metadata; nothing to analyse.')
             return 1

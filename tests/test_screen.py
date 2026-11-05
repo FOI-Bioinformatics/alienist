@@ -215,6 +215,7 @@ def test_screen_with_a_differently_named_fast_database_and_fast_metadata(tmp_pat
     r = _run_screen(contig, full_db, meta, os.path.join(work, 'without'),
                     extra=['--fast_database', fast_db])
     assert r.returncode != 0
+    assert '--fast_metadata' in r.stdout + r.stderr
 
     outdir = os.path.join(work, 'with')
     r = _run_screen(contig, full_db, meta, outdir,

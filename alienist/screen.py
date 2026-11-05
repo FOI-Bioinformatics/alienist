@@ -514,6 +514,10 @@ def _run_pipeline(args, fast_database, workdir):
     rc = _run_module('parse', pass1_parse_args(args, pass1_blast, pass1_parse_dir)).returncode
     if rc != 0:
         log.error('Parsing of the fast pass failed')
+        if args.fast_database and not args.fast_metadata:
+            log.error('If no subject IDs matched the metadata above: the fast pass is parsed '
+                      'with --metadata, so a --fast_database that names proteins differently '
+                      '(e.g. UniRef) needs --fast_metadata')
         return rc
 
     ### Pass 2: sensitive re-alignment of insertion regions (best-effort enhancement)
