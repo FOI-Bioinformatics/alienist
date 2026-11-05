@@ -17,7 +17,8 @@ merging raises k-mer support and classification confidence).
 
 sourmash is an optional dependency: install with `pip install "alienist[classify]"`.
 One or more reference databases are supplied with --sourmash_db; gather searches them
-together and picks the best match. The output is <basename>.region_taxonomy.tsv. A
+together and picks the best match. A large database is slow: GTDB R226 representatives
+took about 2.5-3.5 min per region and 5 GB of memory (docs/usage.md). The output is <basename>.region_taxonomy.tsv. A
 region whose best match is a non-host taxon is flagged as a nucleotide-evidence foreign
 call; a smaller non-host match below a host best match is reported but not scored.
 
