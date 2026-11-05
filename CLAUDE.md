@@ -180,12 +180,14 @@ Per run, written to `<output>/<basename>.*`:
   dias`) is available; defaults reproduce the whole-contig behaviour.
 - `.region_taxonomy.tsv` - only with `alienist classify` (or `screen --sourmash_db`):
   per-flagged-region sourmash best-match organism, the fraction of that reference
-  matched (`f_match`), and a `host_relation`
-  (foreign/host) flag - the nucleotide identity for foreign DNA with no protein hit.
+  matched (`f_match`), the shared bases (`match_bp`), and a `host_relation`
+  (foreign/weak/host) flag - the nucleotide identity for foreign DNA with no protein hit.
   The relation compares the match's genus (first name token that is not an
   accession, a rank/qualifier word or a viral word) with the dominant organism's;
   a phage/virus match is always foreign (phage are named after their host); a
-  name with no recognisable genus is blank. `nonhost_taxon`/`nonhost_bp` report a
+  name with no recognisable genus is blank; a foreign match sharing less than
+  `--min_foreign_bp` (default 3000) is `weak`, with no score bonus, and `classify` warns
+  when no region matched the host genus. `nonhost_taxon`/`nonhost_bp` report a
   smaller non-host match below a best match that is not foreign; it can rest on one
   hash, so it does not affect the relation or the score. Regions with identical sequence are
   sketched once (sourmash names outputs by md5).

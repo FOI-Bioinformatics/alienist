@@ -93,7 +93,7 @@ def score_region(tax_distance, host_confidence, gc_z, tetra_z, mobility,
                      compositional anomaly with no corroboration is a weak signal.
     Corroborating signals (bounded additive bonuses; cannot reach a high call alone):
       - mobility:            a mobility gene / element overlaps the region (truthy).
-      - nucleotide_relation: 'foreign' (bonus), 'host' or '' (none) from the sourmash layer.
+      - nucleotide_relation: 'foreign' (bonus), 'weak', 'host' or '' (none) from the sourmash layer.
       - tsd:                 a target-site duplication flanks the region (truthy), the
                              structural hallmark of transposon/IS integration.
 
