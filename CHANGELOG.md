@@ -16,6 +16,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `parse` warns, on the terminal and in `.summary.txt`, when the largest organism got
   most of its bases through a lowered `--min_donor_identity`. `docs/usage.md` and
   `--help` now describe what low values do, with figures from the example assembly.
+- `docs/usage.md` gives the measured cost of `classify` against GTDB R226
+  representatives: about 2.5-3.5 minutes per region and 5 GB of memory.
 - `tests/eval/render_example_tables.py` regenerates the README's example tables from a
   real parse output, so they can be refreshed when the outputs change.
 
@@ -24,6 +26,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   metadata for a different database, and the options that address it. `screen` with a
   differently named `--fast_database` adds a hint to use `--fast_metadata`. Both used
   to suggest only `--do_not_split_id`, which does not help in that case.
+- Retired NCBI taxids resolve to their replacements. `download taxdump` now extracts
+  `merged.dmp`, and `parse --taxdump` and `uniref_metadata --taxdump` read it when
+  present. An existing taxdump directory without the file behaves as before.
 - `screen` with a reduced `--fast_database` names an insertion's donor from the full
   database. It used to keep the cluster representative: on the example assembly
   `AMPC_YEREN` at 57% identity instead of `AMPC_ECOLI` at 100%. The sensitive pass now

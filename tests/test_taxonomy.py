@@ -83,3 +83,37 @@ def test_rank_at_least_as_coarse():
     assert tx.rank_at_least_as_coarse('genus', 'family') is False
     assert tx.rank_at_least_as_coarse('same', 'family') is False
     assert tx.rank_at_least_as_coarse(None, 'family') is False
+
+
+def _load_with_merged(tmp_path, merged='99999\t|\t562\t|\n'):
+    write_taxdump(str(tmp_path), _NODES)
+    (tmp_path / 'merged.dmp').write_text(merged)
+    return tx.Taxonomy.load(str(tmp_path))
+
+
+def test_retired_taxid_resolves_like_its_replacement(tmp_path):
+    t = _load_with_merged(tmp_path)
+    assert t.name_at_rank(99999, 'genus') == 'Escherichia'
+    assert t.lineage_names(99999) == t.lineage_names(562)
+    assert t.lineage_names(99999, drop_species=True) == t.lineage_names(562, drop_species=True)
+    assert t.divergence_rank(99999, 573) == t.divergence_rank(562, 573) == 'genus'
+    assert t.divergence_rank(99999, 562) == 'same'
+    assert t.lca_taxid([99999, 573]) == 543
+    assert t.common_rank([99999]) == 'species'
+
+
+def test_retired_taxid_is_unknown_without_merged_dmp(tmp_path):
+    t = _load(tmp_path)
+    assert t.lineage_names(99999) == []
+    assert t.divergence_rank(99999, 562) is None
+
+
+def test_merged_dmp_does_not_override_a_current_node(tmp_path):
+    t = _load_with_merged(tmp_path, merged='573\t|\t562\t|\n\n')
+    assert t.name_at_rank(573, 'genus') == 'Klebsiella'
+
+
+def test_merged_taxid_with_an_absent_replacement_is_harmless(tmp_path):
+    t = _load_with_merged(tmp_path, merged='99999\t|\t88888\t|\n')
+    assert t.lineage_names(99999) == []
+    assert t.name_at_rank(99999, 'genus') is None

@@ -32,7 +32,9 @@ alienist download gtdb     -o ~/alienist_db          # sourmash DB, no build nee
   sits above the family (common in UniRef50) gets an unresolved family, which is
   compared through the lineages: it differs from the host when the lineages diverge,
   and not when one is an ancestor of the other or no lineage is known.
-- `taxdump`: extract `nodes.dmp` and `names.dmp` into `<output>/taxdump`.
+- `taxdump`: extract `nodes.dmp`, `names.dmp` and `merged.dmp` into `<output>/taxdump`.
+  `merged.dmp` maps retired taxids to their replacements. It is optional when you
+  supply your own directory, but without it a retired taxid stays unresolved.
 - `gtdb` / `ncbi-viruses`: these are already sourmash databases; nothing is built.
 
 An already-present file is skipped (after a size check against its own
@@ -308,6 +310,21 @@ Keep the query `--scaled` at or below the smallest database's scaled value (use
 forwards `--min_region_len`, `--merge_gap`, `--scaled` and `--ksize` to it; the
 default minimum skips most single-gene insertions, so lower it there to classify
 them.
+
+Plan for the cost of a large database, since `sourmash multigather` searches it once
+per region on a single thread. Against GTDB R226 representatives (3.6 GB), on an
+Apple M3 Pro laptop:
+
+| Run | Regions | Time | Per region | Peak memory |
+|---|---|---|---|---|
+| Example assembly, `classify` | 19 | 49 min | 2.6 min | 5.2 GB |
+| Control windows, `multigather` alone at low priority | 31 | 105 min | 3.4 min | not measured |
+
+These are two runs on one machine, so treat them as an indication. The NCBI-viruses
+database was not measured. The number of merged regions is logged at the start of a
+run, and a genome with many anomalous windows can have far more than the example:
+the *Salmonella* LT2 benchmark case has 49. To reduce the count, raise `--merge_gap`
+or `--min_region_len`.
 
 Each classified region gets a `host_relation`. The best match's genus is the first
 word of its name that is not an accession, a rank or qualifier word (`subsp.`,

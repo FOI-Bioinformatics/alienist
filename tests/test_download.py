@@ -285,17 +285,18 @@ def test_expected_checksum_mismatch_is_an_error_and_leaves_no_file(server, tmp_p
     assert dest.read_bytes() == PAYLOAD
 
 
-def test_extract_taxdump_flattens_paths_and_keeps_only_the_two_files(tmp_path):
+def test_extract_taxdump_flattens_paths_and_keeps_only_the_taxonomy_files(tmp_path):
     import io, tarfile
     tb = tmp_path / 'taxdump.tar.gz'
     with tarfile.open(tb, 'w:gz') as tf:
         for name, data in (('nodes.dmp', b'1\t|\t1\t|\tno rank\t|\n'),
                            ('sub/dir/names.dmp', b'1\t|\troot\t|\t\t|\tscientific name\t|\n'),
+                           ('merged.dmp', b'9\t|\t1\t|\n'),
                            ('../evil.dmp', b'x'), ('readme.txt', b'x')):
             info = tarfile.TarInfo(name); info.size = len(data)
             tf.addfile(info, io.BytesIO(data))
     dest = dl._extract_taxdump(str(tb), str(tmp_path))
-    assert sorted(os.listdir(dest)) == ['names.dmp', 'nodes.dmp']
+    assert sorted(os.listdir(dest)) == ['merged.dmp', 'names.dmp', 'nodes.dmp']
     assert not (tmp_path.parent / 'evil.dmp').exists()
 
 
