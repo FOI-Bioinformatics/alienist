@@ -594,6 +594,7 @@ FOREIGN_REGION_COLUMNS = ('contig', 'start', 'end', 'length', 'evidence_types',
                           'n_evidence', 'top_donor_organism', 'top_donor_family',
                           'host_family', 'host_confidence', 'gc_z', 'tetra_z',
                           'mobility', 'tsd', 'nucleotide_taxon', 'nucleotide_relation',
+                          'nucleotide_nonhost_taxon', 'nucleotide_nonhost_bp',
                           'taxonomic_distance', 'confidence', 'call')
 
 
@@ -631,7 +632,7 @@ def call_foreign_regions(region_features, ctg_host_info, region_merge_gap=0):
         tetra_z = round(max(tetra_zs), 3) if tetra_zs else None
         mobility = next((f.get('mobility') for f in feats if f.get('mobility')), '')
         tsd_flag = any(f.get('tsd') for f in feats)
-        # both nucleotide columns are back-populated by `alienist classify`
+        # the nucleotide columns are back-populated by `alienist classify`
         # (which also re-scores the affected rows with the relation bonus)
         nucleotide_taxon = ''
         nucleotide_relation = ''
@@ -641,7 +642,7 @@ def call_foreign_regions(region_features, ctg_host_info, region_merge_gap=0):
         scored.append((score, [reg['contig'], reg['start'], reg['end'], length,
             ','.join(reg['etypes']), n_sig, top_donor_org, top_donor_family, host_family, host_conf,
             gc_z if gc_z is not None else '', tetra_z if tetra_z is not None else '',
-            mobility, 'yes' if tsd_flag else '', nucleotide_taxon, nucleotide_relation,
+            mobility, 'yes' if tsd_flag else '', nucleotide_taxon, nucleotide_relation, '', '',
             tax_distance if tax_distance is not None else '', score, call]))
         summary.append({'contig': reg['contig'], 'start': reg['start'], 'end': reg['end'],
                         'call': call, 'confidence': score, 'etypes': reg['etypes'],

@@ -1,2 +1,2 @@
-contig	start	end	length	evidence_types	n_evidence	top_donor_organism	top_donor_family	host_family	host_confidence	gc_z	tetra_z	mobility	tsd	nucleotide_taxon	nucleotide_relation	taxonomic_distance	confidence	call
-ctg1	469	699	231	conflict	1	Bacillaceae	Bacillaceae	Enterobacteriaceae	high							0.8333	0.8333	high
+contig	start	end	length	evidence_types	n_evidence	top_donor_organism	top_donor_family	host_family	host_confidence	gc_z	tetra_z	mobility	tsd	nucleotide_taxon	nucleotide_relation	nucleotide_nonhost_taxon	nucleotide_nonhost_bp	taxonomic_distance	confidence	call
+ctg1	469	699	231	conflict	1	Bacillaceae	Bacillaceae	Enterobacteriaceae	high									0.8333	0.8333	high

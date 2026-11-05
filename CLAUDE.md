@@ -137,7 +137,8 @@ Per run, written to `<output>/<basename>.*`:
   one ranked list of regions with an `evidence_types`, `confidence`/`call`, top donor,
   `host_family`/`host_confidence`, a flanking target-site duplication (`tsd`) and,
   after `alienist classify`, the nucleotide-layer taxon and its host relation
-  (`nucleotide_taxon`/`nucleotide_relation`). Detects foreign DNA that does not interrupt a single
+  (`nucleotide_taxon`/`nucleotide_relation`) and any smaller non-host match
+  (`nucleotide_nonhost_taxon`/`nucleotide_nonhost_bp`, reported only, not scored). Detects foreign DNA that does not interrupt a single
   gene (intergenic, multi-gene islands, prophage, contig-edge). The taxonomy signal is
   damped by host assignment confidence; `region_*` weights in `STAT_PARAMS` are
   calibratable. Off with `--no_foreign_regions`; `--region_merge_gap` coalesces features.
@@ -183,7 +184,9 @@ Per run, written to `<output>/<basename>.*`:
   The relation compares the match's genus (first name token that is not an
   accession, a rank/qualifier word or a viral word) with the dominant organism's;
   a phage/virus match is always foreign (phage are named after their host); a
-  name with no recognisable genus is blank. Regions with identical sequence are
+  name with no recognisable genus is blank. `nonhost_taxon`/`nonhost_bp` report a
+  smaller non-host match below a best match that is not foreign; it can rest on one
+  hash, so it does not affect the relation or the score. Regions with identical sequence are
   sketched once (sourmash names outputs by md5).
   `--sourmash_db` accepts several databases at once; the recommended pair is GTDB R226
   (bacteria/archaea, scaled=1000) + NCBI-viruses 2025.01 (phage, scaled=50, use

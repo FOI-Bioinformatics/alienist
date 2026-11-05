@@ -472,3 +472,19 @@ def test_an_undefined_taxonomic_distance_is_not_plotted_at_zero():
     fig = report._confidence_figure(go, ins)
     xs = [x for trace in fig.data for x in (trace.x or ())]
     assert xs == [0.8]
+
+
+def test_report_shows_a_nonhost_match_below_a_host_top_match(tmp_path):
+    pytest.importorskip('plotly')
+    d = str(tmp_path)
+    _write_outputs(d)
+    with open(os.path.join(d, 'syn.region_taxonomy.tsv'), 'w') as f:
+        f.write('contig\tstart\tend\tlength\tsources\tassigned_taxon\tf_match\thost_relation\t'
+                'nonhost_taxon\tnonhost_bp\treason\n')
+        f.write('ctg1\t60001\t66000\t6000\tcomp\tFrancisella tularensis\t0.003\thost\t'
+                'Leclercia adecarboxylata\t1000\tok\n')
+    out = os.path.join(d, 'syn.report.html')
+    report.build_report(d, 'syn', out)
+    page = open(out).read()
+    assert 'Leclercia adecarboxylata' in page
+    assert '~1000 bp' in page

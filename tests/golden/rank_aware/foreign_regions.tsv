@@ -1,2 +1,2 @@
-contig	start	end	length	evidence_types	n_evidence	top_donor_organism	top_donor_family	host_family	host_confidence	gc_z	tetra_z	mobility	tsd	nucleotide_taxon	nucleotide_relation	taxonomic_distance	confidence	call
-ctg1	121	240	120	insertion	1	Klebsiella pneumoniae	Enterobacteriaceae	Enterobacteriaceae	high							0.1667	0.1667	low
+contig	start	end	length	evidence_types	n_evidence	top_donor_organism	top_donor_family	host_family	host_confidence	gc_z	tetra_z	mobility	tsd	nucleotide_taxon	nucleotide_relation	nucleotide_nonhost_taxon	nucleotide_nonhost_bp	taxonomic_distance	confidence	call
+ctg1	121	240	120	insertion	1	Klebsiella pneumoniae	Enterobacteriaceae	Enterobacteriaceae	high									0.1667	0.1667	low

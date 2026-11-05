@@ -18,7 +18,8 @@ merging raises k-mer support and classification confidence).
 sourmash is an optional dependency: install with `pip install "alienist[classify]"`.
 One or more reference databases are supplied with --sourmash_db; gather searches them
 together and picks the best match. The output is <basename>.region_taxonomy.tsv. A
-region matched to a non-host taxon is flagged as a nucleotide-evidence foreign call.
+region whose best match is a non-host taxon is flagged as a nucleotide-evidence foreign
+call; a smaller non-host match below a host best match is reported but not scored.
 
 Reference databases (k=31; download once, supply both for the best coverage -- genomic
 islands are frequently prophage, so the viral DB matters as much as GTDB):
@@ -97,20 +98,26 @@ def sourmash_available():
     return shutil.which('sourmash') is not None
 
 
-def _parse_best_match(csv_path):
-    """Best (top) match from a sourmash gather/multigather CSV: {name, f_match}."""
+def _parse_matches(csv_path):
+    """Matches from a sourmash gather/multigather CSV, in gather's order (largest
+    remaining overlap first): [{name, f_match, bp}, ...]. `bp` is the overlap not
+    already claimed by an earlier match; sourmash estimates it from the sketch, so
+    it moves in steps of the database's scaled value."""
     with open(csv_path) as fo:
         rows = list(csv.DictReader(fo))
-    if not rows:
-        return None
-    best = rows[0]
-    # GTDB/viral signatures are named with the genome/lineage; fall back to the source
-    # filename when a database ships unnamed signatures.
-    name = best.get('name', '').strip()
-    if not name:
-        fn = best.get('filename', '').strip()
-        name = os.path.splitext(os.path.basename(fn))[0] if fn else ''
-    return {'name': name, 'f_match': float(best.get('f_match', 0) or 0)}
+    matches = []
+    for row in rows:
+        # GTDB/viral signatures are named with the genome/lineage; fall back to the
+        # source filename when a database ships unnamed signatures.
+        name = row.get('name', '').strip()
+        if not name:
+            fn = row.get('filename', '').strip()
+            name = os.path.splitext(os.path.basename(fn))[0] if fn else ''
+        if not name:
+            continue
+        matches.append({'name': name, 'f_match': float(row.get('f_match', 0) or 0),
+                        'bp': int(float(row.get('unique_intersect_bp', 0) or 0))})
+    return matches
 
 
 def _stderr_tail(text, n=20):
@@ -225,14 +232,15 @@ def classify_regions(regions, query_index, dbs, ksize=31, scaled=200, min_len=0)
                 name = md5_to_name.get(md5)
                 if name is None:
                     continue
-                best = _parse_best_match(os.path.join(workdir, fn))
-                if best and best['name']:
-                    matched[name] = best
+                matches = _parse_matches(os.path.join(workdir, fn))
+                if matches:
+                    matched[name] = matches
             for name, region in name_to_region.items():
-                best = matched.get(aliases.get(name, name))
-                if best:
-                    region.update({'assigned_taxon': best['name'],
-                                   'f_match': round(best['f_match'], 4), 'reason': 'ok'})
+                matches = matched.get(aliases.get(name, name))
+                if matches:
+                    region.update({'assigned_taxon': matches[0]['name'],
+                                   'f_match': round(matches[0]['f_match'], 4), 'reason': 'ok',
+                                   'matches': matches})
                 else:
                     region.update({'assigned_taxon': '', 'f_match': '', 'reason': 'no_match'})
                 results.append(region)
@@ -341,16 +349,36 @@ def is_foreign_to_host(taxon, host_tokens):
     return 'host' if genus in host_tokens else 'foreign'
 
 
+def nonhost_match(matches, host_tokens):
+    """The non-host signal below a region's top match: (taxon, bp), or ('', '').
+
+    The top match sets assigned_taxon and host_relation, and in a region that is
+    mostly host DNA it is the host, however foreign the insert it contains. `taxon`
+    is the largest later match that is foreign to the host; `bp` sums all such
+    matches. Empty when the top match is itself foreign, because the relation then
+    already says so. This is reported only and does not affect the score: such a
+    match can rest on very few k-mers, and DNA shared between related genera can
+    produce one."""
+    if not matches or is_foreign_to_host(matches[0]['name'], host_tokens) == 'foreign':
+        return '', ''
+    foreign = [m for m in matches[1:] if is_foreign_to_host(m['name'], host_tokens) == 'foreign']
+    if not foreign:
+        return '', ''
+    return foreign[0]['name'], sum(m.get('bp', 0) for m in foreign)
+
+
 def write_results(results, host_tokens, out_path):
     cols = ['contig', 'start', 'end', 'length', 'sources', 'assigned_taxon', 'f_match',
-            'host_relation', 'reason']
+            'host_relation', 'nonhost_taxon', 'nonhost_bp', 'reason']
     out_dir = os.path.dirname(os.path.abspath(out_path))
     os.makedirs(out_dir, exist_ok=True)
     with open(out_path, 'w') as fo:
         fo.write('\t'.join(cols) + '\n')
         for r in results:
-            rel = is_foreign_to_host(r.get('assigned_taxon', ''), host_tokens)
-            fo.write('\t'.join(str(r.get(c, '')) if c != 'host_relation' else rel for c in cols) + '\n')
+            nonhost_taxon, nonhost_bp = nonhost_match(r.get('matches'), host_tokens)
+            row = dict(r, host_relation=is_foreign_to_host(r.get('assigned_taxon', ''), host_tokens),
+                       nonhost_taxon=nonhost_taxon, nonhost_bp=nonhost_bp)
+            fo.write('\t'.join(str(row.get(c, '')) for c in cols) + '\n')
 
 
 def backfill_foreign_regions(fr_path, results, host_tokens):
@@ -400,6 +428,8 @@ def backfill_foreign_regions(fr_path, results, host_tokens):
             continue
         row['nucleotide_taxon'] = best['assigned_taxon']
         row['nucleotide_relation'] = is_foreign_to_host(best['assigned_taxon'], host_tokens)
+        row['nucleotide_nonhost_taxon'], row['nucleotide_nonhost_bp'] = nonhost_match(
+            best.get('matches'), host_tokens)
         sig = regions_module.signals_from_row(row)
         score, call, n_ev_count, _ev = regions_module.score_region(
             sig['tax_distance'], sig['host_confidence'], sig['gc_z'], sig['tetra_z'],
@@ -514,7 +544,9 @@ def main(argv=None):
     n_class = sum(1 for r in results if r.get('reason') == 'ok')
     n_tested = sum(1 for r in results if r.get('reason') in ('ok', 'no_match'))
     n_foreign = sum(1 for r in results if is_foreign_to_host(r.get('assigned_taxon', ''), host_tokens) == 'foreign')
-    log.info(f'Classified {n_class}/{len(results)} region(s); {n_foreign} foreign to host -> {out_path}')
+    n_nonhost = sum(1 for r in results if nonhost_match(r.get('matches'), host_tokens)[0])
+    log.info(f'Classified {n_class}/{len(results)} region(s); {n_foreign} foreign to host, '
+             f'{n_nonhost} with a smaller non-host match -> {out_path}')
     n_backfilled = backfill_foreign_regions(base + '.foreign_regions.tsv', results, host_tokens)
     if n_backfilled:
         refresh_run_summary(base, args.sourmash_db, n_backfilled)
