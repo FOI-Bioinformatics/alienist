@@ -258,7 +258,8 @@ def classify_regions(regions, query_index, dbs, ksize=31, scaled=200, min_len=0)
                 matches = matched.get(aliases.get(name, name))
                 if matches:
                     region.update({'assigned_taxon': matches[0]['name'],
-                                   'f_match': round(matches[0]['f_match'], 4), 'reason': 'ok',
+                                   'f_match': round(matches[0]['f_match'], 4),
+                                   'match_bp': matches[0]['bp'], 'reason': 'ok',
                                    'matches': matches})
                 else:
                     region.update({'assigned_taxon': '', 'f_match': '', 'reason': 'no_match'})
@@ -343,6 +344,12 @@ def _host_tokens(query_tsv):
     return {genus} if genus else set()
 
 
+# Below this much shared sequence a foreign best match counts as weak: it is reported
+# but gives no score bonus. Measured with the host genus removed from GTDB R226
+# representatives (docs/usage.md); at that database's scaled=1000 it is three hashes.
+DEFAULT_MIN_FOREIGN_BP = 3000
+
+
 def is_foreign_to_host(taxon, host_tokens):
     """Relation of a classified region's taxon to the host: 'foreign', 'host' or
     '' (undetermined).
@@ -368,6 +375,18 @@ def is_foreign_to_host(taxon, host_tokens):
     return 'host' if genus in host_tokens else 'foreign'
 
 
+def region_relation(region, host_tokens, min_foreign_bp=DEFAULT_MIN_FOREIGN_BP):
+    """host_relation of a classified region: is_foreign_to_host, except that a foreign
+    best match sharing less than min_foreign_bp with the region is 'weak'. When the
+    host genus is absent from the database, a native region's best match can be
+    whatever shares a few k-mers with it, so such a match says little."""
+    relation = is_foreign_to_host(region.get('assigned_taxon', ''), host_tokens)
+    bp = region.get('match_bp')
+    if relation == 'foreign' and isinstance(bp, int) and bp < min_foreign_bp:
+        return 'weak'
+    return relation
+
+
 def nonhost_match(matches, host_tokens):
     """The non-host signal below a region's top match: (taxon, bp), or ('', '').
 
@@ -386,8 +405,8 @@ def nonhost_match(matches, host_tokens):
     return foreign[0]['name'], sum(m.get('bp', 0) for m in foreign)
 
 
-def write_results(results, host_tokens, out_path):
-    cols = ['contig', 'start', 'end', 'length', 'sources', 'assigned_taxon', 'f_match',
+def write_results(results, host_tokens, out_path, min_foreign_bp=DEFAULT_MIN_FOREIGN_BP):
+    cols = ['contig', 'start', 'end', 'length', 'sources', 'assigned_taxon', 'f_match', 'match_bp',
             'host_relation', 'nonhost_taxon', 'nonhost_bp', 'reason']
     out_dir = os.path.dirname(os.path.abspath(out_path))
     os.makedirs(out_dir, exist_ok=True)
@@ -395,12 +414,12 @@ def write_results(results, host_tokens, out_path):
         fo.write('\t'.join(cols) + '\n')
         for r in results:
             nonhost_taxon, nonhost_bp = nonhost_match(r.get('matches'), host_tokens)
-            row = dict(r, host_relation=is_foreign_to_host(r.get('assigned_taxon', ''), host_tokens),
+            row = dict(r, host_relation=region_relation(r, host_tokens, min_foreign_bp),
                        nonhost_taxon=nonhost_taxon, nonhost_bp=nonhost_bp)
             fo.write('\t'.join(str(row.get(c, '')) for c in cols) + '\n')
 
 
-def backfill_foreign_regions(fr_path, results, host_tokens):
+def backfill_foreign_regions(fr_path, results, host_tokens, min_foreign_bp=DEFAULT_MIN_FOREIGN_BP):
     """Back-populate nucleotide_taxon/nucleotide_relation in .foreign_regions.tsv
     from the region-taxonomy results and re-score the affected rows, so the
     nucleotide bonus documented in regions.score_region actually takes effect
@@ -446,7 +465,7 @@ def backfill_foreign_regions(fr_path, results, host_tokens):
         if best is None:
             continue
         row['nucleotide_taxon'] = best['assigned_taxon']
-        row['nucleotide_relation'] = is_foreign_to_host(best['assigned_taxon'], host_tokens)
+        row['nucleotide_relation'] = region_relation(best, host_tokens, min_foreign_bp)
         row['nucleotide_nonhost_taxon'], row['nucleotide_nonhost_bp'] = nonhost_match(
             best.get('matches'), host_tokens)
         sig = regions_module.signals_from_row(row)
@@ -526,6 +545,7 @@ def main(argv=None):
     ap.add_argument('--scaled', default=200, type=cli_args.positive_int, help='Query sketch scaled factor. Keep it <= the smallest database scaled to preserve that DB\'s resolution: use 1000 for GTDB-only, but 50 when searching the NCBI-viruses DB so short prophage regions keep enough hashes (default: 200)')
     ap.add_argument('--merge_gap', default=5000, type=cli_args.non_negative_int, help='Merge ROIs within this many bp (default: 5000)')
     ap.add_argument('--min_region_len', default=2000, type=cli_args.non_negative_int, help='Skip merged regions shorter than this (too hash-poor to classify) (default: 2000)')
+    ap.add_argument('--min_foreign_bp', default=DEFAULT_MIN_FOREIGN_BP, type=cli_args.non_negative_int, help='A foreign best match sharing less than this many bp with the region gets host_relation "weak" and no score bonus (default: %(default)s)')
     args = ap.parse_args(argv)
 
     if not sourmash_available():
@@ -565,14 +585,20 @@ def main(argv=None):
         return 1
     host_tokens = _host_tokens(base + '.query.tsv')
     out_path = args.output or (base + '.region_taxonomy.tsv')
-    write_results(results, host_tokens, out_path)
+    write_results(results, host_tokens, out_path, args.min_foreign_bp)
     n_class = sum(1 for r in results if r.get('reason') == 'ok')
     n_tested = sum(1 for r in results if r.get('reason') in ('ok', 'no_match'))
-    n_foreign = sum(1 for r in results if is_foreign_to_host(r.get('assigned_taxon', ''), host_tokens) == 'foreign')
+    relations = [region_relation(r, host_tokens, args.min_foreign_bp) for r in results]
+    n_foreign, n_weak, n_host = (relations.count(rel) for rel in ('foreign', 'weak', 'host'))
     n_nonhost = sum(1 for r in results if nonhost_match(r.get('matches'), host_tokens)[0])
     log.info(f'Classified {n_class}/{len(results)} region(s); {n_foreign} foreign to host, '
-             f'{n_nonhost} with a smaller non-host match -> {out_path}')
-    n_backfilled = backfill_foreign_regions(base + '.foreign_regions.tsv', results, host_tokens)
+             f'{n_weak} with a weak foreign match, {n_nonhost} with a smaller non-host match -> {out_path}')
+    if host_tokens and n_class and not n_host:
+        log.warning(f'No region matched the host genus ({", ".join(sorted(host_tokens))}). If the '
+                    'database does not contain it, native regions read as foreign, also above '
+                    '--min_foreign_bp when a related genus is present; see docs/usage.md')
+    n_backfilled = backfill_foreign_regions(base + '.foreign_regions.tsv', results, host_tokens,
+                                            args.min_foreign_bp)
     if n_backfilled:
         refresh_run_summary(base, args.sourmash_db, n_backfilled)
     if n_backfilled:

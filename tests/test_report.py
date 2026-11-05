@@ -255,6 +255,7 @@ def test_report_includes_region_taxonomy(tmp_path):
     assert 'Nucleotide layer' in page  # glossary entry
     # f_match is the fraction of the reference, not containment of the region
     assert '<th>fraction of reference</th>' in page
+    assert '<th>shared bp</th>' in page
     assert '<th>containment</th>' not in page
 
 

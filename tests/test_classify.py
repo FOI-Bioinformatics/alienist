@@ -648,3 +648,113 @@ def test_ksize_mismatch_still_points_at_the_parameters(tmp_path):
                    check=True, capture_output=True)
     with pytest.raises(RuntimeError, match='--ksize'):
         classify.classify_regions([('g', 1, 2000, 'ins')], {'g': seq}, [str(db)], ksize=31, scaled=100)
+
+
+# ---- support needed to call a best match foreign ------------------------------
+
+@pytest.mark.parametrize('name, bp, expected', [
+    ('Bacillus subtilis', 1000, 'weak'),
+    ('Bacillus subtilis', 2999, 'weak'),
+    ('Bacillus subtilis', 3000, 'foreign'),
+    ('Escherichia phage Lambda', 1000, 'weak'),       # a virus needs the same support
+    ('Escherichia coli', 1000, 'host'),               # only a foreign match can be weak
+    ('uncultured bacterium', 1000, ''),
+])
+def test_region_relation_needs_support_for_foreign(name, bp, expected):
+    region = {'assigned_taxon': name, 'match_bp': bp}
+    assert classify.region_relation(region, {'escherichia'}) == expected
+
+
+def test_region_relation_minimum_can_be_lowered():
+    region = {'assigned_taxon': 'Bacillus subtilis', 'match_bp': 1000}
+    assert classify.region_relation(region, {'escherichia'}, min_foreign_bp=1000) == 'foreign'
+    assert classify.region_relation(region, {'escherichia'}, min_foreign_bp=0) == 'foreign'
+
+
+def _weak_region(bp):
+    return {'contig': 'ctg1', 'start': 1000, 'end': 6000, 'sources': 'ins', 'length': 5001,
+            'assigned_taxon': 'Bacillus subtilis', 'f_match': 0.01, 'match_bp': bp, 'reason': 'ok'}
+
+
+def _foreign_regions_file(tmp_path):
+    from alienist import parse
+    path = tmp_path / 'x.foreign_regions.tsv'
+    row = dict.fromkeys(parse.FOREIGN_REGION_COLUMNS, '')
+    row.update(contig='ctg1', start='1000', end='6000', confidence='0.1', call='low',
+               evidence_types='composition', tetra_z='2.0', gc_z='1.0')
+    path.write_text('\t'.join(parse.FOREIGN_REGION_COLUMNS) + '\n'
+                    + '\t'.join(row[c] for c in parse.FOREIGN_REGION_COLUMNS) + '\n')
+    return path
+
+
+def _read_tsv(path):
+    import csv
+    with open(path) as fo:
+        return list(csv.DictReader(fo, delimiter='\t'))
+
+
+def test_weak_match_gets_no_score_bonus(tmp_path):
+    # the same region, supported by 1 kb and by 5 kb of shared sequence
+    scores = {}
+    for bp, relation in ((1000, 'weak'), (5000, 'foreign')):
+        path = _foreign_regions_file(tmp_path)
+        classify.backfill_foreign_regions(str(path), [_weak_region(bp)], {'escherichia'})
+        row = _read_tsv(path)[0]
+        assert row['nucleotide_taxon'] == 'Bacillus subtilis'
+        assert row['nucleotide_relation'] == relation
+        scores[relation] = float(row['confidence'])
+    assert scores['foreign'] > scores['weak']
+
+
+def test_results_report_the_shared_bases_and_relation(tmp_path):
+    out = tmp_path / 'r.tsv'
+    classify.write_results([_weak_region(1000)], {'escherichia'}, str(out))
+    row = _read_tsv(out)[0]
+    assert (row['match_bp'], row['host_relation']) == ('1000', 'weak')
+
+
+def _main_with_results(tmp_path, monkeypatch, results, extra=()):
+    import logging
+    indir, genome, _ = _classify_inputs(tmp_path)
+    db = tmp_path / 'db.zip'; db.write_text('x')
+    monkeypatch.setattr(classify, 'sourmash_available', lambda: True)
+    monkeypatch.setattr(classify, 'classify_regions', lambda *a, **k: results)
+    with caplog_records(logging.WARNING) as records:
+        rc = classify.main(['-i', indir, '-b', 'x', '-q', genome, '--sourmash_db', str(db), *extra])
+    assert rc == 0
+    return records, _read_tsv(tmp_path / 'x.region_taxonomy.tsv')
+
+
+def test_main_warns_when_no_region_matched_the_host(tmp_path, monkeypatch):
+    records, _ = _main_with_results(tmp_path, monkeypatch, [_weak_region(5000)])
+    assert any('No region matched the host genus (escherichia)' in r for r in records)
+
+
+def test_main_does_not_warn_when_a_region_matched_the_host(tmp_path, monkeypatch):
+    host = dict(_weak_region(5000), assigned_taxon='Escherichia coli', start=9000, end=12000)
+    records, _ = _main_with_results(tmp_path, monkeypatch, [_weak_region(5000), host])
+    assert not any('No region matched the host genus' in r for r in records)
+
+
+def test_main_forwards_the_minimum(tmp_path, monkeypatch):
+    _, rows = _main_with_results(tmp_path, monkeypatch, [_weak_region(1000)],
+                                 extra=('--min_foreign_bp', '500'))
+    assert rows[0]['host_relation'] == 'foreign'
+
+
+@pytest.mark.skipif(not classify.sourmash_available(), reason='requires the sourmash CLI')
+def test_real_sourmash_small_overlap_is_weak_and_large_is_foreign(tmp_path):
+    # no host in the database: a window sharing 1 kb and one sharing 10 kb with the donor
+    donor = _dna(80000, 21)
+    fa = tmp_path / 'donor.fa'; fa.write_text(f'>x\n{donor}\n')
+    db = tmp_path / 'db.zip'
+    subprocess.run(['sourmash', 'sketch', 'dna', '-p', 'k=31,scaled=200', str(fa),
+                    '--name', 'Bacillus subtilis DONOR', '-o', str(db)], check=True, capture_output=True)
+    native = _dna(30000, 22)
+    small = native[:10000] + donor[1000:2000]
+    large = native[10000:20000] + donor[20000:30000]
+    results = classify.classify_regions(
+        [('a', 1, len(small), 'comp'), ('b', 1, len(large), 'comp')], {'a': small, 'b': large},
+        str(db), scaled=200, min_len=2000)
+    relation = {r['contig']: classify.region_relation(r, {'escherichia'}) for r in results}
+    assert relation == {'a': 'weak', 'b': 'foreign'}

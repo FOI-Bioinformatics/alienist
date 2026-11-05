@@ -355,6 +355,43 @@ The two *Geothrix* matches come from contig ends that share most of their sequen
 so they are one signal rather than two, and they are as large as the AmpC match. A
 single-hash match therefore does not by itself show foreign DNA, and its absence does
 not show the region is free of it. These figures come from a small set of windows.
+
+A foreign best match sharing less than `--min_foreign_bp` bp with the region (default
+3000; `match_bp` estimates the shared bases) gets the relation `weak` instead of
+`foreign`, and no score bonus. This matters mostly when the database lacks the host
+genus, since a native region's best match is then whatever shares a few k-mers with
+it. Regions below, with the host genus removed from GTDB R226 representatives (the
+four genomes are the *Francisella*, *Salmonella* and two *E. coli* benchmark cases;
+planted blocks are real DNA of another genus inside 15 kb of native sequence):
+
+| Regions | Tested | Foreign, no minimum | Foreign, 3000 bp |
+| --- | --- | --- | --- |
+| Random 5 kb windows | 80 | 42 | 3 |
+| Random 20 kb windows | 40 | 30 | 12 |
+| Planted 2 kb block | 20 | 19 | 6 |
+| Planted 5 kb block | 20 | 20 | 18 |
+| Planted 10 kb block | 20 | 20 | 19 |
+
+The minimum removes matches resting on little sequence, but not every false foreign
+call. Of the 12 remaining 20 kb windows, 5 match related Enterobacteriaceae such as
+*Citrobacter*, and 7 match unrelated taxa with 3-5 kb shared; the cause of those was not
+established. In the *Francisella* case, which has no close relative in the database, 10
+flagged and random windows read as foreign without the minimum and none with it. The minimum also costs sensitivity to small inserts, as the 2 kb row
+shows. With the host genus present, no flagged or random *Francisella* or *Salmonella*
+window is affected, and 8 of the 29 flagged *E. coli* windows with a foreign best match
+become `weak`.
+
+In full `classify` runs with the host genus removed, the example assembly went from 4
+`high` and 5 `medium` regions to 3 and 1, the same calls as with the host present. The
+*Salmonella* LT2 case went from 7 and 25 to 1 and 16, which is still many, because of
+related genera. Of its 32 called regions, 2 overlapped a known island; both fell to
+`low`, so the minimum can also remove a call on real foreign DNA when its only support
+is a small match. These figures describe one database and a few genomes, and are not a
+calibration.
+
+Because the minimum does not remove all of these, `classify` warns when no region matched
+the host genus. Check then whether the database contains it.
+
 `--sourmash_db` may be given once with several paths or repeated; every database is
 searched. `classify` writes the taxon, the relation and the non-host match back into
 `<basename>.foreign_regions.tsv` (`nucleotide_nonhost_taxon`, `nucleotide_nonhost_bp`),

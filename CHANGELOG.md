@@ -46,6 +46,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   reference", which is what it shows (`f_match`).
 
 ### Changed
+- `classify` calls a foreign best match `weak` when it shares less than `--min_foreign_bp`
+  bp with the region (default 3000), and gives it no score bonus. `screen` forwards the
+  option. Matches of one or two hashes used to lift native regions from `low` to
+  `medium` when the host genus was missing from the database. `.region_taxonomy.tsv` has
+  a new `match_bp` column, and `classify` warns when no region matched the host genus.
+  Scores can fall for regions with such a match; see `docs/usage.md`.
 - Per-contig outputs list contigs in name order rather than in the order they first
   appear in the alignment, and `.calls.tsv` breaks ties at one start coordinate by the
   rest of the row. Row order therefore no longer depends on DIAMOND's output order, so

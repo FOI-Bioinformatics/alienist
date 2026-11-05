@@ -493,6 +493,11 @@ def test_screen_forwards_classify_region_shaping():
     b = screen_mod.build_parser().parse_args(['-q', 'q', '-d', 'd', '-s', 's', '-o', 'o',
                                               '--sourmash_db', 'db.zip'])
     assert '--min_region_len' not in screen_mod.classify_args_for(b)
+    assert '--min_foreign_bp' not in screen_mod.classify_args_for(b)
+    c = screen_mod.build_parser().parse_args(['-q', 'q', '-d', 'd', '-s', 's', '-o', 'o',
+                                              '--sourmash_db', 'db.zip', '--min_foreign_bp', '500'])
+    cmd = screen_mod.classify_args_for(c)
+    assert cmd[cmd.index('--min_foreign_bp') + 1] == '500'
 
 
 def test_sensitive_rows_inside_the_insert_are_kept_and_flank_repeats_dropped(tmp_path):

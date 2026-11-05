@@ -530,7 +530,7 @@ def _region_taxonomy_table(region_rows):
     if not classified:
         return ''
     classified.sort(key=lambda r: r.get('host_relation') != 'foreign')  # foreign first
-    cols = ['contig', 'region', 'length', 'source', 'assigned organism', 'fraction of reference', 'vs host',
+    cols = ['contig', 'region', 'length', 'source', 'assigned organism', 'fraction of reference', 'shared bp', 'vs host',
             'smaller non-host match']
     head = ''.join(f'<th>{_esc(c)}</th>' for c in cols)
     body = ''
@@ -545,6 +545,7 @@ def _region_taxonomy_table(region_rows):
             f'<span class="muted">{_esc(r.get("sources",""))}</span>',
             _esc(r.get('assigned_taxon', '')),
             _esc(r.get('f_match', '')),
+            _esc(r.get('match_bp', '')),
             rel_cell,
             _nonhost_cell(r.get('nonhost_taxon', ''), r.get('nonhost_bp', '')),
         ]
