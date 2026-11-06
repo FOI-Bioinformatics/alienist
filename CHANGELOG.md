@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.12.0] - 2026-11-06
+
 ### Changed
 - `classify` searches in two stages: `sourmash prefetch` reduces each database to the
   genomes sharing a hash with any region, and `multigather` searches only those.
@@ -15,8 +17,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   was not established; see `docs/usage.md`.
 - A `classify` failure against one of several databases now names that database.
 - `classify` searches each database with its own `multigather` and merges the matches by
-  the fraction of the region they hold. `nonhost_bp` sums the matches of one database, the one with the largest
-  total, because matches from different databases can claim the same bases.
+  the fraction of the region they hold. `nonhost_bp` sums the matches of one database,
+  the one with the largest total, because matches from different databases can claim the
+  same bases.
 
 ### Fixed
 - `classify` no longer stops with an `AssertionError` from `sourmash multigather` when
@@ -1131,7 +1134,8 @@ findings were fixed across seven staged changes.
   `alienist` Python package replace the former names, with no backward-compatible
   aliases retained.
 
-[Unreleased]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.11.0...HEAD
+[Unreleased]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.12.0...HEAD
+[1.12.0]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.11.0...v1.12.0
 [1.11.0]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.10.1...v1.11.0
 [1.10.1]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.10.0...v1.10.1
 [1.10.0]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.9.0...v1.10.0
