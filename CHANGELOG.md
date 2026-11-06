@@ -6,6 +6,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+- `classify` searches in two stages: `sourmash prefetch` reduces each database to the
+  genomes sharing a hash with any region, and `multigather` searches only those.
+  Against GTDB R226 representatives, CPU time fell from 72 to 3.5 minutes on the example
+  assembly (19 regions) and from 152 to 11 minutes on *Salmonella* LT2 (49 regions), and
+  peak memory from about 4.5 GB to under 2 GB. Outputs were byte-identical on both. The
+  NCBI-viruses database was not measured; see `docs/usage.md`.
+- A `classify` failure against one of several databases now names that database.
+
 ## [1.11.0] - 2026-11-05
 
 ### Added

@@ -758,3 +758,87 @@ def test_real_sourmash_small_overlap_is_weak_and_large_is_foreign(tmp_path):
         str(db), scaled=200, min_len=2000)
     relation = {r['contig']: classify.region_relation(r, {'escherichia'}) for r in results}
     assert relation == {'a': 'weak', 'b': 'foreign'}
+
+
+# ---- candidate search before gather --------------------------------------------
+
+def _sketch_db(tmp_path, name, seq, scaled, filename, singleton_name=True):
+    fa = tmp_path / f'{filename}.fa'; fa.write_text(f'>x\n{seq}\n')
+    db = tmp_path / filename
+    cmd = ['sourmash', 'sketch', 'dna', '-p', f'k=31,scaled={scaled}', str(fa), '-o', str(db)]
+    if name:
+        cmd += ['--name', name]
+    subprocess.run(cmd, check=True, capture_output=True)
+    return str(db)
+
+
+@pytest.mark.skipif(not classify.sourmash_available(), reason='requires the sourmash CLI')
+def test_candidate_search_keeps_resolution_of_each_database(tmp_path):
+    # searched together, prefetch reduces the query to scaled=1000, which misses most
+    # of a short match in the scaled=50 database
+    bact, phage = _dna(60000, 31), _dna(60000, 32)
+    dbs = [_sketch_db(tmp_path, 'Bacillus subtilis B', bact, 1000, 'bact.zip'),
+           _sketch_db(tmp_path, 'Escherichia phage P', phage, 50, 'phage.zip')]
+    regions = {'a': bact[:10000], 'b': phage[:1500] + _dna(10000, 33), 'c': _dna(8000, 34)}
+    results = classify.classify_regions([(k, 1, len(v), 'comp') for k, v in regions.items()],
+                                        regions, dbs, scaled=50, min_len=0)
+    by = {r['contig']: r for r in results}
+    assert 'Bacillus' in by['a']['assigned_taxon']
+    assert 'phage' in by['b']['assigned_taxon']
+    assert 1000 <= by['b']['match_bp'] <= 2000
+    assert by['c']['reason'] == 'no_match'
+
+
+@pytest.mark.skipif(not classify.sourmash_available(), reason='requires the sourmash CLI')
+def test_candidate_search_matches_a_direct_gather(tmp_path):
+    host, donor = _dna(120000, 41), _dna(80000, 42)
+    db_host = _sketch_db(tmp_path, 'Escherichia coli H', host, 200, 'host.zip')
+    db_donor = _sketch_db(tmp_path, 'Bacillus subtilis D', donor, 200, 'donor.zip')
+    region = host[:12000] + donor[:4000]
+    results = classify.classify_regions([('r', 1, len(region), 'comp')], {'r': region},
+                                        [db_host, db_donor], scaled=200, min_len=0)
+    q = tmp_path / 'q.fa'; q.write_text(f'>r\n{region}\n')
+    sig = tmp_path / 'q.sig'
+    subprocess.run(['sourmash', 'sketch', 'dna', '-p', 'k=31,scaled=200', str(q), '-o', str(sig)],
+                   check=True, capture_output=True)
+    out = tmp_path / 'direct.csv'
+    subprocess.run(['sourmash', 'gather', str(sig), db_host, db_donor, '--threshold-bp', '0',
+                    '-o', str(out)], check=True, capture_output=True)
+    direct = [(m['name'], m['bp'], m['f_match']) for m in classify._parse_matches(str(out))]
+    assert direct and [(m['name'], m['bp'], m['f_match']) for m in results[0]['matches']] == direct
+
+
+@pytest.mark.skipif(not classify.sourmash_available(), reason='requires the sourmash CLI')
+def test_candidate_search_with_nothing_matching_any_database(tmp_path):
+    db = _sketch_db(tmp_path, 'Bacillus subtilis B', _dna(60000, 51), 1000, 'bact.zip')
+    seq = _dna(8000, 52)
+    results = classify.classify_regions([('r', 1, len(seq), 'comp')], {'r': seq}, [db], scaled=1000, min_len=0)
+    assert results[0]['reason'] == 'no_match'
+
+
+@pytest.mark.skipif(not classify.sourmash_available(), reason='requires the sourmash CLI')
+@pytest.mark.parametrize('length, query_scaled', [(150, 200), (40, 1000)])
+def test_candidate_search_with_regions_too_short_to_hold_a_hash(tmp_path, length, query_scaled):
+    # no hashes at the database's scale, or none even at the query's
+    db = _sketch_db(tmp_path, 'Bacillus subtilis B', _dna(60000, 61), 100000, 'coarse.zip')
+    seq = _dna(length, 62)
+    results = classify.classify_regions([('r', 1, length, 'comp')], {'r': seq}, [db],
+                                        scaled=query_scaled, min_len=0)
+    assert results[0]['reason'] == 'no_match'
+
+
+@pytest.mark.skipif(not classify.sourmash_available(), reason='requires the sourmash CLI')
+def test_unnamed_signature_keeps_the_database_name(tmp_path):
+    donor = _dna(60000, 71)
+    db = _sketch_db(tmp_path, None, donor, 200, 'mydb.zip')
+    results = classify.classify_regions([('r', 1, 5000, 'comp')], {'r': donor[:5000]}, [db], scaled=200, min_len=0)
+    assert results[0]['assigned_taxon'] == 'mydb'
+
+
+@pytest.mark.skipif(not classify.sourmash_available(), reason='requires the sourmash CLI')
+def test_a_damaged_second_database_is_named(tmp_path):
+    donor = _dna(60000, 81)
+    good = _sketch_db(tmp_path, 'Bacillus subtilis B', donor, 200, 'good.zip')
+    bad = tmp_path / 'bad.zip'; bad.write_bytes(b'not a database\n' * 50)
+    with pytest.raises(RuntimeError, match='could not read the database .*bad.zip'):
+        classify.classify_regions([('r', 1, 5000, 'comp')], {'r': donor[:5000]}, [good, str(bad)], scaled=200, min_len=0)

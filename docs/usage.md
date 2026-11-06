@@ -311,20 +311,22 @@ forwards `--min_region_len`, `--merge_gap`, `--scaled` and `--ksize` to it; the
 default minimum skips most single-gene insertions, so lower it there to classify
 them.
 
-Plan for the cost of a large database, since `sourmash multigather` searches it once
-per region on a single thread. Against GTDB R226 representatives (3.6 GB), on an
-Apple M3 Pro laptop:
+`classify` searches in two stages on a single thread. `sourmash prefetch` scans each
+database once for genomes sharing a hash with any region, and `sourmash multigather`
+then searches only those genomes for each region. Searching the whole database once
+per region gives the same output at much greater cost. Against GTDB R226
+representatives (3.6 GB), on an Apple M3 Pro laptop, compared with version 1.11.0:
 
-| Run | Regions | Time | Per region | Peak memory |
-|---|---|---|---|---|
-| Example assembly, `classify` | 19 | 49 min | 2.6 min | 5.2 GB |
-| Control windows, `multigather` alone at low priority | 31 | 105 min | 3.4 min | not measured |
+| Run | Regions | CPU time, 1.11.0 | CPU time, two stages | Peak memory, 1.11.0 | Peak memory, two stages |
+|---|---|---|---|---|---|
+| Example assembly | 19 | 72 min | 3.5 min | 4.2 GB | 1.6 GB |
+| *Salmonella* LT2 benchmark case | 49 | 152 min | 11 min | 4.8 GB | 1.9 GB |
 
-These are two runs on one machine, so treat them as an indication. The NCBI-viruses
-database was not measured. The number of merged regions is logged at the start of a
-run, and a genome with many anomalous windows can have far more than the example:
-the *Salmonella* LT2 benchmark case has 49. To reduce the count, raise `--merge_gap`
-or `--min_region_len`.
+The `.region_taxonomy.tsv` and `.foreign_regions.tsv` outputs were byte-identical in
+both cases. These are two genomes on one machine, so treat the figures as an
+indication; the gain depends on how many genomes share a hash with the regions. The
+NCBI-viruses database was not measured. The number of merged regions is logged at the
+start of a run. To reduce it, raise `--merge_gap` or `--min_region_len`.
 
 Each classified region gets a `host_relation`. The best match's genus is the first
 word of its name that is not an accession, a rank or qualifier word (`subsp.`,
