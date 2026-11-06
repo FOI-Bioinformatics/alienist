@@ -191,7 +191,10 @@ Per run, written to `<output>/<basename>.*`:
   smaller non-host match below a best match that is not foreign; it can rest on one
   hash, so it does not affect the relation or the score. Regions with identical sequence are
   sketched once (sourmash names outputs by md5).
-  `--sourmash_db` accepts several databases at once; the recommended pair is GTDB R226
+  `--sourmash_db` accepts several databases at once, each searched by its own
+  `multigather` (sourmash 4.9.4 can crash on databases of different scaled values
+  searched together), with matches merged by the fraction of the region they hold, and
+  virus-named references above 1 Mb ignored (`MAX_VIRAL_GENOME_BP`); the recommended pair is GTDB R226
   (bacteria/archaea, scaled=1000) + NCBI-viruses 2025.01 (phage, scaled=50, use
   `--scaled 50`), since islands are often prophage. Download URLs are in
   `alienist/classify.py`'s module docstring.

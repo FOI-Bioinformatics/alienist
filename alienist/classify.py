@@ -16,11 +16,11 @@ Adjacent/overlapping ROIs are merged into larger spans (a 5 kb window is hash-po
 merging raises k-mer support and classification confidence).
 
 sourmash is an optional dependency: install with `pip install "alienist[classify]"`.
-One or more reference databases are supplied with --sourmash_db; gather searches them
-together and picks the best match. Each database is first reduced to the genomes sharing
-a hash with any region; GTDB R226 representatives then took 3.5-11 min of CPU time and
-under 2 GB of memory in total on two genomes (docs/usage.md). The output is
-<basename>.region_taxonomy.tsv. A region whose best match is a non-host taxon is flagged as a nucleotide-evidence foreign
+One or more reference databases are supplied with --sourmash_db; gather searches each
+separately and the match with the largest fraction of the region is the best one. Each
+database is first reduced to the genomes sharing a hash with any region; GTDB R226
+representatives then took 2.7-9.3 min of CPU time and about 4 GB of memory on two genomes
+(docs/usage.md). The output is <basename>.region_taxonomy.tsv. A region whose best match is a non-host taxon is flagged as a nucleotide-evidence foreign
 call; a smaller non-host match below a host best match is reported but not scored.
 
 Reference databases (k=31; download once, supply both for the best coverage -- genomic
@@ -36,6 +36,7 @@ islands are frequently prophage, so the viral DB matters as much as GTDB):
 
 import argparse
 import csv
+import heapq
 import logging
 import os
 import re
@@ -109,9 +110,10 @@ _UNREADABLE_DB_MARKERS = ('Invalid Zip archive', 'Error while reading signatures
 
 def _parse_matches(csv_path):
     """Matches from a sourmash gather/multigather CSV, in gather's order (largest
-    remaining overlap first): [{name, f_match, bp}, ...]. `bp` is the overlap not
-    already claimed by an earlier match; sourmash estimates it from the sketch, so
-    it moves in steps of the database's scaled value."""
+    remaining overlap first): [{name, f_match, bp, f_query}, ...]. `bp` is the overlap
+    not already claimed by an earlier match; sourmash estimates it from the sketch, so
+    it moves in steps of the database's scaled value. `f_query` is the same overlap as
+    a fraction of the query's hashes at that scale."""
     with open(csv_path) as fo:
         rows = list(csv.DictReader(fo))
     matches = []
@@ -125,7 +127,8 @@ def _parse_matches(csv_path):
         if not name:
             continue
         matches.append({'name': name, 'f_match': float(row.get('f_match', 0) or 0),
-                        'bp': int(float(row.get('unique_intersect_bp', 0) or 0))})
+                        'bp': int(float(row.get('unique_intersect_bp', 0) or 0)),
+                        'f_query': float(row.get('f_unique_to_query', 0) or 0)})
     return matches
 
 
@@ -146,7 +149,8 @@ def _search_failure(command, returncode, stderr, ksize, scaled, db=None):
         return (f'sourmash could not read the database{which} (exit {returncode}); the file '
                 f'may be damaged or an incomplete download:\n{tail.splitlines()[-1]}')
     # the other common cause is a --ksize/--scaled mismatch against the database
-    return (f'sourmash {command} failed (exit {returncode}); check that --ksize '
+    against = f' against {db}' if db else ''
+    return (f'sourmash {command} failed{against} (exit {returncode}); check that --ksize '
             f'(here {ksize}) and --scaled (here {scaled}) are compatible with the '
             f'database(s):\n{tail}')
 
@@ -179,7 +183,7 @@ def _has_signatures(path):
 
 def _candidate_databases(sig, dbs, ksize, scaled, workdir):
     """For each database, the references sharing at least one hash with any region,
-    saved as a small database of its own. Gather searches a whole database once per
+    saved as a small database of its own: [(db, path), ...]. Gather searches a whole database once per
     query, so with many regions most of the time goes on references that match none
     of them; this scans each database once.
 
@@ -205,8 +209,77 @@ def _candidate_databases(sig, dbs, ksize, scaled, workdir):
         if r.returncode != 0 and _NO_QUERY_HASHES not in r.stderr:
             raise RuntimeError(_search_failure('prefetch', r.returncode, r.stderr, ksize, scaled, db))
         if r.returncode == 0 and _has_signatures(out):
-            candidates.append(out)
+            out = _without_oversized_viruses(out, ksize)
+            if out:
+                candidates.append((db, out))
     return candidates
+
+
+def _without_oversized_viruses(path, ksize):
+    """A candidate database without references named as viruses but too large to be a
+    phage (MAX_VIRAL_GENOME_BP), or None if nothing remains. NCBI-viruses 2025.01 holds
+    such entries: Salmonella phage S.Kent 1-2-1 sketches to about 3.2 Mb and matched 40
+    of 40 random Salmonella LT2 windows, so it looks like a bacterial assembly. Removed
+    before gather, so that it cannot claim hashes from a real phage."""
+    with zipfile.ZipFile(path) as zf:
+        if 'SOURMASH-MANIFEST.csv' not in zf.namelist():
+            log.warning(f'{os.path.basename(path)} has no manifest; virus-named references '
+                        'were not checked for size')
+            return path
+        lines = zf.read('SOURMASH-MANIFEST.csv').decode().splitlines()
+    rows = list(csv.DictReader(line for line in lines if not line.startswith('#')))
+    oversized = [r for r in rows if is_viral_name(r['name'])
+                 and int(r['n_hashes']) * int(r['scaled']) > MAX_VIRAL_GENOME_BP]
+    if not oversized:
+        return path
+    log.info(f'Ignoring {len(oversized)} virus-named reference(s) larger than '
+             f'{MAX_VIRAL_GENOME_BP} bp: ' + '; '.join(sorted({r["name"] for r in oversized})))
+    if len(oversized) == len(rows):
+        return None
+    folder, name = os.path.split(path)
+    picklist = os.path.join(folder, 'oversized.csv')
+    with open(picklist, 'w') as fo:
+        fo.write('md5\n' + ''.join(f'{r["md5"]}\n' for r in oversized))
+    os.makedirs(os.path.join(folder, 'kept'))
+    kept = os.path.join(folder, 'kept', name)
+    r = subprocess.run(['sourmash', 'sig', 'extract', path, '-k', str(ksize),
+                        '--picklist', f'{picklist}:md5:md5:exclude', '-o', kept],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError(f'sourmash sig extract failed (exit {r.returncode}):\n{_stderr_tail(r.stderr)}')
+    return kept
+
+
+def _gather_matches(sig, candidates, ksize, scaled):
+    """Gather each region against each candidate database: md5 -> matches, largest
+    fraction of the region first.
+
+    Each database gets its own multigather. Given databases of different scaled values
+    together, sourmash 4.9.4 stops with an AssertionError when a match in the coarser
+    one raises the working scale, another reference still matches the rest of the
+    query, and a finer database holds a match with no hash at that scale (seen with
+    GTDB and NCBI-viruses). A query that avoids this still loses the finer database's
+    resolution after the first coarse match. Separate searches keep it, but their
+    matches can claim the same bases, so `bp` is only exclusive within a database
+    (`db`). Matches are ranked by the fraction of the query's hashes, as gather does,
+    not by bases: 5 kb holds about five hashes at scaled=1000, so a noisy estimate there
+    lost to a finer database on bases alone. Ties go to the earlier database."""
+    per_query = {}
+    for i, (db, path) in enumerate(candidates):
+        folder = os.path.join(os.path.dirname(path), 'gather')
+        os.makedirs(folder)
+        # per-query CSVs as <prefix>.<md5>.csv
+        r = subprocess.run(['sourmash', 'multigather', '--query', sig, '--db', path,
+                            '--threshold-bp', '0', '-U'], cwd=folder, capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError(_search_failure('multigather', r.returncode, r.stderr, ksize, scaled, db))
+        for fn in os.listdir(folder):
+            if fn.endswith('.csv'):
+                matches = _parse_matches(os.path.join(folder, fn))
+                for match in matches:
+                    match['db'] = i
+                per_query.setdefault(fn.split('.')[-2], []).append(matches)
+    return {md5: list(heapq.merge(*lists, key=lambda m: -m['f_query'])) for md5, lists in per_query.items()}
 
 
 # ---- orchestration ---------------------------------------------------------
@@ -263,7 +336,7 @@ def classify_regions(regions, query_index, dbs, ksize=31, scaled=200, min_len=0)
     than min_len are reported untested.
 
     All regions are sketched once. Each database is scanned once for the references
-    sharing a hash with any region, and a SINGLE `sourmash multigather` call searches
+    sharing a hash with any region, and one `sourmash multigather` per database searches
     those: a flat .sig.zip (e.g. the 230k-sketch NCBI-viruses DB) is far too slow to
     scan per region."""
     dbs = [dbs] if isinstance(dbs, str) else list(dbs)
@@ -285,22 +358,10 @@ def classify_regions(regions, query_index, dbs, ksize=31, scaled=200, min_len=0)
                 raise RuntimeError(f'sourmash sketch failed (exit {r.returncode}):\n{_stderr_tail(r.stderr)}')
             md5_to_name = _sig_md5_to_name(sig)
             candidates = _candidate_databases(sig, dbs, ksize, scaled, workdir)
-            if candidates:
-                # one multigather over the candidates; per-query CSVs as <prefix>.<md5>.csv
-                r = subprocess.run(['sourmash', 'multigather', '--query', sig, '--db'] + candidates +
-                                   ['--threshold-bp', '0', '-U'], cwd=workdir, capture_output=True, text=True)
-                if r.returncode != 0:
-                    raise RuntimeError(_search_failure('multigather', r.returncode, r.stderr, ksize, scaled))
             matched = {}
-            for fn in os.listdir(workdir):
-                if not fn.endswith('.csv'):
-                    continue
-                md5 = fn.split('.')[-2]
+            for md5, matches in _gather_matches(sig, candidates, ksize, scaled).items():
                 name = md5_to_name.get(md5)
-                if name is None:
-                    continue
-                matches = _parse_matches(os.path.join(workdir, fn))
-                if matches:
+                if name is not None and matches:
                     matched[name] = matches
             for name, region in name_to_region.items():
                 matches = matched.get(aliases.get(name, name))
@@ -330,6 +391,9 @@ _NAME_STOPWORDS = {
     'draft', 'assembly', 'dna', 'whole', 'shotgun', 'partial', 'group', 'complex',
     'symbiont', 'endosymbiont', 'metagenome', 'environmental', 'sample',
 }
+# No phage above about 735 kb is known. Larger virus-named references are giant viruses
+# of eukaryotes or, in NCBI-viruses, what look like bacterial assemblies.
+MAX_VIRAL_GENOME_BP = 1_000_000
 _VIRAL_WORDS = {'phage', 'virus', 'viruses', 'prophage', 'bacteriophage', 'virophage', 'viroid'}
 
 
@@ -441,7 +505,8 @@ def nonhost_match(matches, host_tokens):
     The top match sets assigned_taxon and host_relation, and in a region that is
     mostly host DNA it is the host, however foreign the insert it contains. `taxon`
     is the largest later match that is foreign to the host; `bp` sums all such
-    matches. Empty when the top match is itself foreign, because the relation then
+    matches from one database, the database with the largest sum, because matches
+    from different databases can claim the same bases. Empty when the top match is itself foreign, because the relation then
     already says so. This is reported only and does not affect the score: such a
     match can rest on very few k-mers, and DNA shared between related genera can
     produce one."""
@@ -450,7 +515,10 @@ def nonhost_match(matches, host_tokens):
     foreign = [m for m in matches[1:] if is_foreign_to_host(m['name'], host_tokens) == 'foreign']
     if not foreign:
         return '', ''
-    return foreign[0]['name'], sum(m.get('bp', 0) for m in foreign)
+    by_db = {}
+    for m in foreign:
+        by_db[m.get('db', 0)] = by_db.get(m.get('db', 0), 0) + m.get('bp', 0)
+    return foreign[0]['name'], max(by_db.values())
 
 
 def write_results(results, host_tokens, out_path, min_foreign_bp=DEFAULT_MIN_FOREIGN_BP):
