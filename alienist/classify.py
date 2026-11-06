@@ -17,10 +17,10 @@ merging raises k-mer support and classification confidence).
 
 sourmash is an optional dependency: install with `pip install "alienist[classify]"`.
 One or more reference databases are supplied with --sourmash_db; gather searches each
-separately and the match with the largest fraction of the region is the best one. Each database is first reduced to the genomes sharing
-a hash with any region; GTDB R226 representatives then took 3.5-11 min of CPU time and
-under 2 GB of memory in total on two genomes (docs/usage.md). The output is
-<basename>.region_taxonomy.tsv. A region whose best match is a non-host taxon is flagged as a nucleotide-evidence foreign
+separately and the match with the largest fraction of the region is the best one. Each
+database is first reduced to the genomes sharing a hash with any region; GTDB R226
+representatives then took 2.7-9.3 min of CPU time and about 4 GB of memory on two genomes
+(docs/usage.md). The output is <basename>.region_taxonomy.tsv. A region whose best match is a non-host taxon is flagged as a nucleotide-evidence foreign
 call; a smaller non-host match below a host best match is reported but not scored.
 
 Reference databases (k=31; download once, supply both for the best coverage -- genomic

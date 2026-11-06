@@ -326,19 +326,28 @@ them.
 `classify` searches in two stages on a single thread. `sourmash prefetch` scans each
 database once for genomes sharing a hash with any region, and `sourmash multigather`
 then searches only those genomes for each region. Searching the whole database once
-per region gives the same output at much greater cost. Against GTDB R226
-representatives (3.6 GB), on an Apple M3 Pro laptop, compared with version 1.11.0:
+per region gives the same best matches at much greater cost. On an Apple M3 Pro laptop,
+against GTDB R226 representatives (3.6 GB) alone or with NCBI-viruses 2025.01 at
+`--scaled 50`:
 
-| Run | Regions | CPU time, 1.11.0 | CPU time, two stages | Peak memory, 1.11.0 | Peak memory, two stages |
-|---|---|---|---|---|---|
-| Example assembly | 19 | 72 min | 3.5 min | 4.2 GB | 1.6 GB |
-| *Salmonella* LT2 benchmark case | 49 | 152 min | 11 min | 4.8 GB | 1.9 GB |
+| Run | Regions | CPU time, 1.11.0 | CPU time, two stages | Peak memory, two stages |
+|---|---|---|---|---|
+| Example assembly, GTDB | 19 | 72 min | 2.7 min | 3.8-4.0 GB |
+| *Salmonella* LT2 benchmark case, GTDB | 49 | 152 min | 9.3 min | 2.9 GB |
+| Example assembly, both databases | 19 | stops with an error | 4.1 min | 2.9 GB |
+| *Salmonella* LT2 benchmark case, both databases | 49 | 203 min | 11 min | 2.5 GB |
 
-The `.region_taxonomy.tsv` and `.foreign_regions.tsv` outputs were byte-identical in
-both cases. These are two genomes on one machine, so treat the figures as an
+The two-stage runs ran one at a time. The 1.11.0 runs shared the machine with other work,
+which inflates CPU time: one region alone took 2.7 min, which gives about 50 and 130 min
+for GTDB. Peak memory varied between runs of the same search, so plan for about 4 GB;
+1.11.0 reached 3.3 GB on one region alone, and a reduction was not established.
+
+With GTDB alone, `.region_taxonomy.tsv` and `.foreign_regions.tsv` were byte-identical
+to 1.11.0 on both genomes. With both databases on *Salmonella*, only `nonhost_taxon` and
+`nonhost_bp` differed. These are two genomes on one machine, so treat the figures as an
 indication; the gain depends on how many genomes share a hash with the regions. The
-NCBI-viruses database was not measured. The number of merged regions is logged at the
-start of a run. To reduce it, raise `--merge_gap` or `--min_region_len`.
+number of merged regions is logged at the start of a run. To reduce it, raise
+`--merge_gap` or `--min_region_len`.
 
 Each classified region gets a `host_relation`. The best match's genus is the first
 word of its name that is not an accession, a rank or qualifier word (`subsp.`,

@@ -9,10 +9,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 - `classify` searches in two stages: `sourmash prefetch` reduces each database to the
   genomes sharing a hash with any region, and `multigather` searches only those.
-  Against GTDB R226 representatives, CPU time fell from 72 to 3.5 minutes on the example
-  assembly (19 regions) and from 152 to 11 minutes on *Salmonella* LT2 (49 regions), and
-  peak memory from about 4.5 GB to under 2 GB. Outputs were byte-identical on both. The
-  NCBI-viruses database was not measured; see `docs/usage.md`.
+  Against GTDB R226 representatives, CPU time fell from about 50 to 2.7 minutes on the
+  example assembly (19 regions) and from about 130 to 9.3 minutes on *Salmonella* LT2 (49
+  regions), with byte-identical outputs on both. Peak memory is about 4 GB, and a reduction
+  was not established; see `docs/usage.md`.
 - A `classify` failure against one of several databases now names that database.
 - `classify` searches each database with its own `multigather` and merges the matches by
   the fraction of the region they hold. `nonhost_bp` sums the matches of one database, the one with the largest
