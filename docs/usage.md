@@ -303,7 +303,19 @@ composition scan), merges adjacent ones, and reports the best-matching organism
 per region in `<basename>.region_taxonomy.tsv`. Searching a bacterial and a viral
 database together is recommended, since genomic islands are frequently prophage.
 Keep the query `--scaled` at or below the smallest database's scaled value (use
-`--scaled 50` when the NCBI-viruses database is included). Regions within
+`--scaled 50` when the NCBI-viruses database is included). Each database is searched
+separately and the match holding the largest fraction of the region's hashes becomes
+the best match, so bases shared by matches from different databases are counted for
+each of them. References with a viral name and a sketch above 1 Mb are ignored and
+named in the log. No phage of that size is known, and NCBI-viruses 2025.01 holds 92
+such entries: giant viruses, but also what look like bacterial assemblies. *Salmonella
+phage S.Kent 1-2-1* sketches to about 3.2 Mb and matched random *Salmonella* LT2 windows.
+The limit does not catch every such entry: *Escherichia phage ECO111 5-P* (612 kb), from
+the same submission series, shares 3.5-4.6 kb with six flagged *Salmonella* regions. Check
+a viral `nonhost_taxon` against the reference's size and source before relying on it.
+With the limit, 4 of 40 random 5 kb *Salmonella* windows had a non-host match, of 50-250
+bp, and 0 of 40 on the example assembly; without it, 40 of 40 in a simulation on the
+same *Salmonella* windows. Regions within
 `--merge_gap` bp (default 5000) are merged first, and merged regions shorter than
 `--min_region_len` bp (default 2000) are skipped as too hash-poor to classify. The
 `screen` workflow can run this step automatically with `--sourmash_db`, and
@@ -339,7 +351,8 @@ sequence, in either orientation, are sketched once and share the result.
 The relation describes only the best match, and a window that is mostly host DNA
 has the host as its best match even when it holds a foreign insert. `nonhost_taxon`
 therefore names the largest later match that is foreign to the host, and `nonhost_bp`
-estimates the bases of all such matches together. Both are empty when the best match
+estimates the bases of all such matches from one database, the one with the largest
+total. Both are empty when the best match
 is itself foreign. They do not change the relation or the score, and they need
 checking before use, because they often rest on very little. With GTDB
 representatives (scaled=1000), 1000 bp is a single hash. Against GTDB R226, on the

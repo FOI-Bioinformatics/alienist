@@ -4,6 +4,7 @@ Pure ROI-handling functions are tested directly. The end-to-end sourmash
 classification is gated on the `sourmash` CLI being installed (skipped otherwise).
 """
 
+import os
 import random
 import subprocess
 
@@ -842,3 +843,103 @@ def test_a_damaged_second_database_is_named(tmp_path):
     bad = tmp_path / 'bad.zip'; bad.write_bytes(b'not a database\n' * 50)
     with pytest.raises(RuntimeError, match='could not read the database .*bad.zip'):
         classify.classify_regions([('r', 1, 5000, 'comp')], {'r': donor[:5000]}, [good, str(bad)], scaled=200, min_len=0)
+
+
+# ---- databases of different scaled values ---------------------------------------
+
+def _hashes_at(seq, scaled, tmp_path):
+    """Number of k=31 hashes of a sequence at a scaled value, by way of sourmash."""
+    fa = tmp_path / 'piece.fa'; fa.write_text(f'>piece\n{seq}\n')
+    sig = tmp_path / 'piece.sig'
+    subprocess.run(['sourmash', 'sketch', 'dna', '-p', f'k=31,scaled={scaled}', str(fa), '-f', '-o', str(sig)],
+                   check=True, capture_output=True)
+    r = subprocess.run(['sourmash', 'sig', 'describe', str(sig)], check=True, capture_output=True, text=True)
+    return int(next(line for line in r.stdout.splitlines() if 'size:' in line).split('size:')[1].split()[0])
+
+
+@pytest.mark.skipif(not classify.sourmash_available(), reason='requires the sourmash CLI')
+def test_databases_of_different_scaled_keep_a_match_too_small_for_the_coarser_scale(tmp_path):
+    # searched together, the first match raises the working scale to 1000, where the
+    # phage piece has no hash. A second coarse match leaves hashes in the query, so
+    # sourmash goes on to check the phage and stops with an AssertionError. Hashes that
+    # no reference matches would not do: gather discards them before it starts.
+    first, second, phage = _dna(60000, 91), _dna(60000, 96), _dna(60000, 92)
+    piece = next(p for p in (phage[s:s + 500] for s in range(0, 50000, 250))
+                 if _hashes_at(p, 1000, tmp_path) == 0 and _hashes_at(p, 50, tmp_path) > 0)
+    dbs = [_sketch_db(tmp_path, 'Bacillus subtilis B', first, 1000, 'first.zip'),
+           _sketch_db(tmp_path, 'Geothrix paludis G', second, 1000, 'second.zip'),
+           _sketch_db(tmp_path, 'Escherichia phage P', phage, 50, 'phage.zip')]
+    region = first[:20000] + piece + second[:8000]
+    results = classify.classify_regions([('r', 1, len(region), 'comp')], {'r': region},
+                                        dbs, scaled=50, min_len=0)
+    names = [m['name'] for m in results[0]['matches']]
+    assert names == ['Bacillus subtilis B', 'Geothrix paludis G', 'Escherichia phage P']
+
+
+def test_nonhost_bases_are_not_counted_twice_across_databases():
+    matches = [{'name': 'Bacillus subtilis B', 'bp': 9000, 'db': 0},
+               {'name': 'Escherichia coli E', 'bp': 3000, 'db': 0},
+               {'name': 'Klebsiella pneumoniae K', 'bp': 1000, 'db': 0},
+               {'name': 'Escherichia phage P', 'bp': 3500, 'db': 1}]
+    assert classify.nonhost_match(matches, {'bacillus'}) == ('Escherichia coli E', 4000)
+
+
+@pytest.mark.skipif(not classify.sourmash_available(), reason='requires the sourmash CLI')
+def test_a_larger_match_in_a_later_database_is_the_best_match(tmp_path):
+    host, donor = _dna(60000, 93), _dna(60000, 94)
+    dbs = [_sketch_db(tmp_path, 'Escherichia coli H', host, 200, 'host.zip'),
+           _sketch_db(tmp_path, 'Bacillus subtilis D', donor, 200, 'donor.zip')]
+    region = host[:3000] + donor[:15000]
+    results = classify.classify_regions([('r', 1, len(region), 'comp')], {'r': region},
+                                        dbs, scaled=200, min_len=0)
+    assert [m['name'] for m in results[0]['matches']] == ['Bacillus subtilis D', 'Escherichia coli H']
+
+
+def test_rank_across_databases_uses_the_fraction_of_the_region(tmp_path, monkeypatch):
+    # 5 kb holds few hashes at scaled=1000: fewer estimated bases than the phage at
+    # scaled=50, but the larger fraction of the hashes at its own scale
+    per_db = {'bact.zip': ('Salmonella enterica S', 3000, 0.75), 'phage.zip': ('Escherichia phage P', 3500, 0.70)}
+
+    def fake_run(cmd, cwd=None, **kwargs):
+        name, bp, fraction = per_db[os.path.basename(cmd[cmd.index('--db') + 1])]
+        with open(os.path.join(cwd, 'regions.fasta.abc123.csv'), 'w') as fo:
+            fo.write(f'name,f_match,unique_intersect_bp,f_unique_to_query\n{name},0.1,{bp},{fraction}\n')
+        return subprocess.CompletedProcess(cmd, 0, '', '')
+
+    monkeypatch.setattr(classify.subprocess, 'run', fake_run)
+    candidates = []
+    for filename in per_db:
+        folder = tmp_path / filename
+        folder.mkdir()
+        candidates.append((filename, str(folder / filename)))
+    assert [m['name'] for m in classify._gather_matches('q.sig', candidates, 31, 50)['abc123']] == [
+        'Salmonella enterica S', 'Escherichia phage P']
+
+
+@pytest.mark.skipif(not classify.sourmash_available(), reason='requires the sourmash CLI')
+def test_virus_named_reference_too_large_for_a_phage_is_ignored(tmp_path):
+    # both hold the same sequence, and the oversized one would win if it were searched
+    shared, rest = _dna(5000, 101), _dna(classify.MAX_VIRAL_GENOME_BP + 50000, 102)
+    fake = tmp_path / 'fake.fa'; fake.write_text(f'>Salmonella phage FAKE\n{shared}{rest}\n')
+    real = tmp_path / 'real.fa'; real.write_text(f'>Escherichia phage REAL\n{shared}\n')
+    db = tmp_path / 'viruses.zip'
+    subprocess.run(['sourmash', 'sketch', 'dna', '-p', 'k=31,scaled=50', '--singleton', str(fake), str(real),
+                    '-o', str(db)], check=True, capture_output=True)
+    results = classify.classify_regions([('r', 1, 5000, 'comp')], {'r': shared}, [str(db)], scaled=50, min_len=0)
+    assert results[0]['assigned_taxon'] == 'Escherichia phage REAL'
+
+
+@pytest.mark.skipif(not classify.sourmash_available(), reason='requires the sourmash CLI')
+def test_bacterial_reference_of_the_same_size_is_kept(tmp_path):
+    seq = _dna(classify.MAX_VIRAL_GENOME_BP + 50000, 103)
+    db = _sketch_db(tmp_path, 'Bacillus subtilis B', seq, 1000, 'big.zip')
+    results = classify.classify_regions([('r', 1, 20000, 'comp')], {'r': seq[:20000]}, [db], scaled=1000, min_len=0)
+    assert 'Bacillus' in results[0]['assigned_taxon']
+
+
+@pytest.mark.skipif(not classify.sourmash_available(), reason='requires the sourmash CLI')
+def test_database_holding_only_an_oversized_virus_gives_no_match(tmp_path):
+    seq = _dna(classify.MAX_VIRAL_GENOME_BP + 50000, 104)
+    db = _sketch_db(tmp_path, 'Listeria phage L', seq, 1000, 'only.zip')
+    results = classify.classify_regions([('r', 1, 20000, 'comp')], {'r': seq[:20000]}, [db], scaled=1000, min_len=0)
+    assert results[0]['reason'] == 'no_match'
