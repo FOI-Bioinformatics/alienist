@@ -17,9 +17,10 @@ merging raises k-mer support and classification confidence).
 
 sourmash is an optional dependency: install with `pip install "alienist[classify]"`.
 One or more reference databases are supplied with --sourmash_db; gather searches them
-together and picks the best match. A large database is slow: GTDB R226 representatives
-took about 2.5-3.5 min per region and 5 GB of memory (docs/usage.md). The output is <basename>.region_taxonomy.tsv. A
-region whose best match is a non-host taxon is flagged as a nucleotide-evidence foreign
+together and picks the best match. Each database is first reduced to the genomes sharing
+a hash with any region; GTDB R226 representatives then took 3.5-11 min of CPU time and
+under 2 GB of memory in total on two genomes (docs/usage.md). The output is
+<basename>.region_taxonomy.tsv. A region whose best match is a non-host taxon is flagged as a nucleotide-evidence foreign
 call; a smaller non-host match below a host best match is reported but not scored.
 
 Reference databases (k=31; download once, supply both for the best coverage -- genomic
@@ -42,6 +43,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 from alienist import cli_args
 from alienist import global_functions
@@ -101,6 +103,7 @@ def sourmash_available():
 
 
 _ANSI_ERASE = re.compile(r'\x1b\[[0-9;]*K')
+_NO_QUERY_HASHES = 'no query hashes'
 _UNREADABLE_DB_MARKERS = ('Invalid Zip archive', 'Error while reading signatures')
 
 
@@ -132,18 +135,18 @@ def _stderr_tail(text, n=20):
     return '\n'.join(_ANSI_ERASE.sub('', text or '').strip().splitlines()[-n:])
 
 
-def _multigather_failure(returncode, stderr, ksize, scaled):
-    """The error message for a failed multigather. A database that cannot be read
+def _search_failure(command, returncode, stderr, ksize, scaled, db=None):
+    """The error message for a failed sourmash search. A database that cannot be read
     is reported as that: sourmash raises a traceback for a truncated .zip, and the
     parameter hint would point away from the cause."""
     tail = _stderr_tail(stderr)
     if any(marker in stderr for marker in _UNREADABLE_DB_MARKERS):
         loading = re.findall(r"loading from '([^']+)'", stderr)
-        which = f' {loading[-1]}' if loading else ''
+        which = f' {db or loading[-1]}' if db or loading else ''
         return (f'sourmash could not read the database{which} (exit {returncode}); the file '
                 f'may be damaged or an incomplete download:\n{tail.splitlines()[-1]}')
     # the other common cause is a --ksize/--scaled mismatch against the database
-    return (f'sourmash multigather failed (exit {returncode}); check that --ksize '
+    return (f'sourmash {command} failed (exit {returncode}); check that --ksize '
             f'(here {ksize}) and --scaled (here {scaled}) are compatible with the '
             f'database(s):\n{tail}')
 
@@ -162,6 +165,48 @@ def _sig_md5_to_name(sig_path):
             out[line.split(':', 1)[1].strip()] = name
             name = None
     return out
+
+
+def _has_signatures(path):
+    """Whether a zip saved by `sourmash prefetch` holds any signature. It is written
+    even with no matches, and multigather refuses such a file."""
+    try:
+        with zipfile.ZipFile(path) as zf:
+            return any(name.startswith('signatures/') for name in zf.namelist())
+    except (OSError, zipfile.BadZipFile):
+        return False
+
+
+def _candidate_databases(sig, dbs, ksize, scaled, workdir):
+    """For each database, the references sharing at least one hash with any region,
+    saved as a small database of its own. Gather searches a whole database once per
+    query, so with many regions most of the time goes on references that match none
+    of them; this scans each database once.
+
+    Each database is searched separately because prefetch reduces the query to the
+    coarsest scaled among its databases, which would lose matches in a finer one.
+    The candidate file keeps the database's name, since a signature without a name
+    is reported by the name of the file holding it."""
+    union = os.path.join(workdir, 'union.sig')
+    r = subprocess.run(['sourmash', 'sig', 'merge', sig, '-k', str(ksize), '-o', union],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError(f'sourmash sig merge failed (exit {r.returncode}):\n{_stderr_tail(r.stderr)}')
+    candidates = []
+    for i, db in enumerate(dbs):
+        folder = os.path.join(workdir, f'candidates_{i}')
+        os.makedirs(folder)
+        stem = os.path.splitext(os.path.basename(db.rstrip(os.sep)))[0]
+        out = os.path.join(folder, f'{stem}.zip')
+        r = subprocess.run(['sourmash', 'prefetch', union, db, '--threshold-bp', '0',
+                            '--save-matches', out], cwd=workdir, capture_output=True, text=True)
+        # regions too short to hold a hash at this scale cannot match; multigather
+        # accepts them, prefetch stops
+        if r.returncode != 0 and _NO_QUERY_HASHES not in r.stderr:
+            raise RuntimeError(_search_failure('prefetch', r.returncode, r.stderr, ksize, scaled, db))
+        if r.returncode == 0 and _has_signatures(out):
+            candidates.append(out)
+    return candidates
 
 
 # ---- orchestration ---------------------------------------------------------
@@ -217,9 +262,10 @@ def classify_regions(regions, query_index, dbs, ksize=31, scaled=200, min_len=0)
     contig -> sequence (str). `dbs` is one or more sourmash databases. Regions shorter
     than min_len are reported untested.
 
-    All regions are sketched once and run through a SINGLE `sourmash multigather` call
-    so each (large) database is loaded only once -- a flat .sig.zip (e.g. the 230k-sketch
-    NCBI-viruses DB) is far too slow to reload per region."""
+    All regions are sketched once. Each database is scanned once for the references
+    sharing a hash with any region, and a SINGLE `sourmash multigather` call searches
+    those: a flat .sig.zip (e.g. the 230k-sketch NCBI-viruses DB) is far too slow to
+    scan per region."""
     dbs = [dbs] if isinstance(dbs, str) else list(dbs)
     results, entries, name_to_region, aliases = _regions_to_sketch(regions, query_index, min_len)
     workdir = tempfile.mkdtemp(prefix='alienist_classify_')
@@ -238,11 +284,13 @@ def classify_regions(regions, query_index, dbs, ksize=31, scaled=200, min_len=0)
             if r.returncode != 0:
                 raise RuntimeError(f'sourmash sketch failed (exit {r.returncode}):\n{_stderr_tail(r.stderr)}')
             md5_to_name = _sig_md5_to_name(sig)
-            # one multigather: each DB loaded once; per-query CSVs as <prefix>.<md5>.csv
-            r = subprocess.run(['sourmash', 'multigather', '--query', sig, '--db'] + dbs +
-                               ['--threshold-bp', '0', '-U'], cwd=workdir, capture_output=True, text=True)
-            if r.returncode != 0:
-                raise RuntimeError(_multigather_failure(r.returncode, r.stderr, ksize, scaled))
+            candidates = _candidate_databases(sig, dbs, ksize, scaled, workdir)
+            if candidates:
+                # one multigather over the candidates; per-query CSVs as <prefix>.<md5>.csv
+                r = subprocess.run(['sourmash', 'multigather', '--query', sig, '--db'] + candidates +
+                                   ['--threshold-bp', '0', '-U'], cwd=workdir, capture_output=True, text=True)
+                if r.returncode != 0:
+                    raise RuntimeError(_search_failure('multigather', r.returncode, r.stderr, ksize, scaled))
             matched = {}
             for fn in os.listdir(workdir):
                 if not fn.endswith('.csv'):

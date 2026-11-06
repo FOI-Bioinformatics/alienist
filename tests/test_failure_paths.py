@@ -13,6 +13,7 @@ import csv
 import os
 import subprocess
 import sys
+import zipfile
 
 import pytest
 
@@ -60,7 +61,9 @@ class _Fake:
         self.stderr = stderr
 
 
-def test_classify_multigather_failure_raises(tmp_path, monkeypatch):
+def _fake_sourmash(prefetch, multigather=None):
+    """A subprocess.run standing in for sourmash, with the given search results.
+    A successful prefetch saves one candidate signature."""
     def fake_run(cmd, **kwargs):
         if cmd[1] == 'sketch':
             with open(cmd[cmd.index('-o') + 1], 'w') as fo:
@@ -68,12 +71,29 @@ def test_classify_multigather_failure_raises(tmp_path, monkeypatch):
             return _Fake(0)
         if cmd[1] == 'sig':
             return _Fake(0, stdout='signature: ctg1:1-100\nmd5: abc123\n')
-        if cmd[1] == 'multigather':
-            return _Fake(1, stderr='ERROR: ksize 31 not found in database')
+        if cmd[1] == 'prefetch':
+            if prefetch.returncode == 0:
+                with zipfile.ZipFile(cmd[cmd.index('--save-matches') + 1], 'w') as zf:
+                    zf.writestr('signatures/abc123.sig.gz', '')
+            return prefetch
+        if cmd[1] == 'multigather' and multigather is not None:
+            return multigather
         raise AssertionError(f'unexpected command: {cmd}')
+    return fake_run
 
-    monkeypatch.setattr(classify_mod.subprocess, 'run', fake_run)
+
+def test_classify_multigather_failure_raises(tmp_path, monkeypatch):
+    monkeypatch.setattr(classify_mod.subprocess, 'run', _fake_sourmash(
+        _Fake(0), _Fake(1, stderr='ERROR: ksize 31 not found in database')))
     with pytest.raises(RuntimeError, match='multigather failed'):
+        classify_mod.classify_regions([('ctg1', 1, 100, 'x')], {'ctg1': 'ACGT' * 50},
+                                      [str(tmp_path / 'db.zip')], min_len=0)
+
+
+def test_classify_prefetch_failure_raises(tmp_path, monkeypatch):
+    monkeypatch.setattr(classify_mod.subprocess, 'run', _fake_sourmash(
+        _Fake(1, stderr='ERROR: ksize 31 not found in database')))
+    with pytest.raises(RuntimeError, match='prefetch failed'):
         classify_mod.classify_regions([('ctg1', 1, 100, 'x')], {'ctg1': 'ACGT' * 50},
                                       [str(tmp_path / 'db.zip')], min_len=0)
 
