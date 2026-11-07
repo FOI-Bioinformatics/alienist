@@ -353,8 +353,16 @@ Each classified region gets a `host_relation`. The best match's genus is the fir
 word of its name that is not an accession, a rank or qualifier word (`subsp.`,
 `strain`, `serovar`, ...) or a viral word; a different genus from the dominant
 organism's is `foreign`, the same genus is `host`, and a name with no recognisable
-genus is left blank. A phage or virus match is always `foreign`, since phage are
-named after their host (*Escherichia phage Lambda*). Two regions with the same
+genus is left blank. A phage or virus match is `foreign` even when its name carries
+the host genus, since phage are named after their host (*Escherichia phage Lambda*).
+Such a match, or a viral one with no readable genus, rests on its name alone, so it
+also has to cover at least 10% of the reference (`f_match`, `MIN_VIRAL_NAME_F_MATCH`)
+and is `weak` otherwise. NCBI-viruses 2025.01 holds entries such as *Escherichia phage
+ECO111 5-P* (612 kb) that look like bacterial assemblies and fall below the 1 Mb limit;
+they shared 3.5-4.6 kb with *Salmonella* regions, under 1% of the reference, and at 10%
+would need about 60 kb. A 48 kb phage needs about 5 kb. The value is a judgement and was
+not calibrated on a prophage benchmark; a prophage held only in part by a flagged region
+can fall below it. A viral match naming another genus follows the genus rule. Two regions with the same
 sequence, in either orientation, are sketched once and share the result.
 
 The relation describes only the best match, and a window that is mostly host DNA

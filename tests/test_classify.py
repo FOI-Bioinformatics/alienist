@@ -666,6 +666,50 @@ def test_region_relation_needs_support_for_foreign(name, bp, expected):
     assert classify.region_relation(region, {'escherichia'}) == expected
 
 
+@pytest.mark.parametrize('name, f_match, host, expected', [
+    # foreign only by the viral word: needs MIN_VIRAL_NAME_F_MATCH of the reference
+    ('Escherichia phage ECO111 5-P', 0.0075, {'escherichia'}, 'weak'),
+    ('Escherichia phage Lambda', 0.0999, {'escherichia'}, 'weak'),
+    ('Escherichia phage Lambda', 0.1, {'escherichia'}, 'foreign'),
+    ('Escherichia phage Lambda', 0.6, {'escherichia'}, 'foreign'),
+    ('uncultured virus', 0.01, {'escherichia'}, 'weak'),        # no readable genus
+    ('uncultured virus', 0.5, {'escherichia'}, 'foreign'),
+    ('Escherichia phage Lambda', 0.01, set(), 'weak'),          # host genus unknown
+    ('Escherichia phage Lambda', 0.5, set(), 'foreign'),
+    # another genus: foreign by the ordinary genus rule, whatever the fraction
+    ('Bacillus phage phi29', 0.01, {'escherichia'}, 'foreign'),
+    ('Bacillus subtilis', 0.001, {'escherichia'}, 'foreign'),
+])
+def test_region_relation_a_viral_name_alone_needs_reference_coverage(name, f_match, host, expected):
+    """A virus-named reference carrying the host genus was always foreign; NCBI-viruses
+    holds bacterial-looking assemblies named so (ECO111 5-P, 612 kb), which shared a
+    few kb with Salmonella regions."""
+    region = {'assigned_taxon': name, 'match_bp': 5000, 'f_match': f_match}
+    assert classify.region_relation(region, host) == expected
+
+
+def test_region_relation_reads_f_match_from_text_and_treats_blank_as_zero():
+    base = {'assigned_taxon': 'Escherichia phage Lambda', 'match_bp': 5000}
+    assert classify.region_relation(dict(base, f_match='0.25'), {'escherichia'}) == 'foreign'
+    assert classify.region_relation(dict(base, f_match=''), {'escherichia'}) == 'weak'
+    assert classify.region_relation(base, {'escherichia'}) == 'weak'
+
+
+def test_a_viral_match_covering_little_of_its_reference_gets_no_score_bonus(tmp_path):
+    """The weak relation reaches .foreign_regions.tsv: the same region and match_bp,
+    scored with a phage of the host genus covering 0.75% and 50% of its reference."""
+    scores = {}
+    for f_match, relation in ((0.0075, 'weak'), (0.5, 'foreign')):
+        path = _foreign_regions_file(tmp_path)
+        region = dict(_weak_region(4600), assigned_taxon='Escherichia phage ECO111 5-P',
+                      f_match=f_match)
+        classify.backfill_foreign_regions(str(path), [region], {'escherichia'})
+        row = _read_tsv(path)[0]
+        assert row['nucleotide_relation'] == relation
+        scores[relation] = float(row['confidence'])
+    assert scores['foreign'] > scores['weak']
+
+
 def test_region_relation_minimum_can_be_lowered():
     region = {'assigned_taxon': 'Bacillus subtilis', 'match_bp': 1000}
     assert classify.region_relation(region, {'escherichia'}, min_foreign_bp=1000) == 'foreign'

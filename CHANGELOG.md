@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+- `classify`: a viral best match that is foreign only by its viral name (the name carries
+  the host genus or no genus) is `weak`, with no score bonus, unless the region covers at
+  least 10% of the reference (`f_match`). Virus-named entries in NCBI-viruses 2025.01
+  that look like bacterial assemblies and are below the 1 Mb limit (*Escherichia phage
+  ECO111 5-P*, 612 kb) could otherwise give a foreign call on a few kb shared. The 10%
+  is a judgement, not calibrated on a prophage benchmark.
+
 ## [1.12.0] - 2026-11-06
 
 ### Changed
