@@ -22,7 +22,9 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Bio-Informatics",
 ]
 dependencies = [
-    "biopython",
+    # 1.88 rejects text before the first FASTA header; 1.86 only warned and
+    # read a plain-text --query as an empty assembly
+    "biopython>=1.88",
 ]
 
 [project.urls]
@@ -31,7 +33,7 @@ Issues = "https://github.com/FOI-Bioinformatics/alienist/issues"
 Changelog = "https://github.com/FOI-Bioinformatics/alienist/blob/main/CHANGELOG.md" 
 
 # DIAMOND is an external system dependency (not pip-installable). Install via conda/mamba:
-#   mamba create -n alienist -c conda-forge -c bioconda python=3.13 diamond biopython
+#   mamba create -n alienist -c conda-forge -c bioconda python=3.13 diamond 'biopython>=1.88'
 # It must be available on PATH for the build/align submodules.
 
 [project.optional-dependencies]

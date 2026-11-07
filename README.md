@@ -18,7 +18,7 @@ external dependency, installed through conda/mamba from bioconda. Alienist is no
 on PyPI, so the Python package is installed from a clone of this repository.
 
 ```
-mamba create -n alienist -c conda-forge -c bioconda python=3.13 diamond biopython
+mamba create -n alienist -c conda-forge -c bioconda python=3.13 diamond 'biopython>=1.88'
 mamba activate alienist
 git clone https://github.com/FOI-Bioinformatics/alienist
 pip install ./alienist
