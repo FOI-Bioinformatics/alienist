@@ -89,6 +89,19 @@ def test_query_loader_reports_text_that_is_not_fasta(tmp_path):
         parse.load_query_sequences(str(p))
 
 
+def test_query_loader_reports_text_before_the_first_header(tmp_path):
+    """Biopython 1.86 warned and skipped such text; 1.88, the minimum, rejects it."""
+    p = tmp_path / 'notes.fa'
+    p.write_text('assembly v2, see notes\n>c1\nACGT\n')
+    with pytest.raises(parse.QueryFastaError, match='could not be read as a FASTA file'):
+        parse.load_query_sequences(str(p))
+    gz = tmp_path / 'text.fa.gz'
+    with gzip.open(gz, 'wt') as fo:
+        fo.write('just some text\n')
+    with pytest.raises(parse.QueryFastaError):
+        parse.load_query_sequences(str(gz))
+
+
 def test_query_loader_warns_when_the_file_has_no_sequences(tmp_path, capsys):
     p = tmp_path / 'empty.fa'
     p.write_text('')

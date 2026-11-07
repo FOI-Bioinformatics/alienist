@@ -13,6 +13,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that look like bacterial assemblies and are below the 1 Mb limit (*Escherichia phage
   ECO111 5-P*, 612 kb) could otherwise give a foreign call on a few kb shared. The 10%
   is a judgement, not calibrated on a prophage benchmark.
+- Biopython 1.88 or later is required. Biopython 1.86 warned about text before the first
+  FASTA header and skipped it, so a plain-text `--query` read as an assembly with no
+  sequences; 1.88 rejects it, and `parse` reports the file as unreadable. 1.88 also
+  rejects blank lines before the first header.
 
 ## [1.12.0] - 2026-11-06
 

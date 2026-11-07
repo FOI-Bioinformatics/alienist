@@ -10,7 +10,7 @@ Alienist is a bioinformatics tool that determines the organism(s) present in a D
 
 ```bash
 # Dependencies (via conda/mamba; python pinned to a version CI tests)
-mamba create -n alienist -c conda-forge -c bioconda python=3.13 diamond biopython
+mamba create -n alienist -c conda-forge -c bioconda python=3.13 diamond 'biopython>=1.88'
 mamba activate alienist
 
 # Install package (not on PyPI; run from a clone)
