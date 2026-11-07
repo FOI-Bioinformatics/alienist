@@ -155,8 +155,11 @@ def _search_failure(command, returncode, stderr, ksize, scaled, db=None):
             f'database(s):\n{tail}')
 
 
-def _sig_md5_to_name(sig_path):
-    """Map each signature's md5 -> its name, via `sourmash sig describe`."""
+def _sig_md5_to_names(sig_path):
+    """Map each signature's md5 -> the names carrying it, via `sourmash sig describe`.
+    Regions of different sequence can sketch to the same hashes, and so the same md5
+    (near-identical copies of a prophage or IS element differing only outside the
+    sampled k-mers)."""
     r = subprocess.run(['sourmash', 'sig', 'describe', sig_path], capture_output=True, text=True)
     if r.returncode != 0:
         raise RuntimeError(f'sourmash sig describe failed (exit {r.returncode}):\n{_stderr_tail(r.stderr)}')
@@ -166,7 +169,7 @@ def _sig_md5_to_name(sig_path):
         if line.startswith('signature:'):
             name = line.split(':', 1)[1].strip()
         elif line.startswith('md5:') and name is not None:
-            out[line.split(':', 1)[1].strip()] = name
+            out.setdefault(line.split(':', 1)[1].strip(), []).append(name)
             name = None
     return out
 
@@ -268,9 +271,12 @@ def _gather_matches(sig, candidates, ksize, scaled):
     for i, (db, path) in enumerate(candidates):
         folder = os.path.join(os.path.dirname(path), 'gather')
         os.makedirs(folder)
-        # per-query CSVs as <prefix>.<md5>.csv
+        # per-query CSVs as <prefix>.<md5>.csv. Regions with the same sketch share an
+        # md5 and so an output name; sourmash fails on the second unless overwriting is
+        # allowed. Their searches are identical, so the overwrite loses nothing.
         r = subprocess.run(['sourmash', 'multigather', '--query', sig, '--db', path,
-                            '--threshold-bp', '0', '-U'], cwd=folder, capture_output=True, text=True)
+                            '--threshold-bp', '0', '-U', '--force-allow-overwrite-output'],
+                           cwd=folder, capture_output=True, text=True)
         if r.returncode != 0:
             raise RuntimeError(_search_failure('multigather', r.returncode, r.stderr, ksize, scaled, db))
         for fn in os.listdir(folder):
@@ -293,7 +299,9 @@ def _regions_to_sketch(regions, query_index, min_len=0):
     same sequence -- two copies of one IS element, both flagged, the common case
     for a mobile element -- sketch to the same md5, and `sourmash multigather -U`
     names its per-query outputs by md5: it detected the overwrite and failed the
-    whole run. The duplicate is classified once and its result shared."""
+    whole run. The duplicate is classified once and its result shared. Regions of
+    different sequence can still share a sketch; _gather_matches and
+    _sig_md5_to_names handle that."""
     untested = []
     entries = []
     name_to_region = {}
@@ -356,13 +364,13 @@ def classify_regions(regions, query_index, dbs, ksize=31, scaled=200, min_len=0)
                                 rfa, '--singleton', '-o', sig], capture_output=True, text=True)
             if r.returncode != 0:
                 raise RuntimeError(f'sourmash sketch failed (exit {r.returncode}):\n{_stderr_tail(r.stderr)}')
-            md5_to_name = _sig_md5_to_name(sig)
+            md5_to_names = _sig_md5_to_names(sig)
             candidates = _candidate_databases(sig, dbs, ksize, scaled, workdir)
             matched = {}
             for md5, matches in _gather_matches(sig, candidates, ksize, scaled).items():
-                name = md5_to_name.get(md5)
-                if name is not None and matches:
-                    matched[name] = matches
+                if matches:
+                    for name in md5_to_names.get(md5, ()):
+                        matched[name] = matches
             for name, region in name_to_region.items():
                 matches = matched.get(aliases.get(name, name))
                 if matches:

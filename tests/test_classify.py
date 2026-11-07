@@ -110,6 +110,42 @@ def _dna(n, seed):
 
 
 @pytest.mark.skipif(not classify.sourmash_available(), reason='requires the sourmash CLI')
+def test_regions_with_different_sequence_but_the_same_sketch_both_get_the_result(tmp_path):
+    """Two near-identical prophage copies in Clostridioides difficile 630 differ only
+    outside the sampled k-mers: the sequence check sketches both, they share an md5,
+    and `multigather -U` stopped the run with 'detected overwritten outputs'."""
+    sourmash = pytest.importorskip('sourmash')
+    scaled = 1000
+    element = _dna(8000, 11)
+
+    def hashes(seq):
+        mh = sourmash.MinHash(n=0, ksize=31, scaled=scaled)
+        mh.add_sequence(seq)
+        return set(mh.hashes)
+
+    ref = hashes(element)
+    assert ref
+    for p in range(100, len(element) - 100, 37):
+        variant = element[:p] + ('A' if element[p] != 'A' else 'C') + element[p + 1:]
+        if hashes(variant) == ref:
+            break
+    else:
+        pytest.fail('no single-base change kept the sketch')
+    genome = _dna(3000, 12) + element + _dna(3000, 13) + variant + _dna(3000, 14)
+    s1, s2 = 3001, 3000 + len(element) + 3000 + 1
+
+    fasta = tmp_path / 'ref.fasta'; fasta.write_text(f'>p\n{element}\n')
+    db = tmp_path / 'db.zip'
+    subprocess.run(['sourmash', 'sketch', 'dna', '-p', f'k=31,scaled={scaled}', str(fasta),
+                    '--name', 'Bacillus phage ELEMENT', '-o', str(db)], check=True, capture_output=True)
+    regions = [('c1', s1, s1 + len(element) - 1, 'comp'), ('c1', s2, s2 + len(element) - 1, 'comp')]
+    results = classify.classify_regions(regions, {'c1': genome}, str(db), ksize=31,
+                                        scaled=scaled, min_len=0)
+    assert [r['reason'] for r in results] == ['ok', 'ok']
+    assert all(r['assigned_taxon'] == 'Bacillus phage ELEMENT' for r in results)
+
+
+@pytest.mark.skipif(not classify.sourmash_available(), reason='requires the sourmash CLI')
 def test_classify_names_foreign_donor(tmp_path):
     host = _dna(120000, 1)
     donor = _dna(80000, 2)
