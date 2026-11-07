@@ -350,8 +350,9 @@ number of merged regions is logged at the start of a run. To reduce it, raise
 `--merge_gap` or `--min_region_len`.
 
 Each classified region gets a `host_relation`. The best match's genus is the first
-word of its name that is not an accession, a rank or qualifier word (`subsp.`,
-`strain`, `serovar`, ...) or a viral word; a different genus from the dominant
+capitalised word of its name that is not an accession, a rank or qualifier word
+(`subsp.`, `strain`, `serovar`, ...), a viral word or a family or order name (ending in
+-viridae, -virinae, -virales or -aceae), so *uncultured human fecal virus* has none; a different genus from the dominant
 organism's is `foreign`, the same genus is `host`, and a name with no recognisable
 genus is left blank. A phage or virus match is `foreign` even when its name carries
 the host genus, since phage are named after their host (*Escherichia phage Lambda*).

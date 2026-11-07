@@ -70,6 +70,27 @@ def test_host_relation_ignores_rank_and_qualifier_words():
     assert classify.is_foreign_to_host('uncultured bacterium', {host}) == ''
 
 
+@pytest.mark.parametrize('name, genus', [
+    # a genus is capitalised; lower-case descriptors are not genera
+    ('GCA_001857805.1 uncultured human fecal virus', None),
+    ('crAssphage cr1', None),
+    # family, subfamily and order names are not genera
+    ('GCA_948282655.1 Myoviridae environmental samples', None),
+    ('uncultured Caudovirales phage', None),
+    ('Enterobacteriaceae bacterium', None),
+    ('GCA_900291425.1 Bacteriophage sp.', None),
+    # unchanged
+    ('[Clostridium] difficile 630', 'clostridium'),
+    ('Candidatus Pelagibacter ubique', 'pelagibacter'),
+    ('Streptococcus satellite phage Javan607', 'streptococcus'),
+    ('NC_001416.1 Escherichia phage Lambda, complete genome', 'escherichia'),
+])
+def test_taxon_genus_needs_a_capitalised_genus_name(name, genus):
+    """'uncultured human fecal virus' read as genus 'human' (NCBI-viruses 2025.01), so
+    on any host its match was foreign by the genus rule."""
+    assert classify.taxon_genus(name) == genus
+
+
 def test_a_phage_named_after_the_host_is_foreign():
     """Phage carry the host genus in their name; the prophage case the viral
     database exists for could never be called foreign by a token rule."""
