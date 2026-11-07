@@ -724,23 +724,27 @@ def test_region_relation_needs_support_for_foreign(name, bp, expected):
 
 
 @pytest.mark.parametrize('name, f_match, host, expected', [
-    # foreign only by the viral word: needs MIN_VIRAL_NAME_F_MATCH of the reference
+    # any viral best match needs MIN_VIRAL_F_MATCH of the reference
     ('Escherichia phage ECO111 5-P', 0.0075, {'escherichia'}, 'weak'),
-    ('Escherichia phage Lambda', 0.0999, {'escherichia'}, 'weak'),
-    ('Escherichia phage Lambda', 0.1, {'escherichia'}, 'foreign'),
+    ('Escherichia phage Lambda', 0.0499, {'escherichia'}, 'weak'),
+    ('Escherichia phage Lambda', 0.05, {'escherichia'}, 'foreign'),
     ('Escherichia phage Lambda', 0.6, {'escherichia'}, 'foreign'),
     ('uncultured virus', 0.01, {'escherichia'}, 'weak'),        # no readable genus
     ('uncultured virus', 0.5, {'escherichia'}, 'foreign'),
     ('Escherichia phage Lambda', 0.01, set(), 'weak'),          # host genus unknown
     ('Escherichia phage Lambda', 0.5, set(), 'foreign'),
-    # another genus: foreign by the ordinary genus rule, whatever the fraction
-    ('Bacillus phage phi29', 0.01, {'escherichia'}, 'foreign'),
+    # a viral name of another genus too: ECO111 5-P on Salmonella, A18a on E. coli
+    ('Escherichia phage ECO111 5-P', 0.0075, {'salmonella'}, 'weak'),
+    ('Campylobacter phage A18a', 0.04, {'escherichia'}, 'weak'),
+    ('Bacillus phage phi29', 0.05, {'escherichia'}, 'foreign'),
+    # not viral: the genus rule alone, whatever the fraction
     ('Bacillus subtilis', 0.001, {'escherichia'}, 'foreign'),
 ])
-def test_region_relation_a_viral_name_alone_needs_reference_coverage(name, f_match, host, expected):
-    """A virus-named reference carrying the host genus was always foreign; NCBI-viruses
-    holds bacterial-looking assemblies named so (ECO111 5-P, 612 kb), which shared a
-    few kb with Salmonella regions."""
+def test_region_relation_a_viral_match_needs_reference_coverage(name, f_match, host, expected):
+    """A viral best match was always foreign. NCBI-viruses holds virus-named entries
+    that look like bacterial assemblies or carry bacterial DNA (ECO111 5-P, 612 kb;
+    A18a, about 170 kb); in a prophage benchmark they shared a few kb with ordinary
+    chromosome, whatever genus the name carried."""
     region = {'assigned_taxon': name, 'match_bp': 5000, 'f_match': f_match}
     assert classify.region_relation(region, host) == expected
 

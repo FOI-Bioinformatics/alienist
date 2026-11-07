@@ -7,12 +7,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Changed
-- `classify`: a viral best match that is foreign only by its viral name (the name carries
-  the host genus or no genus) is `weak`, with no score bonus, unless the region covers at
-  least 10% of the reference (`f_match`). Virus-named entries in NCBI-viruses 2025.01
-  that look like bacterial assemblies and are below the 1 Mb limit (*Escherichia phage
-  ECO111 5-P*, 612 kb) could otherwise give a foreign call on a few kb shared. The 10%
-  is a judgement, not calibrated on a prophage benchmark.
+- `classify`: a viral best match is `weak`, with no score bonus, unless the region covers
+  at least 5% of the reference (`f_match`, `MIN_VIRAL_F_MATCH`), whatever genus its name
+  carries. Virus-named entries in NCBI-viruses 2025.01 below the 1 Mb limit that look
+  like bacterial assemblies or carry bacterial DNA (*Escherichia phage ECO111 5-P*, 612
+  kb; *Campylobacter phage A18a*) could otherwise give a foreign call on a few kb shared.
+  The value comes from a prophage benchmark of 28 genomes (`tests/eval/prophage/`,
+  `docs/usage.md`): on flagged regions it kept 20 of 20 prophage matches and 8 of 43
+  others; 10% kept 15 of 20.
 - Biopython 1.88 or later is required. Biopython 1.86 warned about text before the first
   FASTA header and skipped it, so a plain-text `--query` read as an assembly with no
   sequences; 1.88 rejects it, and `parse` reports the file as unreadable. 1.88 also

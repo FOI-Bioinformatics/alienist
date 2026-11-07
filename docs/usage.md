@@ -356,14 +356,37 @@ capitalised word of its name that is not an accession, a rank or qualifier word
 organism's is `foreign`, the same genus is `host`, and a name with no recognisable
 genus is left blank. A phage or virus match is `foreign` even when its name carries
 the host genus, since phage are named after their host (*Escherichia phage Lambda*).
-Such a match, or a viral one with no readable genus, rests on its name alone, so it
-also has to cover at least 10% of the reference (`f_match`, `MIN_VIRAL_NAME_F_MATCH`)
-and is `weak` otherwise. NCBI-viruses 2025.01 holds entries such as *Escherichia phage
-ECO111 5-P* (612 kb) that look like bacterial assemblies and fall below the 1 Mb limit;
-they shared 3.5-4.6 kb with *Salmonella* regions, under 1% of the reference, and at 10%
-would need about 60 kb. A 48 kb phage needs about 5 kb. The value is a judgement and was
-not calibrated on a prophage benchmark; a prophage held only in part by a flagged region
-can fall below it. A viral match naming another genus follows the genus rule. Two regions with the same
+A viral best match also has to cover at least 5% of the reference (`f_match`,
+`MIN_VIRAL_F_MATCH`), whatever genus its name carries, and is `weak` otherwise.
+NCBI-viruses 2025.01 holds virus-named entries below the 1 Mb limit that look like
+bacterial assemblies or carry bacterial DNA, such as *Escherichia phage ECO111 5-P*
+(612 kb) and *Campylobacter phage A18a* (about 170 kb). They share a few kb with
+ordinary chromosome of other genera, under 2% of the reference.
+
+The value was set on a prophage benchmark: 28 complete RefSeq genomes of 22 genera
+(`tests/eval/prophage/`), prophages called with PhiSpy 5.0.10, regions classified
+against NCBI-viruses alone so that every best match is viral. Regions sharing at
+least 3000 bp with their best match, which would otherwise be `foreign`:
+
+| Regions | Over a PhiSpy prophage: kept at 5% / 10% | Elsewhere: kept at 5% / 10% |
+| --- | --- | --- |
+| Flagged by the composition scan | 20 of 20 / 15 of 20 | 8 of 43 / 4 of 43 |
+| 10 kb tiles across each prophage | 129 of 133 / 88 of 133 | |
+| Whole prophages | 49 of 49 / 44 of 49 | |
+| Random 5 and 20 kb windows, 10 kb or more from a prophage | | 18 of 33 / 11 of 33 |
+
+The random windows are 1680 in all; 33 had a viral best match sharing 3000 bp or more.
+A flagged region often holds only part of a prophage, which is why 10% lost real
+prophage matches. The regions marked "elsewhere" are not all false: several lie in
+phage DNA PhiSpy did not call, such as *Lactococcus lactis* IL1403 bIL311, satellite
+phages in *Streptococcus*, further prophages in *E. coli* O157 Sakai, phage-plasmids in
+*Klebsiella pneumoniae*, and the *Pseudomonas aeruginosa* PAO1 pyocin region. Others
+match a virus-named reference across the whole window outside any known prophage
+(*Pseudomonas phage* Y5 to Y13 on PAO1), which no threshold on `f_match` can separate;
+the cause was not established.
+A cap on the size the reference appears to have (`match_bp / f_match`) added little
+over 5% and would remove large phages. The benchmark has 20 flagged prophage regions in
+8 genomes, so the value is an estimate. Two regions with the same
 sequence, in either orientation, are sketched once and share the result.
 
 The relation describes only the best match, and a window that is mostly host DNA
