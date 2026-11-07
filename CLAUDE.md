@@ -184,7 +184,9 @@ Per run, written to `<output>/<basename>.*`:
   (foreign/weak/host) flag - the nucleotide identity for foreign DNA with no protein hit.
   The relation compares the match's genus (first name token that is not an
   accession, a rank/qualifier word or a viral word) with the dominant organism's;
-  a phage/virus match is always foreign (phage are named after their host); a
+  a phage/virus match is foreign (phage are named after their host), but one foreign by
+  its viral name alone (host genus or no genus) is `weak` below
+  `MIN_VIRAL_NAME_F_MATCH` (0.1) of the reference covered; a
   name with no recognisable genus is blank; a foreign match sharing less than
   `--min_foreign_bp` (default 3000) is `weak`, with no score bonus, and `classify` warns
   when no region matched the host genus. `nonhost_taxon`/`nonhost_bp` report a

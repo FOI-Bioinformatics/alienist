@@ -469,7 +469,8 @@ def is_foreign_to_host(taxon, host_tokens):
     A viral / phage match is foreign whatever genus its name carries: phage are
     named after their host ('Escherichia phage Lambda'), so a token rule could
     never call the prophage -- the case the viral database exists for -- foreign
-    to an Escherichia host. Otherwise the taxon's genus is compared with the
+    to an Escherichia host (region_relation asks such a match to cover part of
+    the reference before it counts). Otherwise the taxon's genus is compared with the
     host's: a different genus is foreign, the same genus is host (k-mer matches
     between species of one genus are too common to call foreign). A name with no
     recognisable genus is undetermined."""
@@ -487,15 +488,47 @@ def is_foreign_to_host(taxon, host_tokens):
     return 'host' if genus in host_tokens else 'foreign'
 
 
+# A viral best match whose name gives no genus other than the host's is foreign only
+# because of its viral word. Such a match also has to cover this fraction of the
+# reference (f_match). NCBI-viruses 2025.01 holds bacterial-looking assemblies named
+# as phage of the host genus that the 1 Mb limit misses (Escherichia phage ECO111 5-P,
+# 612 kb, shared 3.5-4.6 kb with Salmonella regions, f_match below 0.01); at 0.1 such
+# an entry needs about 60 kb shared, a 48 kb phage about 5 kb. A judgement, not a
+# calibration: no prophage benchmark was available.
+MIN_VIRAL_NAME_F_MATCH = 0.1
+
+
+def _foreign_by_viral_name_alone(taxon, host_tokens):
+    """Whether is_foreign_to_host calls `taxon` foreign only because its name is
+    viral: the name carries the host genus, no readable genus, or the host is unknown."""
+    if not is_viral_name(taxon):
+        return False
+    genus = taxon_genus(taxon)
+    return not host_tokens or genus is None or genus in host_tokens
+
+
 def region_relation(region, host_tokens, min_foreign_bp=DEFAULT_MIN_FOREIGN_BP):
     """host_relation of a classified region: is_foreign_to_host, except that a foreign
-    best match sharing less than min_foreign_bp with the region is 'weak'. When the
-    host genus is absent from the database, a native region's best match can be
-    whatever shares a few k-mers with it, so such a match says little."""
-    relation = is_foreign_to_host(region.get('assigned_taxon', ''), host_tokens)
+    best match is 'weak' when it shares less than min_foreign_bp with the region, or
+    when it is foreign by its viral name alone and covers less than
+    MIN_VIRAL_NAME_F_MATCH of the reference. When the host genus is absent from the
+    database, a native region's best match can be whatever shares a few k-mers with
+    it, so such a match says little; and a large virus-named reference sharing a few
+    kb may be a mislabelled bacterial assembly."""
+    taxon = region.get('assigned_taxon', '')
+    relation = is_foreign_to_host(taxon, host_tokens)
+    if relation != 'foreign':
+        return relation
     bp = region.get('match_bp')
-    if relation == 'foreign' and isinstance(bp, int) and bp < min_foreign_bp:
+    if isinstance(bp, int) and bp < min_foreign_bp:
         return 'weak'
+    if _foreign_by_viral_name_alone(taxon, host_tokens):
+        try:
+            f_match = float(region.get('f_match') or 0)
+        except (TypeError, ValueError):
+            f_match = 0.0
+        if f_match < MIN_VIRAL_NAME_F_MATCH:
+            return 'weak'
     return relation
 
 
