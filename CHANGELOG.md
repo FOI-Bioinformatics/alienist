@@ -18,6 +18,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   sequences; 1.88 rejects it, and `parse` reports the file as unreadable. 1.88 also
   rejects blank lines before the first header.
 
+### Fixed
+- `classify` no longer stops with "detected overwritten outputs" from `sourmash
+  multigather` when two regions of different sequence have the same sketch, as with
+  near-identical prophage copies that differ only outside the sampled k-mers (seen in
+  *Clostridioides difficile* 630). Both regions now get the match; before, one would have
+  been reported without a match had the search not stopped.
+
 ## [1.12.0] - 2026-11-06
 
 ### Changed
