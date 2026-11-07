@@ -403,18 +403,22 @@ _NAME_STOPWORDS = {
 # of eukaryotes or, in NCBI-viruses, what look like bacterial assemblies.
 MAX_VIRAL_GENOME_BP = 1_000_000
 _VIRAL_WORDS = {'phage', 'virus', 'viruses', 'prophage', 'bacteriophage', 'virophage', 'viroid'}
+# virus family, subfamily and order, and bacterial family endings: not genera
+_HIGHER_RANK_SUFFIXES = ('viridae', 'virinae', 'virales', 'aceae')
 
 
-def _name_tokens(name):
-    """Lower-case word tokens of an organism/signature name, with punctuation and
-    bracketed qualifiers stripped and accession-like tokens (GCF_000006945.2,
-    NC_001416.1, ASM694v2, LT2) dropped."""
+def _name_tokens(name, keep_case=False):
+    """Word tokens of an organism/signature name, lower-cased unless keep_case, with
+    punctuation and bracketed qualifiers stripped and accession-like tokens
+    (GCF_000006945.2, NC_001416.1, ASM694v2, LT2) dropped."""
     text = str(name or '')
     for ch in '()[]{},;:=/|"\'':
         text = text.replace(ch, ' ')
     out = []
     for tok in text.split():
-        tok = tok.strip('.').lower()
+        tok = tok.strip('.')
+        if not keep_case:
+            tok = tok.lower()
         if not tok or any(c.isdigit() for c in tok) or '_' in tok:
             continue
         out.append(tok)
@@ -424,15 +428,19 @@ def _name_tokens(name):
 def taxon_genus(name):
     """The genus a sourmash signature / organism name refers to, or None.
 
-    The first token that is neither an accession, a rank or qualifier word
-    (_NAME_STOPWORDS) nor a viral word. 'GCF_000006945.2 Salmonella enterica
-    subsp. enterica serovar Typhimurium str. LT2' -> 'salmonella';
-    'Francisella tularensis subsp. holarctica (strain LVS)' -> 'francisella';
-    'uncultured bacterium' -> None."""
-    for tok in _name_tokens(name):
-        if tok in _NAME_STOPWORDS or tok in _VIRAL_WORDS or len(tok) < 3:
+    The first capitalised token that is neither an accession, a rank or qualifier
+    word (_NAME_STOPWORDS), a viral word nor a family or order name (_HIGHER_RANK_
+    SUFFIXES), lower-cased. 'GCF_000006945.2 Salmonella enterica subsp. enterica
+    serovar Typhimurium str. LT2' -> 'salmonella'; 'Francisella tularensis subsp.
+    holarctica (strain LVS)' -> 'francisella'; 'uncultured bacterium' -> None.
+    A genus name is capitalised: without that test 'uncultured human fecal virus'
+    read as genus 'human', and 'Myoviridae environmental samples' as 'myoviridae'."""
+    for tok in _name_tokens(name, keep_case=True):
+        low = tok.lower()
+        if (low in _NAME_STOPWORDS or low in _VIRAL_WORDS or len(tok) < 3
+                or not tok[0].isupper() or low.endswith(_HIGHER_RANK_SUFFIXES)):
             continue
-        return tok
+        return low
     return None
 
 

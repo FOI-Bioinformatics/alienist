@@ -19,6 +19,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   rejects blank lines before the first header.
 
 ### Fixed
+- `classify` takes a genus only from a capitalised word that is not a family or order
+  name. *uncultured human fecal virus* in NCBI-viruses 2025.01 read as genus "human", so
+  its matches were foreign by the genus rule on any host, and *Myoviridae environmental
+  samples* read as genus "myoviridae". Such names now have no genus.
 - `classify` no longer stops with "detected overwritten outputs" from `sourmash
   multigather` when two regions of different sequence have the same sketch, as with
   near-identical prophage copies that differ only outside the sampled k-mers (seen in
