@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.13.0] - 2026-11-08
+
 ### Changed
 - `classify`: a viral best match is `weak`, with no score bonus, unless the region covers
   at least 5% of the reference (`f_match`, `MIN_VIRAL_F_MATCH`), whatever genus its name
@@ -1159,7 +1161,8 @@ findings were fixed across seven staged changes.
   `alienist` Python package replace the former names, with no backward-compatible
   aliases retained.
 
-[Unreleased]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.12.0...HEAD
+[Unreleased]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.13.0...HEAD
+[1.13.0]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.12.0...v1.13.0
 [1.12.0]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.11.0...v1.12.0
 [1.11.0]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.10.1...v1.11.0
 [1.10.1]: https://github.com/FOI-Bioinformatics/alienist/compare/v1.10.0...v1.10.1
